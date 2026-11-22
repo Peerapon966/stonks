@@ -1,0 +1,24 @@
+services:
+  stonk:
+    build: .
+    container_name: stonk-app
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./data:/app/backend/data
+      - ./.env:/app/.env:ro
+    env_file:
+      - .env
+    environment:
+      - STONK_DATA_DIR=/app/backend/data
+
+  # Optional: Uncomment if self-hosting or on OCI Free Tier without a reverse proxy
+  # to get an instant HTTPS URL for your LINE Messaging API Webhook (/api/webhooks/line)
+  # cloudflared:
+  #   image: cloudflare/cloudflared:latest
+  #   container_name: stonk-tunnel
+  #   restart: unless-stopped
+  #   command: tunnel --no-autoupdate run --token ${CLOUDFLARE_TUNNEL_TOKEN}
+  #   depends_on:
+  #     - stonk

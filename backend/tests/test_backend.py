@@ -1,0 +1,859 @@
+import os
+import sys
+import tempfile
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+# Point DB to a temporary directory during tests
+_tmp_dir = tempfile.mkdtemp(prefix="stonk_test_")
+os.environ["STONK_DATA_DIR"] = _tmp_dir
+
+from fastapi.testclient import TestClient
+
+from app.database import (
+    add_chat_message,
+    apply_transaction,
+    create_daily_session,
+    create_line_magic_ticket,
+    get_db,
+    get_session_messages,
+    init_db,
+    list_holdings,
+    override_holding,
+    preview_transaction,
+    purge_old_sessions,
+    search_sessions_and_chats,
+)
+from app.main import app
+
+
+def test_transaction_math_and_manual_override():
+    init_db()
+
+    # 1. Buy 10 NVDA at $100
+    r1 = apply_transaction("NVDA", "BUY", 10, 100.0, notes="Core AI position")
+    assert r1["new_shares"] == 10.0
+    assert r1["new_avg_cost_usd"] == 100.0
+    assert r1["new_net_cost_usd"] == 1000.0
+
+    # 2. Preview buying 10 more NVDA at $150 -> avg should be $125, net $2500
+    prev = preview_transaction("NVDA", "BUY", 10, 150.0)
+    assert prev["new_shares"] == 20.0
+    assert prev["new_avg_cost_usd"] == 125.0
+    assert prev["new_net_cost_usd"] == 2500.0
+
+    # 3. Apply the second BUY
+    r2 = apply_transaction("NVDA", "BUY", 10, 150.0)
+    assert r2["new_shares"] == 20.0
+    assert r2["new_avg_cost_usd"] == 125.0
+
+    # 4. Sell 5 shares at $180 -> remaining 15 shares, avg cost stays $125.0
+    r3 = apply_transaction("NVDA", "SELL", 5, 180.0)
+    assert r3["new_shares"] == 15.0
+    assert r3["new_avg_cost_usd"] == 125.0
+    assert r3["new_net_cost_usd"] == 1875.0
+
+    # 5. Direct manual override if broker fee made net cost $1890 for 15 shares -> avg = $126.0
+    ov = override_holding("NVDA", shares=15.0, net_cost_usd=1890.0, notes="Adjusted for broker fee")
+    assert ov["shares"] == 15.0
+    assert ov["avg_cost_usd"] == 126.0
+    assert ov["net_cost_usd"] == 1890.0
+    assert ov["notes"] == "Adjusted for broker fee"
+
+    holdings = list_holdings()
+    assert len(holdings) == 1
+    assert holdings[0]["ticker"] == "NVDA"
+
+
+def test_7_day_session_retention_and_search():
+    init_db()
+
+    # Create a fresh session
+    s_new = create_daily_session(
+        trading_date="2026-11-17",
+        usd_thb_rate=34.65,
+        macro_snapshot={"SPY": {"price": 600.0, "change_1d_pct": 0.45}},
+        portfolio_snapshot=[{"ticker": "NVDA", "shares": 15, "avg_cost_usd": 126.0}],
+        ticker_summaries=[
+            {
+                "ticker": "NVDA",
+                "sentiment": "BULLISH",
+                "summary_bullets": ["Blackwell rack shipments accelerating in Q4"],
+                "references": [{"title": "Reuters NVDA", "source": "Reuters", "url": "https://reuters.com/nvda"}],
+            }
+        ],
+        overall_advice_markdown="### Executive Pulse\nWatch NVDA concentration into earnings.",
+        model_used="anthropic/claude-opus-4",
+        system_context_prompt="System context",
+    )
+    add_chat_message(s_new["id"], "user", "web", "Should I trim 3 shares before earnings?")
+    add_chat_message(s_new["id"], "assistant", "web", "Trimming 3 shares locks in gains while keeping 12 core shares.")
+
+    # Insert an 9-day old session manually and verify purge_old_sessions(7) removes it
+    old_ts = (datetime.now(timezone.utc) - timedelta(days=9)).isoformat()
+    with get_db() as conn:
+        conn.execute(
+            """
+            INSERT INTO daily_sessions (
+                trading_date, created_at, usd_thb_rate_at_gen,
+                macro_snapshot_json, portfolio_snapshot_json,
+                ticker_summaries_json, overall_advice_markdown, model_used
+            ) VALUES ('2026-11-01', ?, 34.2, '{}', '[]', '[]', 'Old expired advice', 'old-model')
+            """,
+            (old_ts,),
+        )
+
+    purged = purge_old_sessions(days=7)
+    assert purged >= 1
+
+    # Search for "Blackwell" or "3 shares"
+    res1 = search_sessions_and_chats("Blackwell")
+    assert len(res1) == 1
+    assert res1[0]["session_id"] == s_new["id"]
+
+    res2 = search_sessions_and_chats("3 shares")
+    assert len(res2) == 1
+    assert len(res2[0]["matching_messages"]) == 2
+
+
+def test_fastapi_endpoints():
+    with TestClient(app) as client:
+        h = client.get("/api/health")
+        assert h.status_code == 200
+        assert h.json()["status"] == "ok"
+
+        s = client.get("/api/settings")
+        assert s.status_code == 200
+        settings_data = s.json()["settings"]
+        assert "ai_flagship_model" in settings_data
+        assert settings_data["user_timezone"] == "UTC"
+
+        b = client.get("/api/briefing/latest")
+        assert b.status_code == 200
+        latest = b.json()["latest_session"]
+        assert latest is not None
+        assert latest["chat_ready"] is True
+
+        # Attempting to chat without an OpenRouter API key should fail (502) and NOT commit the message to DB
+        msg_count_before = len(latest["messages"])
+        chat_fail = client.post("/api/chat", json={"message": "Will this broken message be saved?", "session_id": latest["id"]})
+        assert chat_fail.status_code == 502
+
+        b_after = client.get(f"/api/briefing/sessions/{latest['id']}")
+        assert len(b_after.json()["session"]["messages"]) == msg_count_before
+
+        # Deleting a chat turn removes both the user message and paired assistant reply
+        first_msg_id = b_after.json()["session"]["messages"][0]["id"]
+        del_res = client.delete(f"/api/chat/sessions/{latest['id']}/messages/{first_msg_id}")
+        assert del_res.status_code == 200
+        assert del_res.json()["deleted_count"] == 2
+        assert len(del_res.json()["session"]["messages"]) == 0
+
+        # Ticker search endpoint
+        t_search = client.get("/api/portfolio/tickers/search?q=MELI")
+        assert t_search.status_code == 200
+        symbols = [item["symbol"] for item in t_search.json()["results"]]
+        assert "MELI" in symbols
+
+
+def test_auth_rotation_line_ticket_and_channel_separation():
+    init_db()
+    s = create_daily_session(
+        trading_date="2026-11-19",
+        usd_thb_rate=34.0,
+        macro_snapshot={},
+        portfolio_snapshot=[],
+        ticker_summaries=[],
+        overall_advice_markdown="### Advice\nShared advice.",
+        model_used="anthropic/claude-opus-4",
+        system_context_prompt="Shared system context",
+    )
+    sid = s["id"]
+    add_chat_message(sid, "user", "web", "Web-only question")
+    add_chat_message(sid, "assistant", "web", "Web-only answer")
+    add_chat_message(sid, "user", "line", "LINE-only question")
+    add_chat_message(sid, "assistant", "line", "LINE-only answer")
+
+    web_msgs = get_session_messages(sid, include_system=False, channel="web")
+    line_msgs = get_session_messages(sid, include_system=False, channel="line")
+    assert len(web_msgs) == 2
+    assert all(m["channel"] == "web" for m in web_msgs)
+    assert len(line_msgs) == 2
+    assert all(m["channel"] == "line" for m in line_msgs)
+
+    # Test Stateful Multi-Device Auth & Live Password Rotation
+    os.environ["STONK_ADMIN_PASSWORD"] = "initial-secret-123"
+    try:
+        with TestClient(app) as client:
+            # Unauthenticated request to /api/portfolio must return 401
+            unauth = client.get("/api/portfolio")
+            assert unauth.status_code == 401
+
+            # Login with wrong password returns 401
+            bad_login = client.post("/api/auth/login", json={"password": "wrong"})
+            assert bad_login.status_code == 401
+
+            # Login with correct password issues session token
+            good_login = client.post("/api/auth/login", json={"password": "initial-secret-123"})
+            assert good_login.status_code == 200
+            token = good_login.json()["token"]
+
+            authed = client.get("/api/settings", headers={"Authorization": f"Bearer {token}"})
+            assert authed.status_code == 200
+
+            # Rotate STONK_ADMIN_PASSWORD in env -> next request automatically revokes all tokens!
+            os.environ["STONK_ADMIN_PASSWORD"] = "rotated-secret-456"
+            revoked_check = client.get("/api/settings", headers={"Authorization": f"Bearer {token}"})
+            assert revoked_check.status_code == 401
+
+            # Test 5-minute single-use LINE magic ticket exchange
+            ticket = create_line_magic_ticket(ttl_minutes=5)
+            t_res = client.post("/api/auth/line-ticket", json={"ticket": ticket})
+            assert t_res.status_code == 200
+            assert t_res.json()["authenticated"] is True
+
+            # Reusing the same 1-time ticket must fail with 401
+            t_reuse = client.post("/api/auth/line-ticket", json={"ticket": ticket})
+            assert t_reuse.status_code == 401
+
+            # Mandatory LINE webhook signature verification test (Central LINE OA secret lives in server env)
+            os.environ.pop("LINE_CHANNEL_SECRET", None)
+            # 1. Fails when LINE_CHANNEL_SECRET is not configured in server env
+            w_no_secret = client.post(
+                "/api/webhooks/line",
+                json={"events": []},
+                headers={"X-Line-Signature": "fake-sig"},
+            )
+            assert w_no_secret.status_code == 401
+
+            # 2. Configure LINE_CHANNEL_SECRET in server env and verify invalid signature is rejected with 401
+            os.environ["LINE_CHANNEL_SECRET"] = "test_line_secret_999"
+            w_bad_sig = client.post(
+                "/api/webhooks/line",
+                json={"events": []},
+                headers={"X-Line-Signature": "wrong-signature"},
+            )
+            assert w_bad_sig.status_code == 401
+
+            # 3. Valid HMAC-SHA256 signature succeeds with 200
+            import base64, hashlib, hmac
+            raw_body = b'{"events":[]}'
+            valid_sig = base64.b64encode(
+                hmac.new(b"test_line_secret_999", raw_body, hashlib.sha256).digest()
+            ).decode("utf-8")
+            w_ok = client.post(
+                "/api/webhooks/line",
+                content=raw_body,
+                headers={"X-Line-Signature": valid_sig, "Content-Type": "application/json"},
+            )
+            assert w_ok.status_code == 200
+
+            # 4. Strict USER CONFIG vs SYSTEM CONFIG boundary test:
+            # GET/PUT /api/settings must NEVER return or accept system secrets (OPENROUTER_API_KEY, FINNHUB_API_KEY, LINE_CHANNEL_SECRET, etc.)
+            from app.database import get_settings
+            relogin = client.post("/api/auth/login", json={"password": "rotated-secret-456"})
+            tok2 = relogin.json()["token"]
+            auth_h2 = {"Authorization": f"Bearer {tok2}"}
+
+            os.environ["OPENROUTER_API_KEY"] = "sk-or-v1-system-env-key"
+            get_res = client.get("/api/settings", headers=auth_h2)
+            assert get_res.status_code == 200
+            pub_settings = get_res.json()["settings"]
+            assert "openrouter_api_key" not in pub_settings
+            assert "finnhub_api_key" not in pub_settings
+            assert "line_channel_secret" not in pub_settings
+            assert "line_channel_access_token" not in pub_settings
+            assert "public_app_url" not in pub_settings
+            assert pub_settings["ai_server_ready"] is True
+            assert get_settings(include_raw_secrets=True)["openrouter_api_key"] == "sk-or-v1-system-env-key"
+
+            # 5. Per-market briefing schedule math (0m .. 23h 55m, 5-min step, midnight day wrap-around)
+            from app.scheduler import compute_market_cron_spec
+            s_0 = compute_market_cron_spec("US", 0)
+            assert (s_0["hour"], s_0["minute"], s_0["day_of_week"], s_0["wraps_previous_day"]) == (9, 30, "mon-fri", False)
+
+            s_30 = compute_market_cron_spec("US", 30)
+            assert (s_30["hour"], s_30["minute"], s_30["day_of_week"], s_30["wraps_previous_day"]) == (9, 0, "mon-fri", False)
+
+            s_midnight = compute_market_cron_spec("US", 570)  # 9h 30m before 09:30 = 00:00 mon-fri
+            assert (s_midnight["hour"], s_midnight["minute"], s_midnight["day_of_week"], s_midnight["wraps_previous_day"]) == (0, 0, "mon-fri", False)
+
+            s_wrap = compute_market_cron_spec("US", 575)  # 9h 35m before 09:30 = 23:55 sun-thu
+            assert (s_wrap["hour"], s_wrap["minute"], s_wrap["day_of_week"], s_wrap["wraps_previous_day"]) == (23, 55, "mon-thu,sun", True)
+
+            s_max = compute_market_cron_spec("US", 1435)  # 23h 55m before 09:30 = 09:35 sun-thu
+            assert (s_max["hour"], s_max["minute"], s_max["day_of_week"], s_max["wraps_previous_day"]) == (9, 35, "mon-thu,sun", True)
+
+            # Strict schedule validation via PUT /api/settings (non-5-min step rejected with 422, valid 1435m accepted)
+            put_bad_sched = client.put(
+                "/api/settings",
+                json={
+                    "user_timezone": "Asia/Bangkok",
+                    "market_schedules": {"US": {"enabled": True, "offset_minutes": 1433}},
+                },
+                headers=auth_h2,
+            )
+            assert put_bad_sched.status_code == 422
+            assert "market_schedules" in put_bad_sched.json()["detail"]["field_errors"]
+
+            put_sched = client.put(
+                "/api/settings",
+                json={
+                    "user_timezone": "Asia/Bangkok",
+                    "market_schedules": {"US": {"enabled": True, "offset_minutes": 1435}},
+                },
+                headers=auth_h2,
+            )
+            assert put_sched.status_code == 200
+            sched_resp = put_sched.json()["scheduler"]
+            assert sched_resp["markets"][0]["offset_minutes"] == 1435
+            assert sched_resp["markets"][0]["wraps_previous_day"] is True
+            assert sched_resp["markets"][0]["day_of_week"] == "mon-thu,sun"
+
+            # 6. NYSE Holiday Calendar + AI Structured HOLIDAY JSON + Custom User Prompt Packing
+            from datetime import date
+            from app.services.market_calendar import get_nyse_holiday_name, is_nyse_trading_day
+            from app.services.ai_advisor import (
+                build_combined_system_prompt,
+                parse_briefing_ai_response,
+            )
+
+            assert get_nyse_holiday_name(date(2026, 11, 26)) == "Thanksgiving Day"
+            assert get_nyse_holiday_name(date(2026, 12, 25)) == "Christmas Day"
+            assert get_nyse_holiday_name(date(2026, 4, 3)) == "Good Friday"
+            assert get_nyse_holiday_name(date(2026, 7, 3)) == "Independence Day"  # Observed Friday
+            assert is_nyse_trading_day(date(2026, 11, 25)) is True
+            assert is_nyse_trading_day(date(2026, 11, 26)) is False
+
+            # Test structured HOLIDAY JSON parsing
+            holiday_json = '{"market_status": "HOLIDAY", "holiday_name": "National Day of Mourning", "holiday_message": "US markets are closed today.", "ticker_summaries": [], "overall_advice_markdown": ""}'
+            parsed_hol = parse_briefing_ai_response(holiday_json, [], {})
+            assert parsed_hol["market_status"] == "HOLIDAY"
+            assert parsed_hol["holiday_name"] == "National Day of Mourning"
+            assert parsed_hol["ticker_summaries"] == []
+            assert "National Day of Mourning" in parsed_hol["overall_advice_markdown"]
+
+            # Test user custom prompt + investor competency level saved via PUT /api/settings + read-only core_system_prompt
+            from app.services.ai_advisor import build_chat_runtime_directive
+
+            assert pub_settings["investor_level"] == "beginner"
+
+            put_prompt = client.put(
+                "/api/settings",
+                json={
+                    "investor_level": "pro",
+                    "custom_advisor_prompt": "Focus on 5-year FCF compounding and speak concisely.",
+                },
+                headers=auth_h2,
+            )
+            assert put_prompt.status_code == 200
+            assert "core_system_prompt" in put_prompt.json()
+            assert "HOLIDAY" in put_prompt.json()["core_system_prompt"]
+            assert "NEVER use Markdown tables" in put_prompt.json()["core_system_prompt"]
+            assert put_prompt.json()["settings"]["investor_level"] == "pro"
+            assert (
+                put_prompt.json()["settings"]["custom_advisor_prompt"]
+                == "Focus on 5-year FCF compounding and speak concisely."
+            )
+
+            # Invalid investor_level is strictly rejected server-side with 422
+            put_bad_lvl = client.put(
+                "/api/settings",
+                json={"investor_level": "unknown-tier"},
+                headers=auth_h2,
+            )
+            assert put_bad_lvl.status_code == 422
+            assert "investor_level" in put_bad_lvl.json()["detail"]["field_errors"]
+
+            combined_beginner = build_combined_system_prompt(
+                "Focus on 5-year FCF compounding and speak concisely.",
+                investor_level="beginner",
+            )
+            assert "BEGINNER (NOOB-FRIENDLY / PLAIN LANGUAGE)" in combined_beginner
+            assert "ACTIONABLE PORTFOLIO ADVICE RULES" in combined_beginner
+            assert "NEVER use Markdown tables" in combined_beginner
+            assert "USER ADDITIONAL INSTRUCTIONS" in combined_beginner
+            assert "Focus on 5-year FCF compounding" in combined_beginner
+
+            combined_pro = build_combined_system_prompt("", investor_level="pro")
+            assert "PRO / DEEP TECHNICAL" in combined_pro
+
+            chat_dir_line = build_chat_runtime_directive(
+                investor_level="beginner",
+                user_custom_prompt="Speak Thai.",
+                channel="line",
+            )
+            assert "BEGINNER (NOOB-FRIENDLY / PLAIN LANGUAGE)" in chat_dir_line
+            assert "ACTIONABLE PORTFOLIO ADVICE RULES" in chat_dir_line
+            assert "NEVER use Markdown tables" in chat_dir_line
+            assert "LINE Mobile Chat" in chat_dir_line
+            assert "Speak Thai." in chat_dir_line
+    finally:
+        os.environ.pop("STONK_ADMIN_PASSWORD", None)
+        os.environ.pop("LINE_CHANNEL_SECRET", None)
+        os.environ.pop("OPENROUTER_API_KEY", None)
+
+
+def test_session_deduplication_and_7_session_cap():
+    from app.database import (
+        deduplicate_daily_sessions,
+        get_latest_session,
+        list_recent_sessions,
+    )
+
+    init_db()
+    with get_db() as conn:
+        conn.execute("DELETE FROM daily_sessions")
+
+    # 1. Re-running create_daily_session on the SAME trading_date overwrites in place & resets chat (Option 2 clean slate)
+    s1 = create_daily_session(
+        trading_date="2026-11-21",
+        usd_thb_rate=34.5,
+        macro_snapshot={},
+        portfolio_snapshot=[],
+        ticker_summaries=[],
+        overall_advice_markdown="First advice for Nov 21",
+        model_used="test/model",
+        system_context_prompt="System v1",
+    )
+    add_chat_message(s1["id"], "user", "web", "Can you comment on my port?")
+    add_chat_message(s1["id"], "assistant", "web", "Sure, here is a plain-language summary.")
+
+    s2 = create_daily_session(
+        trading_date="2026-11-21",
+        usd_thb_rate=34.6,
+        macro_snapshot={},
+        portfolio_snapshot=[],
+        ticker_summaries=[],
+        overall_advice_markdown="Refreshed advice for Nov 21",
+        model_used="test/model-v2",
+        system_context_prompt="System v2",
+        reset_chat=True,
+    )
+    assert s2["id"] == s1["id"]
+    assert s2["overall_advice_markdown"] == "Refreshed advice for Nov 21"
+    assert len(s2["messages"]) == 0  # Clean slate overwrite cleared prior day's chat
+
+    sys_msgs = [
+        m for m in get_session_messages(s2["id"], include_system=True, channel="web")
+        if m["role"] == "system"
+    ]
+    assert len(sys_msgs) == 1
+    assert sys_msgs[0]["content"] == "System v2"
+
+    # Re-add chat messages to verify legacy duplicate merging still preserves chat on existing duplicate DBs
+    add_chat_message(s2["id"], "user", "web", "Follow-up after refresh")
+    add_chat_message(s2["id"], "assistant", "web", "Plain answer after refresh")
+
+    # 2. Legacy duplicate rows in SQLite for the same trading_date are automatically merged preserving chat
+    now_str = datetime.now(timezone.utc).isoformat()
+    with get_db() as conn:
+        cur_dup = conn.execute(
+            """
+            INSERT INTO daily_sessions (
+                trading_date, created_at, usd_thb_rate_at_gen,
+                macro_snapshot_json, portfolio_snapshot_json,
+                ticker_summaries_json, overall_advice_markdown, model_used
+            ) VALUES ('2026-11-21', ?, 34.7, '{}', '[]', '[]', 'Newer duplicate row', 'test/model-v3')
+            """,
+            (now_str,),
+        )
+        newer_dup_id = cur_dup.lastrowid
+        conn.execute(
+            "INSERT INTO chat_messages (session_id, role, channel, content, created_at) VALUES (?, 'system', 'system', 'System v3', ?)",
+            (newer_dup_id, now_str),
+        )
+
+    removed = deduplicate_daily_sessions()
+    assert removed == 1
+    recent_after_merge = list_recent_sessions(days=7)
+    assert len(recent_after_merge) == 1
+    assert recent_after_merge[0]["id"] == newer_dup_id
+    latest_merged = get_latest_session(channel="web")
+    assert latest_merged is not None
+    assert latest_merged["id"] == newer_dup_id
+    assert len(latest_merged["messages"]) == 2
+    assert latest_merged["messages"][0]["content"] == "Follow-up after refresh"
+
+    # 3. Strictly at most 7 sessions total (Latest + 6 previous distinct trading dates)
+    for day_num in range(13, 22):  # 9 distinct days: 2026-11-13 .. 2026-11-21
+        create_daily_session(
+            trading_date=f"2026-11-{day_num:02d}",
+            usd_thb_rate=34.5,
+            macro_snapshot={},
+            portfolio_snapshot=[],
+            ticker_summaries=[],
+            overall_advice_markdown=f"Advice for Nov {day_num}",
+            model_used="test/model",
+            system_context_prompt=f"System {day_num}",
+        )
+
+    recent_capped = list_recent_sessions(days=7)
+    assert len(recent_capped) == 7
+    assert [r["trading_date"] for r in recent_capped] == [
+        "2026-11-21",
+        "2026-11-20",
+        "2026-11-19",
+        "2026-11-18",
+        "2026-11-17",
+        "2026-11-16",
+        "2026-11-15",
+    ]
+
+
+def test_independent_news_store_and_decoupled_parsers():
+    from app.database import get_news_snapshots, save_news_snapshots
+    from app.services.ai_advisor import (
+        parse_briefing_ai_response,
+        parse_news_summaries_ai_response,
+    )
+
+    init_db()
+    override_holding("GOOGL", shares=6.0, avg_cost_usd=279.68, notes="Long-term core")
+
+    raw_articles = {
+        "GOOGL": [
+            {
+                "title": "Alphabet unveils next-gen cloud AI chips",
+                "source": "Reuters",
+                "url": "https://reuters.com/googl-ai",
+                "published_at": "2026-11-22T10:00:00Z",
+                "summary": "Cloud demand continues to grow strongly.",
+            }
+        ]
+    }
+
+    # 1. Parse AI-summarized news response (Option A) & verify redundant '**GOOGL:** ' bullet prefixes are stripped
+    news_json = (
+        '{"ticker_summaries": [{"ticker": "GOOGL", "sentiment": "BULLISH", '
+        '"summary_bullets": ["**GOOGL:** Alphabet launched new AI cloud chips with strong customer demand."], '
+        '"key_takeaway": "Positive momentum for **Google Cloud** growth.", '
+        '"references": [{"title": "Alphabet unveils next-gen cloud AI chips", "source": "Reuters", "url": "https://reuters.com/googl-ai"}]}]}'
+    )
+    parsed_news = parse_news_summaries_ai_response(news_json, ["GOOGL"], raw_articles)
+    assert len(parsed_news) == 1
+    assert parsed_news[0]["ticker"] == "GOOGL"
+    assert parsed_news[0]["sentiment"] == "BULLISH"
+    assert parsed_news[0]["summary_bullets"][0] == "Alphabet launched new AI cloud chips with strong customer demand."
+
+    # 2. Save independently into ticker_news_snapshots without affecting daily_sessions
+    saved = save_news_snapshots(
+        summaries=parsed_news,
+        raw_articles_by_ticker=raw_articles,
+        model_used="test/news-model",
+        active_tickers=["GOOGL"],
+    )
+    assert saved["updated_at"] is not None
+    assert saved["model_used"] == "test/news-model"
+    assert len(saved["items"]) == 1
+    assert saved["items"][0]["ticker"] == "GOOGL"
+
+    stored_full = get_news_snapshots(tickers=["GOOGL"], include_raw_articles=True)
+    assert len(stored_full["items"][0]["raw_articles"]) == 1
+
+    # 3. Streamlined briefing JSON (no ticker_summaries field) cleanly preserves stored news summaries
+    briefing_json = '{"market_status": "OPEN", "holiday_name": null, "holiday_message": null, "overall_advice_markdown": "### 🎯 What Matters Today\\n- **GOOGL:** Cloud demand looks solid."}'
+    parsed_brief = parse_briefing_ai_response(
+        briefing_json,
+        [{"ticker": "GOOGL", "shares": 6, "weight_pct": 100.0, "unrealized_pnl_pct": 4.4}],
+        raw_articles,
+        default_ticker_summaries=saved["items"],
+    )
+    assert parsed_brief["market_status"] == "OPEN"
+    assert "What Matters Today" in parsed_brief["overall_advice_markdown"]
+    assert len(parsed_brief["ticker_summaries"]) == 1
+    assert parsed_brief["ticker_summaries"][0]["sentiment"] == "BULLISH"
+
+    # 4. API endpoints: GET /api/news, separate ai_news_model setting, and GET /api/briefing/latest (current_trading_date)
+    from unittest.mock import AsyncMock, patch
+
+    mock_catalog = [
+        {"id": "anthropic/claude-opus-4.6", "name": "Claude Opus 4.6"},
+        {"id": "google/gemini-2.5-flash", "name": "Gemini 2.5 Flash"},
+    ]
+    with patch(
+        "app.routers.settings.fetch_openrouter_models",
+        new=AsyncMock(return_value=mock_catalog),
+    ):
+        with TestClient(app) as client:
+            n_res = client.get("/api/news")
+            assert n_res.status_code == 200
+            assert len(n_res.json()["items"]) == 1
+            assert n_res.json()["items"][0]["ticker"] == "GOOGL"
+
+            s_put = client.put(
+                "/api/settings",
+                json={
+                    "ai_flagship_model": "anthropic/claude-opus-4.6",
+                    "ai_news_model": "google/gemini-2.5-flash",
+                },
+            )
+            assert s_put.status_code == 200
+            assert s_put.json()["settings"]["ai_flagship_model"] == "anthropic/claude-opus-4.6"
+            assert s_put.json()["settings"]["ai_news_model"] == "google/gemini-2.5-flash"
+
+            b_res = client.get("/api/briefing/latest")
+            assert b_res.status_code == 200
+            assert "current_trading_date" in b_res.json()
+            assert len(b_res.json()["current_trading_date"]) == 10
+
+
+def test_explicit_chat_cancellation_aborts_stream_immediately():
+    import asyncio
+    import time
+    from unittest.mock import patch
+
+    import httpx
+
+    from app.services.ai_advisor import (
+        ChatCancelledError,
+        cancel_active_chat_request,
+        chat_with_advisor,
+    )
+
+    init_db()
+    sess = create_daily_session(
+        trading_date="2026-11-23",
+        usd_thb_rate=34.5,
+        macro_snapshot={},
+        portfolio_snapshot=[],
+        ticker_summaries=[],
+        overall_advice_markdown="### Advice\nReady for chat.",
+        model_used="test/model",
+        system_context_prompt="System context",
+        reset_chat=True,
+    )
+
+    stream_closed = {"closed": False}
+
+    class FakeSlowStreamResponse:
+        status_code = 200
+        headers = {"content-type": "text/event-stream"}
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            stream_closed["closed"] = True
+            return False
+
+        async def aiter_lines(self):
+            yield 'data: {"choices":[{"delta":{"content":"Partial..."}}]}'
+            await asyncio.sleep(10.0)
+            yield "data: [DONE]"
+
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        def stream(self, *args, **kwargs):
+            return FakeSlowStreamResponse()
+
+    async def _run():
+        req_id = "cancel-test-req-123"
+        t0 = time.monotonic()
+
+        async def _trigger_cancel():
+            await asyncio.sleep(0.1)
+            assert cancel_active_chat_request(req_id) is True
+
+        os.environ["OPENROUTER_API_KEY"] = "sk-or-test-key"
+        try:
+            with patch.object(httpx, "AsyncClient", FakeAsyncClient):
+                cancel_task = asyncio.create_task(_trigger_cancel())
+                raised_cancel = False
+                try:
+                    await chat_with_advisor(
+                        session_id=sess["id"],
+                        user_message="Should I sell ORCL?",
+                        channel="web",
+                        request_id=req_id,
+                    )
+                except ChatCancelledError:
+                    raised_cancel = True
+                await cancel_task
+                elapsed = time.monotonic() - t0
+                assert raised_cancel is True
+                assert stream_closed["closed"] is True
+                assert elapsed < 2.0  # Aborted immediately instead of waiting 10s
+        finally:
+            os.environ.pop("OPENROUTER_API_KEY", None)
+
+    asyncio.run(_run())
+    # Verify cancelled turn was NOT committed to SQLite
+    assert len(get_session_messages(sess["id"], include_system=False, channel="web")) == 0
+
+    # Also test POST /api/chat/cancel endpoint cleanly returns ok
+    with TestClient(app) as client:
+        c_res = client.post("/api/chat/cancel", json={"request_id": "non-existent-id"})
+        assert c_res.status_code == 200
+        assert c_res.json() == {"ok": True, "cancelled": False}
+
+
+def test_server_side_settings_validation():
+    from unittest.mock import AsyncMock, patch
+
+    from app.database import get_settings, update_settings
+
+    init_db()
+
+    # Verify legacy DB normalization: line_enabled=True with empty line_user_id resets to False on init_db()
+    update_settings({"line_enabled": True, "line_user_id": ""})
+    init_db()
+    assert get_settings(include_raw_secrets=False)["line_enabled"] is False
+
+    mock_catalog = [
+        {"id": "anthropic/claude-opus-4.6", "name": "Claude Opus 4.6"},
+        {"id": "google/gemini-2.5-flash", "name": "Gemini 2.5 Flash"},
+        {"id": "nvidia/nemotron-3.5-super-vl:free", "name": "Nemotron 3.5"},
+    ]
+
+    with patch(
+        "app.routers.settings.fetch_openrouter_models",
+        new=AsyncMock(return_value=mock_catalog),
+    ):
+        with TestClient(app) as client:
+            before = client.get("/api/settings").json()["settings"]
+
+            # 1. Random bogus flagship model name & empty flagship model rejected with 422
+            r_bad_model = client.put(
+                "/api/settings", json={"ai_flagship_model": "random-bs-model"}
+            )
+            assert r_bad_model.status_code == 422
+            assert "ai_flagship_model" in r_bad_model.json()["detail"]["field_errors"]
+
+            r_empty_model = client.put("/api/settings", json={"ai_flagship_model": "   "})
+            assert r_empty_model.status_code == 422
+            assert "ai_flagship_model" in r_empty_model.json()["detail"]["field_errors"]
+
+            # 2. Fake provider/model not in live OpenRouter catalog rejected with 422
+            r_fake_model = client.put(
+                "/api/settings", json={"ai_flagship_model": "fakevendor/nonexistent-bs-999"}
+            )
+            assert r_fake_model.status_code == 422
+            assert "ai_flagship_model" in r_fake_model.json()["detail"]["field_errors"]
+
+            # 3. Fake news model rejected with 422; valid catalog model & empty string succeed
+            r_fake_news = client.put(
+                "/api/settings", json={"ai_news_model": "fakevendor/nonexistent-news-999"}
+            )
+            assert r_fake_news.status_code == 422
+            assert "ai_news_model" in r_fake_news.json()["detail"]["field_errors"]
+
+            r_good_models = client.put(
+                "/api/settings",
+                json={
+                    "ai_flagship_model": "nvidia/nemotron-3.5-super-vl:free",
+                    "ai_news_model": "google/gemini-2.5-flash",
+                },
+            )
+            assert r_good_models.status_code == 200
+            assert (
+                r_good_models.json()["settings"]["ai_flagship_model"]
+                == "nvidia/nemotron-3.5-super-vl:free"
+            )
+
+            r_clear_news = client.put("/api/settings", json={"ai_news_model": ""})
+            assert r_clear_news.status_code == 200
+            assert r_clear_news.json()["settings"]["ai_news_model"] == ""
+
+            # Restore original flagship model so final equality check stays clean
+            assert (
+                client.put(
+                    "/api/settings",
+                    json={"ai_flagship_model": before["ai_flagship_model"]},
+                ).status_code
+                == 200
+            )
+
+            # 4. Enabling LINE without a LINE User ID rejected with 422
+            r_line_empty = client.put(
+                "/api/settings", json={"line_enabled": True, "line_user_id": ""}
+            )
+            assert r_line_empty.status_code == 422
+            assert "line_user_id" in r_line_empty.json()["detail"]["field_errors"]
+
+            # 5. Malformed LINE User ID rejected with 422 (even when disabled)
+            r_line_bad = client.put(
+                "/api/settings",
+                json={"line_enabled": False, "line_user_id": "not-a-valid-line-id"},
+            )
+            assert r_line_bad.status_code == 422
+            assert "line_user_id" in r_line_bad.json()["detail"]["field_errors"]
+
+            # 6. Valid LINE User ID + enabled succeeds; later clearing user ID while enabled fails with 422
+            valid_uid = "U" + "a1b2c3d4" * 4
+            r_line_ok = client.put(
+                "/api/settings", json={"line_enabled": True, "line_user_id": valid_uid}
+            )
+            assert r_line_ok.status_code == 200
+            assert r_line_ok.json()["settings"]["line_enabled"] is True
+            assert r_line_ok.json()["settings"]["line_user_id"] == valid_uid
+
+            r_line_clear_while_on = client.put(
+                "/api/settings", json={"line_user_id": ""}
+            )
+            assert r_line_clear_while_on.status_code == 422
+            assert "line_user_id" in r_line_clear_while_on.json()["detail"]["field_errors"]
+
+            # 7. Invalid currency, level, reasoning type, timezone, prompt length, schedules, events/channels rejected
+            r_multi_bad = client.put(
+                "/api/settings",
+                json={
+                    "display_currency": "EUR",
+                    "investor_level": "guru",
+                    "enable_reasoning": "yes",
+                    "user_timezone": "Mars/Olympus_Mons",
+                    "custom_advisor_prompt": "x" * 4005,
+                    "market_schedules": {"US": {"enabled": True, "offset_minutes": -5}},
+                    "event_channels": ["telegram_fake"],
+                    "subscribed_events": ["unknown_evt"],
+                },
+            )
+            assert r_multi_bad.status_code == 422
+            errs = r_multi_bad.json()["detail"]["field_errors"]
+            assert "display_currency" in errs
+            assert "investor_level" in errs
+            assert "enable_reasoning" in errs
+            assert "user_timezone" in errs
+            assert "custom_advisor_prompt" in errs
+            assert "market_schedules" in errs
+            assert "event_channels" in errs
+            assert "subscribed_events" in errs
+
+            # 8. Boolean disguised as int for offset_minutes & non-5-minute steps rejected
+            r_bool_off = client.put(
+                "/api/settings",
+                json={"market_schedules": {"US": {"enabled": True, "offset_minutes": True}}},
+            )
+            assert r_bool_off.status_code == 422
+            assert "market_schedules" in r_bool_off.json()["detail"]["field_errors"]
+
+            r_step_off = client.put(
+                "/api/settings",
+                json={"market_schedules": {"US": {"enabled": True, "offset_minutes": 7}}},
+            )
+            assert r_step_off.status_code == 422
+            assert "market_schedules" in r_step_off.json()["detail"]["field_errors"]
+
+            # 9. Spoofing server-managed line_link_code via PUT /api/settings is stripped
+            r_spoof = client.put(
+                "/api/settings",
+                json={"display_currency": "USD", "line_link_code": "999999"},
+            )
+            assert r_spoof.status_code == 200
+            assert r_spoof.json()["settings"]["line_link_code"] == ""
+
+            # Verify rejected payloads did NOT mutate persisted values
+            after = client.get("/api/settings").json()["settings"]
+            assert after["ai_flagship_model"] == before["ai_flagship_model"]
+            assert after["user_timezone"] == before["user_timezone"]
+            assert after["line_user_id"] == valid_uid

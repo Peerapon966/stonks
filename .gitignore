@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+
+# SQLite & local data
+data/
+backend/data/
+*.db
+*.sqlite3
+
+# Node / Vite
+frontend/node_modules/
+frontend/dist/
+node_modules/
+
+# Env
+.env
+.env.local
