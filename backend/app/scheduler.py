@@ -15,6 +15,7 @@ from app.database import (
     purge_old_sessions,
     sync_admin_password_from_env,
 )
+from app.services.concurrency import BriefingInProgressError
 from app.services.market_calendar import get_nyse_holiday_name, is_nyse_trading_day
 from app.services.pipeline import run_daily_briefing_pipeline
 
@@ -105,13 +106,20 @@ async def _scheduled_briefing_task(market_id: str = "US"):
             )
             return
 
-    logger.info("Executing scheduled pre-market Stonk news refresh + briefing for market=%s...", market_id)
-    await run_daily_briefing_pipeline(
-        send_notification=True,
-        skip_if_holiday=False,
-        refresh_news=True,
-        reset_chat=True,
-    )
+    logger.info("Executing scheduled pre-market Stonks news refresh + briefing for market=%s...", market_id)
+    try:
+        await run_daily_briefing_pipeline(
+            send_notification=True,
+            skip_if_holiday=False,
+            refresh_news=True,
+            reset_chat=True,
+            source="cron",
+        )
+    except BriefingInProgressError:
+        logger.warning(
+            "Scheduled briefing skipped for market=%s: another briefing is already running.",
+            market_id,
+        )
 
 
 def reschedule_briefing_job() -> Dict[str, Any]:

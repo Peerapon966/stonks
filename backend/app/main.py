@@ -8,22 +8,25 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.database import init_db
-from app.routers import auth, briefing, chat, news, portfolio, settings
+from app.routers import auth, briefing, chat, events, news, portfolio, settings
 from app.scheduler import get_scheduler_status, start_scheduler, stop_scheduler
+from app.services.concurrency import reset_sse_shutdown, signal_sse_shutdown
 
 load_dotenv()
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    reset_sse_shutdown()
     init_db()
     start_scheduler()
     yield
+    signal_sse_shutdown()
     stop_scheduler()
 
 
 app = FastAPI(
-    title="Stonk — AI Portfolio & News Advisor",
+    title="Stonks — AI Portfolio & News Advisor",
     version="1.0.0",
     lifespan=lifespan,
 )
@@ -37,6 +40,7 @@ app.add_middleware(
 )
 
 app.include_router(auth.router)
+app.include_router(events.router)
 app.include_router(portfolio.router)
 app.include_router(news.router)
 app.include_router(briefing.router)

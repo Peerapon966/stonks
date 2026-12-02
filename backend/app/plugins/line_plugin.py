@@ -224,7 +224,7 @@ class LineNotificationPlugin(NotificationPlugin):
         total_val_thb = total_val_usd * fx
 
         msg1_lines = [
-            f"📈 STONK DAILY BRIEFING ({trading_date})",
+            f"📈 STONKS DAILY BRIEFING ({trading_date})",
             f"💰 Port: ${total_val_usd:,.2f} (฿{total_val_thb:,.0f})",
             f"📊 Net P&L: ${total_pnl_usd:+,.2f} ({total_pnl_pct:+.2f}%)",
             f"💱 FX: 1 USD = {fx:.2f} THB",
@@ -259,7 +259,7 @@ class LineNotificationPlugin(NotificationPlugin):
         if not creds["access_token"]:
             return {
                 "ok": False,
-                "error": "Central LINE Official Account is not configured on the server yet (LINE_CHANNEL_ACCESS_TOKEN missing in .env).",
+                "error": "LINE messaging bot is not configured on the server yet.",
             }
         if not creds["user_id"]:
             return {
@@ -267,7 +267,7 @@ class LineNotificationPlugin(NotificationPlugin):
                 "error": "Please link or enter your personal LINE User ID (U...) first.",
             }
         test_text = (
-            "✅ Stonk LINE Notification Connected!\n\n"
+            "✅ Stonks LINE Notification Connected!\n\n"
             "• Daily pre-market briefings will be pushed here.\n"
             "• Rich Menu commands: !port, !advice, !trade, !run\n"
             "• Any other message chats directly with your AI Advisor."
@@ -282,7 +282,7 @@ class LineNotificationPlugin(NotificationPlugin):
         creds = self._get_credentials()
         if not creds["enabled"] or not creds["access_token"] or not creds["user_id"]:
             return {"ok": False, "skipped": True}
-        text = f"🔔 STONK SECURITY / SYSTEM ALERT\n▪ {title}\n{details}"
+        text = f"🔔 STONKS SECURITY / SYSTEM ALERT\n▪ {title}\n{details}"
         return await self._push_messages(
             user_id=creds["user_id"],
             access_token=creds["access_token"],
@@ -341,20 +341,24 @@ class LineNotificationPlugin(NotificationPlugin):
         new_avg = preview["new_avg_cost_usd"]
         new_net = preview["new_net_cost_usd"]
         new_net_thb = new_net * fx_rate
+        strat_tag = (preview.get("strategy_tag") or "").strip().lower()
 
-        confirm_data = urlencode(
-            {
-                "action": "confirm_trade",
-                "side": side,
-                "ticker": ticker,
-                "shares": t_shares,
-                "price": t_price,
-            }
-        )
+        confirm_payload: Dict[str, Any] = {
+            "action": "confirm_trade",
+            "side": side,
+            "ticker": ticker,
+            "shares": t_shares,
+            "price": t_price,
+        }
+        if strat_tag:
+            confirm_payload["strategy_tag"] = strat_tag
+        confirm_data = urlencode(confirm_payload)
 
+        tag_line = f"• Strategy: {strat_tag.upper()}\n" if strat_tag else ""
         summary_text = (
             f"📋 TRADE PREVIEW ({side} {ticker})\n"
             f"• Order: {side} {t_shares} {ticker} @ ${t_price:,.2f}\n"
+            f"{tag_line}"
             f"• Old Holding: {preview['old_shares']} sh @ ${preview['old_avg_cost_usd']:,.2f}\n"
             f"• New Net Holding: {new_sh} sh @ ${new_avg:,.4f}/sh\n"
             f"• New Net Cost: ${new_net:,.2f} (฿{new_net_thb:,.0f})"

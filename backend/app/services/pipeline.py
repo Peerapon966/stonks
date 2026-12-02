@@ -5,17 +5,32 @@ from zoneinfo import ZoneInfo
 from app.database import (
     create_daily_session,
     get_news_snapshots,
+    get_previous_briefing_session,
+    get_session_id_by_trading_date,
     get_settings,
     list_holdings,
+    list_watchlist,
     purge_old_sessions,
     save_news_snapshots,
 )
 from app.plugins.registry import get_all_plugins
 from app.services.ai_advisor import generate_daily_briefing, generate_news_summaries
+from app.services.concurrency import (
+    BriefingInProgressError,
+    NewsRefreshInProgressError,
+    broadcast_event,
+    cancel_chats_for_session,
+    get_active_briefing_trading_date,
+    get_briefing_lock,
+    get_news_lock,
+    set_active_briefing_state,
+    set_active_news_refresh,
+)
 from app.services.market_calendar import get_nyse_holiday_name
 from app.services.market_data import (
     fetch_macro_pulse,
     fetch_news_for_ticker,
+    get_deep_catalysts_for_tickers,
     get_quotes_for_tickers,
     get_usd_thb_rate,
 )
@@ -29,9 +44,12 @@ async def get_enriched_portfolio(force_refresh: bool = False) -> Dict[str, Any]:
     fx_rate = float(fx_data["rate"])
 
     holdings = list_holdings()
+    watchlist_rows = list_watchlist()
     tickers = [h["ticker"] for h in holdings]
+    watch_tickers = [w["ticker"] for w in watchlist_rows]
+    all_quote_tickers = list(dict.fromkeys(tickers + watch_tickers))
     quotes = await get_quotes_for_tickers(
-        tickers=tickers, finnhub_api_key=finnhub_key, force_refresh=force_refresh
+        tickers=all_quote_tickers, finnhub_api_key=finnhub_key, force_refresh=force_refresh
     )
 
     enriched: List[Dict[str, Any]] = []
@@ -83,6 +101,24 @@ async def get_enriched_portfolio(force_refresh: bool = False) -> Dict[str, Any]:
             else 0.0
         )
 
+    bucket_allocation: Dict[str, Dict[str, Any]] = {
+        "core": {"count": 0, "market_value_usd": 0.0, "weight_pct": 0.0},
+        "satellite": {"count": 0, "market_value_usd": 0.0, "weight_pct": 0.0},
+        "trade": {"count": 0, "market_value_usd": 0.0, "weight_pct": 0.0},
+    }
+    for item in enriched:
+        tag = (item.get("strategy_tag") or "").strip().lower()
+        if tag in bucket_allocation:
+            bucket_allocation[tag]["count"] += 1
+            bucket_allocation[tag]["market_value_usd"] += item["market_value_usd"]
+    for b_cfg in bucket_allocation.values():
+        b_cfg["market_value_usd"] = round(b_cfg["market_value_usd"], 2)
+        b_cfg["weight_pct"] = (
+            round((b_cfg["market_value_usd"] / total_market_value_usd) * 100.0, 1)
+            if total_market_value_usd > 0
+            else 0.0
+        )
+
     total_pnl_usd = round(total_market_value_usd - total_net_cost_usd, 4)
     total_pnl_pct = (
         round((total_pnl_usd / total_net_cost_usd) * 100.0, 2)
@@ -95,6 +131,30 @@ async def get_enriched_portfolio(force_refresh: bool = False) -> Dict[str, Any]:
         if prev_total_val > 0
         else 0.0
     )
+
+    try:
+        available_cash_usd = max(0.0, round(float(settings.get("available_cash_usd") or 0.0), 2))
+    except Exception:
+        available_cash_usd = 0.0
+    total_capital_usd = round(total_market_value_usd + available_cash_usd, 2)
+    cash_pct_of_capital = (
+        round((available_cash_usd / total_capital_usd) * 100.0, 1)
+        if total_capital_usd > 0
+        else 0.0
+    )
+
+    enriched_watchlist: List[Dict[str, Any]] = []
+    for w in watchlist_rows:
+        wsym = w["ticker"]
+        wq = quotes.get(wsym) or {}
+        enriched_watchlist.append(
+            {
+                **w,
+                "current_price_usd": round(float(wq.get("price") or 0.0), 4),
+                "day_change_pct": round(float(wq.get("change_1d_pct") or 0.0), 2),
+                "rsi_14": wq.get("rsi_14"),
+            }
+        )
 
     return {
         "fx": fx_data,
@@ -110,8 +170,15 @@ async def get_enriched_portfolio(force_refresh: bool = False) -> Dict[str, Any]:
             "total_day_change_thb": round(total_day_change_usd * fx_rate, 2),
             "total_day_change_pct": total_day_change_pct,
             "holding_count": len(enriched),
+            "bucket_allocation": bucket_allocation,
+            "available_cash_usd": available_cash_usd,
+            "available_cash_thb": round(available_cash_usd * fx_rate, 2),
+            "total_capital_usd": total_capital_usd,
+            "total_capital_thb": round(total_capital_usd * fx_rate, 2),
+            "cash_pct_of_capital": cash_pct_of_capital,
         },
         "holdings": enriched,
+        "watchlist": enriched_watchlist,
     }
 
 
@@ -128,36 +195,51 @@ async def run_news_refresh_pipeline() -> Dict[str, Any]:
     3. Run focused AI summarizer (plain-language bullets, sentiment badge, takeaway, links)
     4. Persist into ticker_news_snapshots (never modifies daily_sessions, chat, or LINE notifications)
     """
-    settings = get_settings()
-    finnhub_key = (settings.get("finnhub_api_key") or "").strip()
-    holdings = list_holdings()
-    tickers = [h["ticker"] for h in holdings]
-
-    if not tickers:
-        return save_news_snapshots(
-            summaries=[],
-            raw_articles_by_ticker={},
-            model_used="",
-            active_tickers=[],
+    news_lock = get_news_lock()
+    if news_lock.locked():
+        raise NewsRefreshInProgressError(
+            "News refresh is already in progress. Please wait a moment."
         )
 
-    raw_news_by_ticker: Dict[str, List[Dict[str, Any]]] = {}
-    for h in holdings:
-        sym = h["ticker"]
-        raw_news_by_ticker[sym] = await fetch_news_for_ticker(
-            symbol=sym, finnhub_api_key=finnhub_key, max_articles=8
-        )
+    async with news_lock:
+        set_active_news_refresh(True)
+        try:
+            settings = get_settings()
+            finnhub_key = (settings.get("finnhub_api_key") or "").strip()
+            holdings = list_holdings()
+            tickers = [h["ticker"] for h in holdings]
 
-    ai_news = await generate_news_summaries(
-        holdings=holdings,
-        raw_news_by_ticker=raw_news_by_ticker,
-    )
-    return save_news_snapshots(
-        summaries=ai_news["ticker_summaries"],
-        raw_articles_by_ticker=raw_news_by_ticker,
-        model_used=ai_news.get("model_used", ""),
-        active_tickers=tickers,
-    )
+            if not tickers:
+                saved = save_news_snapshots(
+                    summaries=[],
+                    raw_articles_by_ticker={},
+                    model_used="",
+                    active_tickers=[],
+                )
+                broadcast_event("news_completed", {"count": 0})
+                return saved
+
+            raw_news_by_ticker: Dict[str, List[Dict[str, Any]]] = {}
+            for h in holdings:
+                sym = h["ticker"]
+                raw_news_by_ticker[sym] = await fetch_news_for_ticker(
+                    symbol=sym, finnhub_api_key=finnhub_key, max_articles=8
+                )
+
+            ai_news = await generate_news_summaries(
+                holdings=holdings,
+                raw_news_by_ticker=raw_news_by_ticker,
+            )
+            saved = save_news_snapshots(
+                summaries=ai_news["ticker_summaries"],
+                raw_articles_by_ticker=raw_news_by_ticker,
+                model_used=ai_news.get("model_used", ""),
+                active_tickers=tickers,
+            )
+            broadcast_event("news_completed", {"count": len(saved.get("items") or [])})
+            return saved
+        finally:
+            set_active_news_refresh(False)
 
 
 async def run_daily_briefing_pipeline(
@@ -165,107 +247,166 @@ async def run_daily_briefing_pipeline(
     skip_if_holiday: bool = False,
     refresh_news: bool = False,
     reset_chat: bool = True,
+    source: str = "manual",
 ) -> Dict[str, Any]:
     """
-    Execute the daily briefing pipeline:
-    1. Purge sessions older than 7 days
-    2. If skip_if_holiday=True (scheduled cron), skip immediately on known NYSE holidays ($0 tokens)
-    3. If refresh_news=True (cron job OR user checked 'Also refresh news first'), run news refresh first;
-       otherwise reuse stored news from ticker_news_snapshots without mutating the News panel
-       (silently fetching raw headlines in memory only for any ticker missing from the store).
-    4. Refresh FX, portfolio quotes/technicals, and macro pulse
-    5. Run Flagship AI portfolio briefing (supports structured OPEN vs HOLIDAY response)
-    6. Upsert daily_session for trading_date (clean-slate reset_chat=True) & push LINE digest if OPEN
+    Execute the daily briefing pipeline under a global mutex:
+    - Prevents overlapping cron + manual briefing runs (raises BriefingInProgressError -> HTTP 409)
+    - Tracks the active trading_date so chats on today's session are guarded while past sessions stay usable
+    - Cancels any in-flight/queued chats targeting an overwritten same-day session on reset_chat=True
     """
-    purge_old_sessions(days=7)
-    settings = get_settings()
-    finnhub_key = (settings.get("finnhub_api_key") or "").strip()
+    briefing_lock = get_briefing_lock()
+    if briefing_lock.locked():
+        raise BriefingInProgressError(
+            "A daily briefing is already running. Please wait for it to finish."
+        )
 
-    ny_now = datetime.now(ZoneInfo("America/New_York"))
-    trading_date = ny_now.strftime("%Y-%m-%d")
+    async with briefing_lock:
+        purge_old_sessions(days=7)
+        settings = get_settings()
+        finnhub_key = (settings.get("finnhub_api_key") or "").strip()
 
-    if skip_if_holiday:
-        holiday_name = get_nyse_holiday_name(ny_now.date())
-        if holiday_name:
-            return {
-                "skipped_holiday": True,
-                "market_status": "HOLIDAY",
-                "holiday_name": holiday_name,
-                "current_trading_date": trading_date,
-                "session": None,
-                "news": get_news_snapshots(),
-                "notifications": {},
+        ny_now = datetime.now(ZoneInfo("America/New_York"))
+        trading_date = ny_now.strftime("%Y-%m-%d")
+
+        if skip_if_holiday:
+            holiday_name = get_nyse_holiday_name(ny_now.date())
+            if holiday_name:
+                return {
+                    "skipped_holiday": True,
+                    "market_status": "HOLIDAY",
+                    "holiday_name": holiday_name,
+                    "current_trading_date": trading_date,
+                    "session": None,
+                    "news": get_news_snapshots(),
+                    "notifications": {},
+                }
+
+        set_active_briefing_state(
+            trading_date=trading_date, refresh_news=refresh_news, source=source
+        )
+        try:
+            # If overwriting today's existing session with reset_chat=True, abort any in-flight
+            # or queued chats on that session immediately (saves OpenRouter tokens & prevents stale writes).
+            if reset_chat:
+                existing_sid = get_session_id_by_trading_date(trading_date)
+                if existing_sid is not None:
+                    cancel_chats_for_session(existing_sid, reason="briefing_reset")
+
+            if refresh_news:
+                try:
+                    await run_news_refresh_pipeline()
+                except NewsRefreshInProgressError:
+                    # Wait briefly for an in-flight manual news refresh rather than failing the briefing
+                    async with get_news_lock():
+                        pass
+                # Step 1 (news) is complete; transition live status to Step 2 (briefing generation)
+                set_active_briefing_state(
+                    trading_date=trading_date, refresh_news=False, source=source
+                )
+
+            port_data = await get_enriched_portfolio(force_refresh=True)
+            fx_rate = float(port_data["fx"]["rate"])
+            enriched_holdings = port_data["holdings"]
+            tickers = [h["ticker"] for h in enriched_holdings]
+            macro_pulse = await fetch_macro_pulse()
+
+            # Enrich EQUITY holdings with 6-hour cached deep catalysts (earnings surprises + analyst revisions)
+            quote_types = {
+                h["ticker"]: (h.get("quant") or {}).get("quote_type")
+                for h in enriched_holdings
+            }
+            deep_catalysts = await get_deep_catalysts_for_tickers(
+                tickers=tickers, quote_types=quote_types
+            )
+            for h in enriched_holdings:
+                q = h.setdefault("quant", {})
+                dc = deep_catalysts.get(h["ticker"])
+                if dc:
+                    q["earnings_surprises"] = dc.get("earnings_surprises") or []
+                    q["recent_analyst_actions"] = dc.get("recent_analyst_actions") or []
+
+            previous_briefing = get_previous_briefing_session(before_trading_date=trading_date)
+
+            stored_news_full = get_news_snapshots(tickers=tickers, include_raw_articles=True)
+            stored_by_sym: Dict[str, Dict[str, Any]] = {
+                item["ticker"]: item for item in stored_news_full.get("items", [])
             }
 
-    if refresh_news:
-        await run_news_refresh_pipeline()
+            raw_news_by_ticker: Dict[str, List[Dict[str, Any]]] = {}
+            stored_summaries_clean: List[Dict[str, Any]] = []
+            for h in enriched_holdings:
+                sym = h["ticker"]
+                stored_item = stored_by_sym.get(sym)
+                if stored_item:
+                    raw_news_by_ticker[sym] = stored_item.get("raw_articles") or []
+                    stored_summaries_clean.append(
+                        {
+                            "ticker": stored_item["ticker"],
+                            "sentiment": stored_item["sentiment"],
+                            "summary_bullets": stored_item["summary_bullets"],
+                            "key_takeaway": stored_item["key_takeaway"],
+                            "references": stored_item["references"],
+                        }
+                    )
+                else:
+                    # Ticker has never had news fetched yet — fetch silently in memory so AI isn't blind
+                    raw_news_by_ticker[sym] = await fetch_news_for_ticker(
+                        symbol=sym, finnhub_api_key=finnhub_key, max_articles=8
+                    )
 
-    port_data = await get_enriched_portfolio(force_refresh=True)
-    fx_rate = float(port_data["fx"]["rate"])
-    enriched_holdings = port_data["holdings"]
-    tickers = [h["ticker"] for h in enriched_holdings]
-    macro_pulse = await fetch_macro_pulse()
+            ai_result = await generate_daily_briefing(
+                trading_date=trading_date,
+                usd_thb_rate=fx_rate,
+                macro_pulse=macro_pulse,
+                enriched_holdings=enriched_holdings,
+                raw_news_by_ticker=raw_news_by_ticker,
+                stored_news_summaries=stored_summaries_clean if stored_summaries_clean else None,
+                previous_briefing=previous_briefing,
+                available_cash_usd=float(port_data["summary"].get("available_cash_usd") or 0.0),
+            )
 
-    stored_news_full = get_news_snapshots(tickers=tickers, include_raw_articles=True)
-    stored_by_sym: Dict[str, Dict[str, Any]] = {
-        item["ticker"]: item for item in stored_news_full.get("items", [])
-    }
+            is_holiday = str(ai_result.get("market_status", "OPEN")).upper() == "HOLIDAY"
 
-    raw_news_by_ticker: Dict[str, List[Dict[str, Any]]] = {}
-    stored_summaries_clean: List[Dict[str, Any]] = []
-    for h in enriched_holdings:
-        sym = h["ticker"]
-        stored_item = stored_by_sym.get(sym)
-        if stored_item:
-            raw_news_by_ticker[sym] = stored_item.get("raw_articles") or []
-            stored_summaries_clean.append(
+            session = create_daily_session(
+                trading_date=trading_date,
+                usd_thb_rate=fx_rate,
+                macro_snapshot=macro_pulse,
+                portfolio_snapshot=enriched_holdings,
+                ticker_summaries=ai_result["ticker_summaries"],
+                overall_advice_markdown=ai_result["overall_advice_markdown"],
+                model_used=ai_result["model_used"],
+                system_context_prompt=ai_result["system_context_prompt"],
+                reset_chat=reset_chat,
+            )
+
+            if reset_chat and session and session.get("id"):
+                cancel_chats_for_session(int(session["id"]), reason="briefing_reset")
+
+            set_active_briefing_state(None)
+            broadcast_event(
+                "briefing_completed",
                 {
-                    "ticker": stored_item["ticker"],
-                    "sentiment": stored_item["sentiment"],
-                    "summary_bullets": stored_item["summary_bullets"],
-                    "key_takeaway": stored_item["key_takeaway"],
-                    "references": stored_item["references"],
-                }
-            )
-        else:
-            # Ticker has never had news fetched yet — fetch silently in memory so AI isn't blind
-            raw_news_by_ticker[sym] = await fetch_news_for_ticker(
-                symbol=sym, finnhub_api_key=finnhub_key, max_articles=8
+                    "trading_date": trading_date,
+                    "source": source,
+                    "refreshed_news": bool(refresh_news),
+                    "session_id": session.get("id") if session else None,
+                },
             )
 
-    ai_result = await generate_daily_briefing(
-        trading_date=trading_date,
-        usd_thb_rate=fx_rate,
-        macro_pulse=macro_pulse,
-        enriched_holdings=enriched_holdings,
-        raw_news_by_ticker=raw_news_by_ticker,
-        stored_news_summaries=stored_summaries_clean if stored_summaries_clean else None,
-    )
+            notification_results: Dict[str, Any] = {}
+            if send_notification and not is_holiday:
+                for plugin in get_all_plugins():
+                    notification_results[plugin.plugin_id] = await plugin.send_daily_digest(session)
 
-    is_holiday = str(ai_result.get("market_status", "OPEN")).upper() == "HOLIDAY"
-
-    session = create_daily_session(
-        trading_date=trading_date,
-        usd_thb_rate=fx_rate,
-        macro_snapshot=macro_pulse,
-        portfolio_snapshot=enriched_holdings,
-        ticker_summaries=ai_result["ticker_summaries"],
-        overall_advice_markdown=ai_result["overall_advice_markdown"],
-        model_used=ai_result["model_used"],
-        system_context_prompt=ai_result["system_context_prompt"],
-        reset_chat=reset_chat,
-    )
-
-    notification_results: Dict[str, Any] = {}
-    if send_notification and not is_holiday:
-        for plugin in get_all_plugins():
-            notification_results[plugin.plugin_id] = await plugin.send_daily_digest(session)
-
-    return {
-        "market_status": ai_result.get("market_status", "OPEN"),
-        "holiday_name": ai_result.get("holiday_name"),
-        "current_trading_date": trading_date,
-        "session": session,
-        "news": get_news_snapshots(tickers=tickers, include_raw_articles=False),
-        "notifications": notification_results,
-    }
+            return {
+                "market_status": ai_result.get("market_status", "OPEN"),
+                "holiday_name": ai_result.get("holiday_name"),
+                "current_trading_date": trading_date,
+                "session": session,
+                "news": get_news_snapshots(tickers=tickers, include_raw_articles=False),
+                "notifications": notification_results,
+            }
+        finally:
+            if get_active_briefing_trading_date() is not None:
+                set_active_briefing_state(None)

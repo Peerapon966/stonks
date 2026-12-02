@@ -6,11 +6,18 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-# Point DB to a temporary directory during tests
-_tmp_dir = tempfile.mkdtemp(prefix="stonk_test_")
-os.environ["STONK_DATA_DIR"] = _tmp_dir
+# Point DB & .env lookup to an isolated temporary directory during tests
+_tmp_dir = tempfile.mkdtemp(prefix="stonks_test_")
+os.environ["STONKS_DATA_DIR"] = _tmp_dir
+os.environ.pop("STONKS_ADMIN_PASSWORD", None)
+os.environ.pop("OPENROUTER_API_KEY", None)
 
 from fastapi.testclient import TestClient
+
+import app.database as _db_mod
+
+_db_mod.ROOT_DIR = Path(_tmp_dir)
+_db_mod.BASE_DIR = Path(_tmp_dir)
 
 from app.database import (
     add_chat_message,
@@ -28,15 +35,20 @@ from app.database import (
 )
 from app.main import app
 
+# Ensure app.main's load_dotenv() never leaks host/container .env secrets into isolated unit tests
+os.environ.pop("STONKS_ADMIN_PASSWORD", None)
+os.environ.pop("OPENROUTER_API_KEY", None)
+
 
 def test_transaction_math_and_manual_override():
     init_db()
 
-    # 1. Buy 10 NVDA at $100
-    r1 = apply_transaction("NVDA", "BUY", 10, 100.0, notes="Core AI position")
+    # 1. Buy 10 NVDA at $100 with explicit strategy tag
+    r1 = apply_transaction("NVDA", "BUY", 10, 100.0, strategy_tag="core", notes="Core AI position")
     assert r1["new_shares"] == 10.0
     assert r1["new_avg_cost_usd"] == 100.0
     assert r1["new_net_cost_usd"] == 1000.0
+    assert r1["strategy_tag"] == "core"
 
     # 2. Preview buying 10 more NVDA at $150 -> avg should be $125, net $2500
     prev = preview_transaction("NVDA", "BUY", 10, 150.0)
@@ -184,7 +196,7 @@ def test_auth_rotation_line_ticket_and_channel_separation():
     assert all(m["channel"] == "line" for m in line_msgs)
 
     # Test Stateful Multi-Device Auth & Live Password Rotation
-    os.environ["STONK_ADMIN_PASSWORD"] = "initial-secret-123"
+    os.environ["STONKS_ADMIN_PASSWORD"] = "initial-secret-123"
     try:
         with TestClient(app) as client:
             # Unauthenticated request to /api/portfolio must return 401
@@ -203,8 +215,8 @@ def test_auth_rotation_line_ticket_and_channel_separation():
             authed = client.get("/api/settings", headers={"Authorization": f"Bearer {token}"})
             assert authed.status_code == 200
 
-            # Rotate STONK_ADMIN_PASSWORD in env -> next request automatically revokes all tokens!
-            os.environ["STONK_ADMIN_PASSWORD"] = "rotated-secret-456"
+            # Rotate STONKS_ADMIN_PASSWORD in env -> next request automatically revokes all tokens!
+            os.environ["STONKS_ADMIN_PASSWORD"] = "rotated-secret-456"
             revoked_check = client.get("/api/settings", headers={"Authorization": f"Bearer {token}"})
             assert revoked_check.status_code == 401
 
@@ -391,7 +403,7 @@ def test_auth_rotation_line_ticket_and_channel_separation():
             assert "LINE Mobile Chat" in chat_dir_line
             assert "Speak Thai." in chat_dir_line
     finally:
-        os.environ.pop("STONK_ADMIN_PASSWORD", None)
+        os.environ.pop("STONKS_ADMIN_PASSWORD", None)
         os.environ.pop("LINE_CHANNEL_SECRET", None)
         os.environ.pop("OPENROUTER_API_KEY", None)
 
@@ -511,7 +523,7 @@ def test_independent_news_store_and_decoupled_parsers():
     )
 
     init_db()
-    override_holding("GOOGL", shares=6.0, avg_cost_usd=279.68, notes="Long-term core")
+    override_holding("GOOGL", shares=6.0, avg_cost_usd=279.68, strategy_tag="core", notes="Long-term core")
 
     raw_articles = {
         "GOOGL": [
@@ -857,3 +869,775 @@ def test_server_side_settings_validation():
             assert after["ai_flagship_model"] == before["ai_flagship_model"]
             assert after["user_timezone"] == before["user_timezone"]
             assert after["line_user_id"] == valid_uid
+
+
+def test_required_strategy_tag_enforcement_and_ai_context():
+    from app.services.ai_advisor import build_financial_context_prompt
+
+    init_db()
+    with TestClient(app) as client:
+        # 1. Buying a brand-new stock without a strategy_tag MUST fail with 422 (no default allowed)
+        r_no_tag = client.post(
+            "/api/portfolio/transactions",
+            json={"ticker": "TSLA", "side": "BUY", "shares": 2, "price_usd": 250.0},
+        )
+        assert r_no_tag.status_code == 422
+        assert "strategy_tag" in r_no_tag.json()["detail"]["field_errors"]
+
+        # 2. Invalid strategy tag rejected with 422
+        r_bad_tag = client.post(
+            "/api/portfolio/transactions",
+            json={
+                "ticker": "TSLA",
+                "side": "BUY",
+                "shares": 2,
+                "price_usd": 250.0,
+                "strategy_tag": "yolo",
+            },
+        )
+        assert r_bad_tag.status_code == 422
+
+        # 3. Buying with explicit valid tag succeeds
+        r_ok = client.post(
+            "/api/portfolio/transactions",
+            json={
+                "ticker": "TSLA",
+                "side": "BUY",
+                "shares": 2,
+                "price_usd": 250.0,
+                "strategy_tag": "trade",
+                "notes": "Short-term catalyst swing",
+            },
+        )
+        assert r_ok.status_code == 200
+        assert r_ok.json()["transaction_result"]["strategy_tag"] == "trade"
+
+        # 4. Follow-up BUY on existing holding preserves tag when omitted
+        r_add = client.post(
+            "/api/portfolio/transactions",
+            json={"ticker": "TSLA", "side": "BUY", "shares": 1, "price_usd": 240.0},
+        )
+        assert r_add.status_code == 200
+        assert r_add.json()["transaction_result"]["strategy_tag"] == "trade"
+
+        # 5. Manual override rejects blank strategy_tag with 422, allows valid reclassification
+        r_clear_tag = client.put(
+            "/api/portfolio/holdings/TSLA",
+            json={"shares": 3, "avg_cost_usd": 246.67, "strategy_tag": ""},
+        )
+        assert r_clear_tag.status_code == 422
+
+        r_reclass = client.put(
+            "/api/portfolio/holdings/TSLA",
+            json={"shares": 3, "avg_cost_usd": 246.67, "strategy_tag": "satellite"},
+        )
+        assert r_reclass.status_code == 200
+        assert r_reclass.json()["holding"]["strategy_tag"] == "satellite"
+
+        # 5b. Available Cash / Dry Powder endpoint validates strictly (>= 0) & returns capital ratio
+        r_bad_cash = client.put("/api/portfolio/cash", json={"available_cash_usd": -100})
+        assert r_bad_cash.status_code == 422
+
+        r_good_cash = client.put("/api/portfolio/cash", json={"available_cash_usd": 2500.5})
+        assert r_good_cash.status_code == 200
+        assert r_good_cash.json()["available_cash_usd"] == 2500.5
+        port_sum = r_good_cash.json()["portfolio"]["summary"]
+        assert port_sum["available_cash_usd"] == 2500.5
+        assert port_sum["total_capital_usd"] >= 2500.5
+        assert port_sum["cash_pct_of_capital"] > 0
+
+    # 6. Verify AI financial context packet includes Available Cash, Strategy Bucket Mix & per-stock tags
+    ctx = build_financial_context_prompt(
+        trading_date="2026-11-24",
+        usd_thb_rate=34.5,
+        macro_pulse={},
+        enriched_holdings=[
+            {
+                "ticker": "MSFT",
+                "shares": 3,
+                "avg_cost_usd": 421.0,
+                "current_price_usd": 430.0,
+                "market_value_usd": 1290.0,
+                "day_change_pct": 0.5,
+                "unrealized_pnl_usd": 27.0,
+                "unrealized_pnl_pct": 2.1,
+                "weight_pct": 55.0,
+                "strategy_tag": "core",
+                "notes": "",
+                "quant": {},
+            },
+            {
+                "ticker": "MELI",
+                "shares": 3.75,
+                "avg_cost_usd": 1772.0,
+                "current_price_usd": 1800.0,
+                "market_value_usd": 6750.0,
+                "day_change_pct": 1.2,
+                "unrealized_pnl_usd": 105.0,
+                "unrealized_pnl_pct": 1.5,
+                "weight_pct": 35.0,
+                "strategy_tag": "satellite",
+                "notes": "LatAm fintech growth",
+                "quant": {
+                    "sector": "Consumer Cyclical",
+                    "revenue_growth_pct": 45.1,
+                    "operating_margin_pct": 7.4,
+                    "free_cashflow_usd": -2570000000.0,
+                    "debt_to_equity": 197.4,
+                    "peg_ratio": 0.74,
+                    "beta": 1.39,
+                    "short_pct_float": 2.03,
+                    "earnings_surprises": [-3.6, 0.4, 3.4, -4.8],
+                    "recent_analyst_actions": [
+                        {
+                            "date": "2026-11-19",
+                            "firm": "B of A Securities",
+                            "to_grade": "Buy",
+                            "from_grade": "Buy",
+                            "pt_action": "Lowers",
+                            "target_curr": 2000.0,
+                            "target_prior": 2400.0,
+                        }
+                    ],
+                },
+            },
+            {
+                "ticker": "ORCL",
+                "shares": 5,
+                "avg_cost_usd": 177.0,
+                "current_price_usd": 170.0,
+                "market_value_usd": 850.0,
+                "day_change_pct": -1.5,
+                "unrealized_pnl_usd": -35.0,
+                "unrealized_pnl_pct": -3.9,
+                "weight_pct": 10.0,
+                "strategy_tag": "trade",
+                "notes": "",
+                "quant": {},
+            },
+        ],
+        raw_news_by_ticker={},
+        previous_briefing={
+            "trading_date": "2026-11-23",
+            "overall_advice_markdown": "### Top Priorities\n- MELI: HOLD for now.",
+        },
+        available_cash_usd=2500.0,
+    )
+    assert "Available Cash (Dry Powder):** $2,500.00" in ctx
+    assert "Strategy Bucket Mix" in ctx
+    assert "### MSFT [CORE (Long-Term)]" in ctx
+    assert "### MELI [SATELLITE (Medium-Term)]" in ctx
+    assert "### ORCL [TRADE (Short-Term)]" in ctx
+    assert "CORE (Long-Term): 55.0%" in ctx
+    assert "SATELLITE (Medium-Term): 35.0%" in ctx
+    assert "TRADE (Short-Term): 10.0%" in ctx
+    assert "Rev YoY: +45.1%" in ctx
+    assert "FCF: -$2.57B" in ctx
+    assert "Beta: 1.39" in ctx
+    assert "**Quarterly EPS Surprises (oldest→latest)**: -3.6%, +0.4%, +3.4%, -4.8%" in ctx
+    assert "B of A Securities (Buy, Lowers $2400→$2000)" in ctx
+    assert "PREVIOUS BRIEFING MEMORY (2026-11-23)" in ctx
+
+
+def test_watchlist_crud_validation_and_scout_dossier():
+    from app.services.ai_advisor import format_scout_candidate_block
+
+    init_db()
+    with TestClient(app) as client:
+        # 1. Invalid ticker rejected with 422
+        r_bad = client.post("/api/portfolio/watchlist", json={"ticker": "BAD TICKER!!", "notes": ""})
+        assert r_bad.status_code == 422
+
+        # 2. Valid ticker added & listed
+        r_add = client.post(
+            "/api/portfolio/watchlist",
+            json={"ticker": "nvda", "notes": "Wait for pullback to 50d SMA"},
+        )
+        assert r_add.status_code == 200
+        assert r_add.json()["item"]["ticker"] == "NVDA"
+        assert len(r_add.json()["items"]) == 1
+
+        # 3. Updating note on same ticker upserts cleanly
+        r_upd = client.post(
+            "/api/portfolio/watchlist",
+            json={"ticker": "NVDA", "notes": "Entry under $130"},
+        )
+        assert r_upd.status_code == 200
+        assert r_upd.json()["item"]["notes"] == "Entry under $130"
+        assert len(r_upd.json()["items"]) == 1
+
+        # 4. Delete removes cleanly
+        r_del = client.delete("/api/portfolio/watchlist/NVDA")
+        assert r_del.status_code == 200
+        assert r_del.json()["deleted"] is True
+        assert r_del.json()["items"] == []
+
+    block = format_scout_candidate_block(
+        label="Watchlist",
+        ticker="NVDA",
+        q={
+            "price": 132.5,
+            "change_1d_pct": -1.2,
+            "rsi_14": 44.5,
+            "sma_50": 130.0,
+            "sector": "Technology",
+            "revenue_growth_pct": 62.0,
+        },
+        setup_type="PULLBACK TO 50D SMA",
+        user_note="Entry under $130",
+    )
+    assert "### NVDA [Watchlist] — Setup: PULLBACK TO 50D SMA | Price: $132.50" in block
+    assert "Entry under $130" in block
+    assert "Rev YoY: +62.0%" in block
+
+
+def test_chat_fifo_queue_cancel_in_queue_and_briefing_guards():
+    import asyncio
+    import json
+    import time
+    from unittest.mock import AsyncMock, patch
+
+    import httpx
+
+    from app.scheduler import _scheduled_briefing_task
+    from app.services.ai_advisor import (
+        ChatCancelledError,
+        SessionConflictError,
+        cancel_active_chat_request,
+        chat_with_advisor,
+    )
+    from app.services.concurrency import (
+        BriefingInProgressError,
+        NewsRefreshInProgressError,
+        cancel_chats_for_session,
+        get_briefing_lock,
+        get_news_lock,
+        set_active_briefing_trading_date,
+    )
+    from app.services.pipeline import (
+        run_daily_briefing_pipeline,
+        run_news_refresh_pipeline,
+    )
+
+    init_db()
+
+    # 0. Verify SQLite WAL mode is enabled
+    with get_db() as conn:
+        jm = conn.execute("PRAGMA journal_mode;").fetchone()[0]
+        assert str(jm).lower() == "wal"
+
+    sess_today = create_daily_session(
+        trading_date="2026-11-29",
+        usd_thb_rate=34.5,
+        macro_snapshot={},
+        portfolio_snapshot=[],
+        ticker_summaries=[],
+        overall_advice_markdown="### Advice\nToday's session ready.",
+        model_used="test/model",
+        system_context_prompt="Today system context",
+        reset_chat=True,
+    )
+    sess_past = create_daily_session(
+        trading_date="2026-11-28",
+        usd_thb_rate=34.5,
+        macro_snapshot={},
+        portfolio_snapshot=[],
+        ticker_summaries=[],
+        overall_advice_markdown="### Advice\nYesterday's session ready.",
+        model_used="test/model",
+        system_context_prompt="Yesterday system context",
+        reset_chat=True,
+    )
+
+    def _make_mock_client(calls_log, delay_by_msg, on_stream_start=None, closed_flags=None):
+        class FakeStreamResponse:
+            status_code = 200
+            headers = {"content-type": "text/event-stream"}
+
+            def __init__(self, payload_json):
+                self._payload = payload_json
+                self._user_msg = payload_json["messages"][-1]["content"]
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, exc_type, exc, tb):
+                if closed_flags is not None:
+                    closed_flags.append(self._user_msg)
+                return False
+
+            async def aiter_lines(self):
+                start_t = time.monotonic()
+                rec = {
+                    "user_msg": self._user_msg,
+                    "messages": list(self._payload["messages"]),
+                    "start_t": start_t,
+                    "end_t": None,
+                }
+                calls_log.append(rec)
+                if on_stream_start is not None:
+                    await on_stream_start(self._user_msg)
+                delay = float(delay_by_msg.get(self._user_msg, 0.04))
+                chunk = json.dumps(
+                    {"choices": [{"delta": {"content": f"Reply to: {self._user_msg}"}}]}
+                )
+                yield f"data: {chunk}"
+                if delay > 0:
+                    await asyncio.sleep(delay)
+                rec["end_t"] = time.monotonic()
+                yield "data: [DONE]"
+
+        class FakeAsyncClient:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, exc_type, exc, tb):
+                return False
+
+            def stream(self, method, url, headers=None, json=None):
+                return FakeStreamResponse(json)
+
+        return FakeAsyncClient
+
+    async def _run_all():
+        os.environ["OPENROUTER_API_KEY"] = "sk-or-test-key"
+        try:
+            # 1. PC + Mobile concurrent chats on same (session_id, "web") serialize in strict FIFO order
+            #    and Mobile sees PC's committed turn in its OpenRouter context.
+            calls_fifo = []
+            client_fifo = _make_mock_client(
+                calls_fifo, {"PC question": 0.25, "Mobile question": 0.04}
+            )
+            with patch.object(httpx, "AsyncClient", client_fifo):
+                task_pc = asyncio.create_task(
+                    chat_with_advisor(
+                        session_id=sess_today["id"],
+                        user_message="PC question",
+                        channel="web",
+                        request_id="req-pc",
+                    )
+                )
+                await asyncio.sleep(0.05)
+                task_mobile = asyncio.create_task(
+                    chat_with_advisor(
+                        session_id=sess_today["id"],
+                        user_message="Mobile question",
+                        channel="web",
+                        request_id="req-mobile",
+                    )
+                )
+                res_pc, res_mobile = await asyncio.gather(task_pc, task_mobile)
+
+            assert res_pc["assistant_message"]["content"] == "Reply to: PC question"
+            assert res_mobile["assistant_message"]["content"] == "Reply to: Mobile question"
+            assert [c["user_msg"] for c in calls_fifo] == ["PC question", "Mobile question"]
+            assert calls_fifo[1]["start_t"] >= calls_fifo[0]["end_t"] - 0.005
+            mobile_ctx_contents = [m["content"] for m in calls_fifo[1]["messages"]]
+            assert "PC question" in mobile_ctx_contents
+            assert "Reply to: PC question" in mobile_ctx_contents
+
+            db_msgs = get_session_messages(sess_today["id"], include_system=False, channel="web")
+            assert [m["content"] for m in db_msgs] == [
+                "PC question",
+                "Reply to: PC question",
+                "Mobile question",
+                "Reply to: Mobile question",
+            ]
+
+            # 2. Cancel-in-queue: A holds lock, B and C queue behind A; cancelling B immediately
+            #    exits queue without calling OpenRouter and lets C execute right after A.
+            calls_q = []
+            client_q = _make_mock_client(calls_q, {"Msg A": 0.30, "Msg B": 0.05, "Msg C": 0.04})
+            with patch.object(httpx, "AsyncClient", client_q):
+                task_a = asyncio.create_task(
+                    chat_with_advisor(
+                        session_id=sess_past["id"],
+                        user_message="Msg A",
+                        channel="web",
+                        request_id="queued-req-a",
+                    )
+                )
+                await asyncio.sleep(0.04)
+                t_b_start = time.monotonic()
+                task_b = asyncio.create_task(
+                    chat_with_advisor(
+                        session_id=sess_past["id"],
+                        user_message="Msg B",
+                        channel="web",
+                        request_id="queued-req-b",
+                    )
+                )
+                await asyncio.sleep(0.03)
+                task_c = asyncio.create_task(
+                    chat_with_advisor(
+                        session_id=sess_past["id"],
+                        user_message="Msg C",
+                        channel="web",
+                        request_id="queued-req-c",
+                    )
+                )
+                await asyncio.sleep(0.04)
+                assert cancel_active_chat_request("queued-req-b") is True
+
+                b_cancelled = False
+                try:
+                    await task_b
+                except ChatCancelledError:
+                    b_cancelled = True
+                b_elapsed = time.monotonic() - t_b_start
+                assert b_cancelled is True
+                assert b_elapsed < 0.25  # Cancelled while queued, did not wait for A's 0.30s stream
+
+                res_a, res_c = await asyncio.gather(task_a, task_c)
+                assert res_a["assistant_message"]["content"] == "Reply to: Msg A"
+                assert res_c["assistant_message"]["content"] == "Reply to: Msg C"
+
+            assert [c["user_msg"] for c in calls_q] == ["Msg A", "Msg C"]
+            c_ctx_contents = [m["content"] for m in calls_q[1]["messages"]]
+            assert "Msg A" in c_ctx_contents
+            assert "Msg B" not in c_ctx_contents
+            past_msgs = get_session_messages(sess_past["id"], include_system=False, channel="web")
+            assert [m["content"] for m in past_msgs] == [
+                "Msg A",
+                "Reply to: Msg A",
+                "Msg C",
+                "Reply to: Msg C",
+            ]
+
+            # 3. Active briefing guard: blocks today's session with SessionConflictError,
+            #    while still allowing chats on past days' sessions.
+            calls_guard = []
+            client_guard = _make_mock_client(calls_guard, {"Past chat ok": 0.02})
+            set_active_briefing_trading_date("2026-11-29")
+            try:
+                with patch.object(httpx, "AsyncClient", client_guard):
+                    conflict_today = False
+                    try:
+                        await chat_with_advisor(
+                            session_id=sess_today["id"],
+                            user_message="Blocked on today",
+                            channel="web",
+                        )
+                    except SessionConflictError:
+                        conflict_today = True
+                    assert conflict_today is True
+
+                    res_past = await chat_with_advisor(
+                        session_id=sess_past["id"],
+                        user_message="Past chat ok",
+                        channel="web",
+                    )
+                    assert res_past["assistant_message"]["content"] == "Reply to: Past chat ok"
+            finally:
+                set_active_briefing_trading_date(None)
+
+            # 4a. In-flight chat is immediately aborted with SessionConflictError on briefing reset
+            before_count = len(get_session_messages(sess_today["id"], include_system=False, channel="web"))
+            calls_reset = []
+            closed_flags = []
+            client_reset = _make_mock_client(
+                calls_reset, {"Mid-stream reset": 5.0}, closed_flags=closed_flags
+            )
+            with patch.object(httpx, "AsyncClient", client_reset):
+                t0 = time.monotonic()
+                task_slow = asyncio.create_task(
+                    chat_with_advisor(
+                        session_id=sess_today["id"],
+                        user_message="Mid-stream reset",
+                        channel="web",
+                        request_id="req-reset-midstream",
+                    )
+                )
+                await asyncio.sleep(0.08)
+                cancelled_cnt = cancel_chats_for_session(sess_today["id"], reason="briefing_reset")
+                assert cancelled_cnt == 1
+                got_conflict = False
+                try:
+                    await task_slow
+                except SessionConflictError:
+                    got_conflict = True
+                assert got_conflict is True
+                assert time.monotonic() - t0 < 1.5
+                assert "Mid-stream reset" in closed_flags
+            assert (
+                len(get_session_messages(sess_today["id"], include_system=False, channel="web"))
+                == before_count
+            )
+
+            # 4b. Atomic optimistic created_at guard rejects stale commit if session was overwritten mid-stream
+            async def _mutate_created_at(_msg):
+                with get_db() as conn:
+                    conn.execute(
+                        "UPDATE daily_sessions SET created_at = '2099-01-01T00:00:00+00:00' WHERE id = ?",
+                        (sess_today["id"],),
+                    )
+
+            calls_opt = []
+            client_opt = _make_mock_client(
+                calls_opt, {"Stale commit": 0.03}, on_stream_start=_mutate_created_at
+            )
+            with patch.object(httpx, "AsyncClient", client_opt):
+                got_stale_conflict = False
+                try:
+                    await chat_with_advisor(
+                        session_id=sess_today["id"],
+                        user_message="Stale commit",
+                        channel="web",
+                    )
+                except SessionConflictError:
+                    got_stale_conflict = True
+                assert got_stale_conflict is True
+            assert (
+                len(get_session_messages(sess_today["id"], include_system=False, channel="web"))
+                == before_count
+            )
+
+            # 5. Global briefing & news mutexes prevent overlapping runs (and scheduler skips cleanly)
+            async with get_briefing_lock():
+                got_briefing_busy = False
+                try:
+                    await run_daily_briefing_pipeline(send_notification=False)
+                except BriefingInProgressError:
+                    got_briefing_busy = True
+                assert got_briefing_busy is True
+
+                with patch("app.scheduler.get_nyse_holiday_name", return_value=None):
+                    # Must skip cleanly without raising BriefingInProgressError
+                    await _scheduled_briefing_task(market_id="US")
+
+            async with get_news_lock():
+                got_news_busy = False
+                try:
+                    await run_news_refresh_pipeline()
+                except NewsRefreshInProgressError:
+                    got_news_busy = True
+                assert got_news_busy is True
+        finally:
+            set_active_briefing_trading_date(None)
+            os.environ.pop("OPENROUTER_API_KEY", None)
+
+    asyncio.run(_run_all())
+
+    # 6. Verify HTTP 409 responses on /api/chat and /api/chat/scout when today's briefing is active
+    os.environ["OPENROUTER_API_KEY"] = "sk-or-test-key"
+    set_active_briefing_trading_date("2026-11-29")
+    try:
+        with TestClient(app) as client:
+            r_chat_409 = client.post(
+                "/api/chat",
+                json={"session_id": sess_today["id"], "message": "Hello during briefing"},
+            )
+            assert r_chat_409.status_code == 409
+
+            r_scout_409 = client.post(
+                "/api/chat/scout",
+                json={"session_id": sess_today["id"]},
+            )
+            assert r_scout_409.status_code == 409
+
+            with patch(
+                "app.routers.briefing.run_daily_briefing_pipeline",
+                new=AsyncMock(side_effect=BriefingInProgressError("Briefing busy")),
+            ):
+                r_brief_409 = client.post("/api/briefing/run")
+                assert r_brief_409.status_code == 409
+
+            with patch(
+                "app.routers.news.run_news_refresh_pipeline",
+                new=AsyncMock(side_effect=NewsRefreshInProgressError("News busy")),
+            ):
+                r_news_409 = client.post("/api/news/refresh")
+                assert r_news_409.status_code == 409
+    finally:
+        set_active_briefing_trading_date(None)
+        os.environ.pop("OPENROUTER_API_KEY", None)
+
+
+def test_live_sse_events_snapshot_and_broadcast_sync():
+    import asyncio
+    import json
+    from unittest.mock import patch
+
+    import httpx
+
+    from app.services.ai_advisor import chat_with_advisor
+    from app.services.concurrency import (
+        register_chat_entry,
+        set_active_briefing_state,
+        subscribe_sse,
+        unregister_chat_entry,
+    )
+
+    init_db()
+    sess = create_daily_session(
+        trading_date="2026-11-30",
+        usd_thb_rate=34.5,
+        macro_snapshot={},
+        portfolio_snapshot=[],
+        ticker_summaries=[],
+        overall_advice_markdown="### Advice\nLive SSE session ready.",
+        model_used="test/model",
+        system_context_prompt="SSE system context",
+        reset_chat=True,
+    )
+
+    # 1. Verify GET /api/events?once=true emits immediate snapshot (idle + active briefing)
+    with TestClient(app) as client:
+        r_idle = client.get("/api/events?once=true")
+        assert r_idle.status_code == 200
+        assert "text/event-stream" in r_idle.headers.get("content-type", "")
+        idle_lines = [ln for ln in r_idle.text.splitlines() if ln.startswith("data:")]
+        assert len(idle_lines) == 1
+        snap_idle = json.loads(idle_lines[0][5:].strip())
+        assert snap_idle["type"] == "snapshot"
+        assert snap_idle["briefing"]["running"] is False
+
+        set_active_briefing_state("2026-11-30", refresh_news=True, source="cron")
+        try:
+            r_busy = client.get("/api/events?once=true")
+            snap_busy = json.loads(
+                [ln for ln in r_busy.text.splitlines() if ln.startswith("data:")][0][5:].strip()
+            )
+            assert snap_busy["briefing"] == {
+                "running": True,
+                "trading_date": "2026-11-30",
+                "refresh_news": True,
+                "source": "cron",
+            }
+        finally:
+            set_active_briefing_state(None)
+
+        # 1b. Verify primary /api/ws WebSocket stream delivers unbuffered snapshot, ping/pong,
+        #     portfolio_updated, settings_updated, and briefing_status frames in real time!
+        with client.websocket_connect("/api/ws") as ws:
+            ws_snap = ws.receive_json()
+            assert ws_snap["type"] == "snapshot"
+            assert ws_snap["briefing"]["running"] is False
+
+            ws.send_text("ping")
+            assert ws.receive_json() == {"type": "pong"}
+
+            # Mutating watchlist / cash / settings from Session 1 pushes live frames to Session 2 WS
+            r_wl = client.post("/api/portfolio/watchlist", json={"ticker": "AAPL", "notes": "Watch"})
+            assert r_wl.status_code == 200
+            ws_port_evt = ws.receive_json()
+            assert ws_port_evt["type"] == "portfolio_updated"
+            assert ws_port_evt["reason"] == "watchlist_updated"
+
+            r_tz = client.put("/api/settings", json={"user_timezone": "Asia/Bangkok"})
+            assert r_tz.status_code == 200
+            ws_set_evt = ws.receive_json()
+            assert ws_set_evt["type"] == "settings_updated"
+            assert ws_set_evt["settings"]["user_timezone"] == "Asia/Bangkok"
+
+            client.delete("/api/portfolio/watchlist/AAPL")
+            assert ws.receive_json()["type"] == "portfolio_updated"
+
+            # Opportunity Scout: broadcasts scouting_active=True immediately (even during market scan prep),
+            # blocks duplicate Scout Ideas with 409, and supports instant cancel during prep
+            scout_e = register_chat_entry(
+                session_id=sess["id"],
+                channel="web",
+                request_id="scout-prep-1",
+                mode="scout",
+                initial_status="prep",
+            )
+            try:
+                r_dup_scout = client.post("/api/chat/scout", json={"session_id": sess["id"]})
+                assert r_dup_scout.status_code == 409
+                assert "already running" in r_dup_scout.json()["detail"].lower()
+
+                r_cancel_prep = client.post("/api/chat/cancel", json={"request_id": "scout-prep-1"})
+                assert r_cancel_prep.status_code == 200
+                assert r_cancel_prep.json()["cancelled"] is True
+                assert scout_e.cancel_event.is_set() is True
+            finally:
+                unregister_chat_entry(scout_e)
+
+    # 2. Verify live queue state transitions & cross-session chat_session_updated broadcasts
+    class FakeSSEChatStream:
+        status_code = 200
+        headers = {"content-type": "text/event-stream"}
+
+        def __init__(self, msg: str, delay: float):
+            self._msg = msg
+            self._delay = delay
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def aiter_lines(self):
+            chunk = json.dumps({"choices": [{"delta": {"content": f"Ans: {self._msg}"}}]})
+            yield f"data: {chunk}"
+            await asyncio.sleep(self._delay)
+            yield "data: [DONE]"
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        def stream(self, method, url, headers=None, json=None):
+            user_msg = json["messages"][-1]["content"]
+            return FakeSSEChatStream(user_msg, 0.20 if user_msg == "Turn 1" else 0.04)
+
+    async def _run_sse_chat_flow():
+        os.environ["OPENROUTER_API_KEY"] = "sk-or-test-key"
+        try:
+            with subscribe_sse() as queue:
+                with patch.object(httpx, "AsyncClient", FakeClient):
+                    t1 = asyncio.create_task(
+                        chat_with_advisor(
+                            session_id=sess["id"],
+                            user_message="Turn 1",
+                            channel="web",
+                            request_id="sse-req-1",
+                        )
+                    )
+                    await asyncio.sleep(0.05)
+                    t2 = asyncio.create_task(
+                        chat_with_advisor(
+                            session_id=sess["id"],
+                            user_message="Turn 2",
+                            channel="web",
+                            request_id="sse-req-2",
+                        )
+                    )
+                    await asyncio.gather(t1, t2)
+
+                events = []
+                while not queue.empty():
+                    events.append(queue.get_nowait())
+
+                chat_states = [
+                    (e["active_request_id"], e["queued_request_ids"])
+                    for e in events
+                    if e["type"] == "chat_state" and e["session_id"] == sess["id"]
+                ]
+                # Must observe: req-1 active -> req-2 queued behind req-1 -> req-2 active -> idle
+                assert ("sse-req-1", []) in chat_states
+                assert ("sse-req-1", ["sse-req-2"]) in chat_states
+                assert ("sse-req-2", []) in chat_states
+                assert chat_states[-1] == (None, [])
+
+                updates = [e for e in events if e["type"] == "chat_session_updated"]
+                assert len(updates) == 2
+                assert updates[0]["completed_request_id"] == "sse-req-1"
+                assert len(updates[0]["session"]["messages"]) == 2
+                assert updates[1]["completed_request_id"] == "sse-req-2"
+                assert len(updates[1]["session"]["messages"]) == 4
+        finally:
+            os.environ.pop("OPENROUTER_API_KEY", None)
+
+    asyncio.run(_run_sse_chat_flow())

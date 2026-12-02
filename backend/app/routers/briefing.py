@@ -10,6 +10,7 @@ from app.database import (
 )
 from app.routers.auth import require_auth
 from app.scheduler import get_scheduler_status
+from app.services.concurrency import BriefingInProgressError
 from app.services.pipeline import get_current_us_trading_date, run_daily_briefing_pipeline
 
 router = APIRouter(
@@ -67,11 +68,14 @@ async def run_briefing_now_endpoint(
         False, description="Refresh & AI-summarize news first before generating the briefing"
     ),
 ) -> Dict[str, Any]:
-    result = await run_daily_briefing_pipeline(
-        send_notification=send_notification,
-        refresh_news=refresh_news,
-        reset_chat=True,
-    )
+    try:
+        result = await run_daily_briefing_pipeline(
+            send_notification=send_notification,
+            refresh_news=refresh_news,
+            reset_chat=True,
+        )
+    except BriefingInProgressError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     result["recent_sessions"] = list_recent_sessions(days=7)
     result["scheduler"] = get_scheduler_status()
     return result

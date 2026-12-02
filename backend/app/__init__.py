@@ -1,1 +1,1 @@
-"""Stonk Backend Application Package."""
+"""Stonks Backend Application Package."""

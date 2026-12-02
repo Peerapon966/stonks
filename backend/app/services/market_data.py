@@ -1,4 +1,6 @@
+import asyncio
 import logging
+import math
 import re
 import time
 from datetime import datetime, timedelta, timezone
@@ -12,6 +14,7 @@ import yfinance as yf
 logger = logging.getLogger(__name__)
 
 CACHE_TTL_SECONDS = 120  # 2 minutes
+DEEP_CATALYST_TTL_SECONDS = 6 * 3600  # 6 hours (earnings history & analyst revisions)
 
 _fx_cache: Dict[str, Any] = {
     "rate": 34.50,
@@ -22,6 +25,17 @@ _fx_cache: Dict[str, Any] = {
 
 _quote_cache: Dict[str, Dict[str, Any]] = {}
 _quote_cache_ts: float = 0.0
+_deep_catalyst_cache: Dict[str, Dict[str, Any]] = {}
+
+
+def _safe_float(val: Any) -> Optional[float]:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        f = float(val)
+        return f if math.isfinite(f) else None
+    except Exception:
+        return None
 
 
 def _now_iso() -> str:
@@ -133,6 +147,18 @@ def _fetch_single_ticker_yf_quant(symbol: str) -> Dict[str, Any]:
         "target_low_price": None,
         "target_high_price": None,
         "recommendation_key": None,
+        "quote_type": None,
+        "sector": None,
+        "revenue_growth_pct": None,
+        "earnings_growth_pct": None,
+        "operating_margin_pct": None,
+        "profit_margin_pct": None,
+        "free_cashflow_usd": None,
+        "debt_to_equity": None,
+        "peg_ratio": None,
+        "price_to_sales": None,
+        "beta": None,
+        "short_pct_float": None,
     }
     try:
         tk = yf.Ticker(symbol)
@@ -205,9 +231,50 @@ def _fetch_single_ticker_yf_quant(symbol: str) -> Dict[str, Any]:
                 result["target_high_price"] = round(float(info["targetHighPrice"]), 2)
             if info.get("recommendationKey"):
                 result["recommendation_key"] = str(info["recommendationKey"]).upper()
+            if info.get("quoteType"):
+                result["quote_type"] = str(info["quoteType"]).upper()
+            if info.get("sector"):
+                result["sector"] = str(info["sector"]).strip()
 
-            # Earnings date extraction
-            cal = getattr(tk, "calendar", None)
+            rev_g = _safe_float(info.get("revenueGrowth"))
+            if rev_g is not None:
+                result["revenue_growth_pct"] = round(rev_g * 100.0, 1)
+            eps_g = _safe_float(info.get("earningsGrowth"))
+            if eps_g is not None:
+                result["earnings_growth_pct"] = round(eps_g * 100.0, 1)
+            op_m = _safe_float(info.get("operatingMargins"))
+            if op_m is not None:
+                result["operating_margin_pct"] = round(op_m * 100.0, 1)
+            prof_m = _safe_float(info.get("profitMargins"))
+            if prof_m is not None:
+                result["profit_margin_pct"] = round(prof_m * 100.0, 1)
+            fcf = _safe_float(info.get("freeCashflow"))
+            if fcf is not None:
+                result["free_cashflow_usd"] = round(fcf, 2)
+            dte = _safe_float(info.get("debtToEquity"))
+            if dte is not None:
+                result["debt_to_equity"] = round(dte, 1)
+            peg = _safe_float(info.get("pegRatio"))
+            if peg is None:
+                peg = _safe_float(info.get("trailingPegRatio"))
+            if peg is not None:
+                result["peg_ratio"] = round(peg, 2)
+            ps = _safe_float(info.get("priceToSalesTrailing12Months"))
+            if ps is not None:
+                result["price_to_sales"] = round(ps, 2)
+            beta_val = _safe_float(info.get("beta"))
+            if beta_val is not None:
+                result["beta"] = round(beta_val, 2)
+            short_f = _safe_float(info.get("shortPercentOfFloat"))
+            if short_f is not None:
+                result["short_pct_float"] = round(short_f * 100.0, 2)
+
+            # Earnings date extraction (skip ETFs/Funds to avoid unnecessary 404 lookups)
+            cal = (
+                getattr(tk, "calendar", None)
+                if result.get("quote_type") in (None, "EQUITY")
+                else None
+            )
             earnings_dt: Optional[datetime] = None
             if isinstance(cal, dict) and "Earnings Date" in cal:
                 ed_list = cal["Earnings Date"]
@@ -278,6 +345,128 @@ async def get_quotes_for_tickers(
         _quote_cache[sym] = q
 
     _quote_cache_ts = now_ts
+    return results
+
+
+def _fetch_single_ticker_deep_catalysts(symbol: str) -> Dict[str, Any]:
+    """
+    Fetch deeper equity catalyst history (last 4 quarterly EPS surprises + recent analyst
+    upgrades/downgrades & price target revisions). Only called for EQUITY tickers during
+    daily briefings and cached for 6 hours so live quote polls remain fast.
+    """
+    out: Dict[str, Any] = {
+        "earnings_surprises": [],
+        "recent_analyst_actions": [],
+    }
+    try:
+        tk = yf.Ticker(symbol)
+
+        # 1. Quarterly EPS surprise history (last 4 quarters, oldest -> latest)
+        try:
+            eh = tk.earnings_history
+            if eh is not None and not eh.empty and "surprisePercent" in eh.columns:
+                surprises: List[float] = []
+                for val in eh["surprisePercent"].dropna().tail(4).tolist():
+                    f = _safe_float(val)
+                    if f is not None:
+                        surprises.append(round(f * 100.0, 1))
+                out["earnings_surprises"] = surprises
+        except Exception as eh_exc:
+            logger.debug("earnings_history unavailable for %s: %s", symbol, eh_exc)
+
+        # 2. Recent analyst rating / price target revisions (up to 3 within 120 days)
+        try:
+            ud = tk.upgrades_downgrades
+            if ud is not None and not ud.empty:
+                try:
+                    ud = ud.sort_index(ascending=False)
+                except Exception:
+                    pass
+                cutoff_dt = datetime.now(timezone.utc) - timedelta(days=120)
+                actions: List[Dict[str, Any]] = []
+                for idx_dt, row in ud.head(10).iterrows():
+                    date_str = ""
+                    try:
+                        if hasattr(idx_dt, "to_pydatetime"):
+                            dt_obj = idx_dt.to_pydatetime()
+                        elif isinstance(idx_dt, datetime):
+                            dt_obj = idx_dt
+                        else:
+                            dt_obj = None
+                        if dt_obj is not None:
+                            if dt_obj.tzinfo is None:
+                                dt_obj = dt_obj.replace(tzinfo=timezone.utc)
+                            if dt_obj < cutoff_dt:
+                                continue
+                            date_str = dt_obj.strftime("%Y-%m-%d")
+                    except Exception:
+                        pass
+
+                    firm = str(row.get("Firm") or "").strip()
+                    to_grade = str(row.get("ToGrade") or "").strip()
+                    from_grade = str(row.get("FromGrade") or "").strip()
+                    pt_action = str(row.get("priceTargetAction") or "").strip()
+                    curr_pt = _safe_float(row.get("currentPriceTarget"))
+                    prior_pt = _safe_float(row.get("priorPriceTarget"))
+                    if not firm:
+                        continue
+                    actions.append(
+                        {
+                            "date": date_str,
+                            "firm": firm,
+                            "to_grade": to_grade,
+                            "from_grade": from_grade,
+                            "pt_action": pt_action,
+                            "target_curr": round(curr_pt, 2) if curr_pt and curr_pt > 0 else None,
+                            "target_prior": round(prior_pt, 2) if prior_pt and prior_pt > 0 else None,
+                        }
+                    )
+                    if len(actions) >= 3:
+                        break
+                out["recent_analyst_actions"] = actions
+        except Exception as ud_exc:
+            logger.debug("upgrades_downgrades unavailable for %s: %s", symbol, ud_exc)
+    except Exception as exc:
+        logger.debug("Deep catalyst fetch failed for %s: %s", symbol, exc)
+    return out
+
+
+async def get_deep_catalysts_for_tickers(
+    tickers: List[str],
+    quote_types: Optional[Dict[str, Optional[str]]] = None,
+    force_refresh: bool = False,
+) -> Dict[str, Dict[str, Any]]:
+    """Return 6-hour cached earnings surprises & analyst revisions for EQUITY tickers."""
+    now_ts = time.time()
+    results: Dict[str, Dict[str, Any]] = {}
+    qtypes = {k.upper(): (v or "").upper() for k, v in (quote_types or {}).items()}
+
+    for raw_sym in tickers:
+        sym = raw_sym.strip().upper()
+        if not sym:
+            continue
+        # Skip ETFs / Funds / Indexes (avoids unnecessary 404 lookups like VOO)
+        qt = qtypes.get(sym, "")
+        if qt and qt != "EQUITY":
+            results[sym] = {"earnings_surprises": [], "recent_analyst_actions": []}
+            continue
+
+        cached = _deep_catalyst_cache.get(sym)
+        if (
+            not force_refresh
+            and cached
+            and (now_ts - float(cached.get("_ts", 0.0))) < DEEP_CATALYST_TTL_SECONDS
+        ):
+            results[sym] = {
+                "earnings_surprises": cached["earnings_surprises"],
+                "recent_analyst_actions": cached["recent_analyst_actions"],
+            }
+            continue
+
+        fetched = await asyncio.to_thread(_fetch_single_ticker_deep_catalysts, sym)
+        _deep_catalyst_cache[sym] = {**fetched, "_ts": now_ts}
+        results[sym] = fetched
+
     return results
 
 
@@ -583,4 +772,169 @@ async def search_tickers(
                 break
 
     return results
+
+
+# ---------------------------------------------------------------------------
+# Free Liquid US Opportunity Scanner (1–3 Month Swing Setups for Scout Ideas)
+# ---------------------------------------------------------------------------
+SCOUT_SCAN_UNIVERSE: List[str] = [
+    "NVDA", "META", "TSM", "NFLX", "CRWD", "PANW", "PLTR", "ANET", "APP",
+    "UBER", "NOW", "COST", "JPM", "GS", "LLY", "ISRG", "GEV", "CEG",
+    "VST", "MU", "AMD", "ARM", "INTU", "ADBE", "SHOP", "SPOT", "BKNG",
+    "V", "MA", "UNH", "NEE", "CAT", "LMT", "TSLA", "AAPL", "RDDT",
+]
+
+_scout_scan_cache: Dict[str, Any] = {"ts": 0.0, "rows": []}
+SCOUT_SCAN_TTL_SECONDS = 1800  # 30 minutes
+
+
+def _run_batch_opportunity_scan(universe: List[str]) -> List[Dict[str, Any]]:
+    """
+    Fast single-batch 3-month technical screen over liquid US equities.
+    Scores concrete 1–3 month setups (Pullback in Uptrend vs. Momentum Breakout)
+    while filtering out overbought chasing (RSI > 74) and broken downtrends.
+    """
+    if not universe:
+        return []
+    scored: List[Dict[str, Any]] = []
+    try:
+        df = yf.download(
+            tickers=universe,
+            period="3mo",
+            interval="1d",
+            group_by="ticker",
+            threads=True,
+            progress=False,
+            auto_adjust=True,
+        )
+        if df is None or df.empty:
+            return []
+
+        single_ticker = len(universe) == 1
+        for sym in universe:
+            try:
+                sub = df if single_ticker else df[sym]
+                if sub is None or sub.empty or "Close" not in sub:
+                    continue
+                closes = [
+                    float(x)
+                    for x in sub["Close"].dropna().tolist()
+                    if _safe_float(x) is not None
+                ]
+                if len(closes) < 50:
+                    continue
+                curr = closes[-1]
+                if curr <= 0:
+                    continue
+                c5 = closes[-6] if len(closes) >= 6 else closes[0]
+                c21 = closes[-22] if len(closes) >= 22 else closes[0]
+                c60 = closes[0]
+                chg_5d = ((curr - c5) / c5) * 100.0 if c5 > 0 else 0.0
+                chg_1m = ((curr - c21) / c21) * 100.0 if c21 > 0 else 0.0
+                chg_3m = ((curr - c60) / c60) * 100.0 if c60 > 0 else 0.0
+                sma_50 = sum(closes[-50:]) / 50.0
+                dist_sma50 = ((curr - sma_50) / sma_50) * 100.0 if sma_50 > 0 else 0.0
+                rsi = _compute_rsi(closes, 14)
+                if rsi is None:
+                    continue
+
+                rel_vol = 1.0
+                if "Volume" in sub:
+                    vols = [
+                        float(x)
+                        for x in sub["Volume"].dropna().tolist()
+                        if _safe_float(x) and float(x) > 0
+                    ]
+                    if len(vols) >= 20:
+                        avg_v20 = sum(vols[-20:]) / 20.0
+                        if avg_v20 > 0:
+                            rel_vol = vols[-1] / avg_v20
+
+                # Reject severely overbought chasing or deeply broken downtrends
+                if rsi > 74.0 or dist_sma50 < -14.0:
+                    continue
+
+                setup_type = ""
+                score = 0.0
+
+                # Setup A: Pullback in Healthy Uptrend (classic 1-3M swing entry)
+                if chg_3m > 2.0 and -7.0 <= dist_sma50 <= 3.5 and 30.0 <= rsi <= 52.0:
+                    setup_type = "PULLBACK TO 50D SMA"
+                    score = 70.0 + min(chg_3m, 30.0) * 0.6 + (52.0 - rsi) * 0.8
+                # Setup B: Momentum Continuation / Breakout above 50d SMA
+                elif chg_1m > 3.0 and 0.5 <= dist_sma50 <= 12.0 and 50.0 <= rsi <= 68.0:
+                    setup_type = "MOMENTUM BREAKOUT"
+                    score = 65.0 + min(chg_1m, 25.0) * 0.9 + min(rel_vol, 2.5) * 6.0
+                # Setup C: Oversold Quality Rebound Candidate
+                elif rsi <= 36.0 and dist_sma50 >= -12.0:
+                    setup_type = "OVERSOLD BOUNCE"
+                    score = 55.0 + (38.0 - rsi) * 1.4
+                else:
+                    continue
+
+                scored.append(
+                    {
+                        "ticker": sym,
+                        "setup_type": setup_type,
+                        "score": round(score, 1),
+                        "price": round(curr, 2),
+                        "change_5d_pct": round(chg_5d, 2),
+                        "change_1m_pct": round(chg_1m, 2),
+                        "change_3m_pct": round(chg_3m, 2),
+                        "dist_sma50_pct": round(dist_sma50, 2),
+                        "rsi_14": round(rsi, 1),
+                        "rel_volume": round(rel_vol, 2),
+                    }
+                )
+            except Exception:
+                continue
+    except Exception as exc:
+        logger.warning("Batch opportunity scan failed: %s", exc)
+
+    scored.sort(key=lambda x: x["score"], reverse=True)
+    return scored
+
+
+async def scan_trade_opportunities(
+    exclude_tickers: List[str],
+    max_candidates: int = 6,
+    force_refresh: bool = False,
+) -> List[Dict[str, Any]]:
+    """
+    Return top 1–3 month US trade candidates outside `exclude_tickers`, enriched with
+    live quant, fundamentals, earnings countdown, and deep catalysts.
+    """
+    now_ts = time.time()
+    excluded = {t.strip().upper() for t in exclude_tickers if t and t.strip()}
+
+    if (
+        not force_refresh
+        and _scout_scan_cache["rows"]
+        and (now_ts - float(_scout_scan_cache["ts"])) < SCOUT_SCAN_TTL_SECONDS
+    ):
+        raw_scored = list(_scout_scan_cache["rows"])
+    else:
+        raw_scored = await asyncio.to_thread(_run_batch_opportunity_scan, SCOUT_SCAN_UNIVERSE)
+        if raw_scored:
+            _scout_scan_cache["rows"] = raw_scored
+            _scout_scan_cache["ts"] = now_ts
+
+    picked = [r for r in raw_scored if r["ticker"] not in excluded][:max_candidates]
+    if not picked:
+        return []
+
+    pick_syms = [p["ticker"] for p in picked]
+    quotes = await get_quotes_for_tickers(tickers=pick_syms, force_refresh=False)
+    qtypes = {s: (quotes.get(s) or {}).get("quote_type") for s in pick_syms}
+    deep = await get_deep_catalysts_for_tickers(tickers=pick_syms, quote_types=qtypes)
+
+    enriched: List[Dict[str, Any]] = []
+    for p in picked:
+        sym = p["ticker"]
+        q = dict(quotes.get(sym) or {})
+        dc = deep.get(sym) or {}
+        q["earnings_surprises"] = dc.get("earnings_surprises") or []
+        q["recent_analyst_actions"] = dc.get("recent_analyst_actions") or []
+        enriched.append({**p, "quant": q})
+    return enriched
 

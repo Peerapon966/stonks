@@ -2,6 +2,7 @@ import copy
 import hashlib
 import json
 import os
+import re
 import secrets
 import sqlite3
 from contextlib import contextmanager
@@ -13,8 +14,31 @@ from dotenv import dotenv_values
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 ROOT_DIR = BASE_DIR.parent
-DATA_DIR = Path(os.environ.get("STONK_DATA_DIR", str(BASE_DIR / "data")))
-DB_PATH = DATA_DIR / "stonk.db"
+DATA_DIR = Path(os.environ.get("STONKS_DATA_DIR", str(BASE_DIR / "data")))
+DB_PATH = DATA_DIR / "stonks.db"
+
+VALID_STRATEGY_TAGS = ("core", "satellite", "trade")
+STRATEGY_TAG_LABELS: Dict[str, str] = {
+    "core": "CORE (Long-Term)",
+    "satellite": "SATELLITE (Medium-Term)",
+    "trade": "TRADE (Short-Term)",
+}
+
+
+def normalize_strategy_tag(raw: Optional[str], required: bool = False) -> str:
+    """Validate and normalize a holding strategy tag ('core' | 'satellite' | 'trade')."""
+    val = (raw or "").strip().lower()
+    if not val:
+        if required:
+            raise ValueError(
+                "Strategy tag is required before investing (choose 'core', 'satellite', or 'trade')."
+            )
+        return ""
+    if val not in VALID_STRATEGY_TAGS:
+        raise ValueError(
+            f"Invalid strategy tag '{val}'. Must be one of: core, satellite, trade."
+        )
+    return val
 
 # Strictly USER CONFIG stored in SQLite (no system API keys or infrastructure secrets)
 DEFAULT_SETTINGS: Dict[str, Any] = {
@@ -25,6 +49,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "custom_advisor_prompt": "",
     "line_user_id": "",
     "line_enabled": False,
+    "available_cash_usd": 0.0,
     "display_currency": "USD",
     "user_timezone": "UTC",
     "market_schedules": {
@@ -94,6 +119,7 @@ def get_db():
     conn = sqlite3.connect(str(DB_PATH), check_same_thread=False, timeout=30.0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON;")
+    conn.execute("PRAGMA busy_timeout = 30000;")
     try:
         yield conn
         conn.commit()
@@ -135,7 +161,7 @@ def get_env_var(name: str) -> str:
 
 
 def get_current_admin_password() -> str:
-    return get_env_var("STONK_ADMIN_PASSWORD")
+    return get_env_var("STONKS_ADMIN_PASSWORD")
 
 
 def is_auth_enabled() -> bool:
@@ -144,7 +170,7 @@ def is_auth_enabled() -> bool:
 
 def sync_admin_password_from_env() -> bool:
     """
-    Compare current STONK_ADMIN_PASSWORD hash against stored hash in SQLite.
+    Compare current STONKS_ADMIN_PASSWORD hash against stored hash in SQLite.
     If the password changed in .env, automatically revoke all active auth_sessions!
     Returns True if a rotation was detected and sessions were revoked.
     """
@@ -177,6 +203,9 @@ def sync_admin_password_from_env() -> bool:
 
 def init_db() -> None:
     with get_db() as conn:
+        # Enable WAL mode so concurrent reads (quotes/UI) never block behind briefing/chat writes
+        conn.execute("PRAGMA journal_mode = WAL;")
+        conn.execute("PRAGMA synchronous = NORMAL;")
         conn.executescript(
             """
             CREATE TABLE IF NOT EXISTS portfolio_holdings (
@@ -184,6 +213,7 @@ def init_db() -> None:
                 ticker TEXT NOT NULL UNIQUE,
                 shares REAL NOT NULL,
                 avg_cost_usd REAL NOT NULL,
+                strategy_tag TEXT NOT NULL DEFAULT '',
                 notes TEXT DEFAULT '',
                 updated_at TEXT NOT NULL
             );
@@ -255,11 +285,26 @@ def init_db() -> None:
                 updated_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS watchlist_items (
+                ticker TEXT PRIMARY KEY,
+                notes TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            );
+
             CREATE INDEX IF NOT EXISTS idx_daily_sessions_created_at ON daily_sessions(created_at);
             CREATE INDEX IF NOT EXISTS idx_chat_messages_session_id ON chat_messages(session_id);
             CREATE INDEX IF NOT EXISTS idx_auth_sessions_expires_at ON auth_sessions(expires_at);
             """
         )
+        # Safe additive column migration for existing SQLite databases
+        holding_cols = {
+            r["name"]
+            for r in conn.execute("PRAGMA table_info(portfolio_holdings)").fetchall()
+        }
+        if "strategy_tag" not in holding_cols:
+            conn.execute(
+                "ALTER TABLE portfolio_holdings ADD COLUMN strategy_tag TEXT NOT NULL DEFAULT ''"
+            )
         for k, v in DEFAULT_SETTINGS.items():
             conn.execute(
                 "INSERT OR IGNORE INTO settings (key, value_json) VALUES (?, ?)",
@@ -578,12 +623,13 @@ def update_settings(updates: Dict[str, Any]) -> Dict[str, Any]:
 def list_holdings() -> List[Dict[str, Any]]:
     with get_db() as conn:
         rows = conn.execute(
-            "SELECT id, ticker, shares, avg_cost_usd, notes, updated_at "
+            "SELECT id, ticker, shares, avg_cost_usd, strategy_tag, notes, updated_at "
             "FROM portfolio_holdings ORDER BY ticker ASC"
         ).fetchall()
         holdings = []
         for r in rows:
             d = dict(r)
+            d["strategy_tag"] = (d.get("strategy_tag") or "").strip().lower()
             d["net_cost_usd"] = round(d["shares"] * d["avg_cost_usd"], 4)
             holdings.append(d)
         return holdings
@@ -601,7 +647,11 @@ def list_transactions(limit: int = 30) -> List[Dict[str, Any]]:
 
 
 def preview_transaction(
-    ticker: str, side: str, shares: float, price_usd: float
+    ticker: str,
+    side: str,
+    shares: float,
+    price_usd: float,
+    strategy_tag: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Calculate the resulting shares, avg cost, and net cost without mutating DB."""
     ticker_clean = ticker.strip().upper()
@@ -611,14 +661,18 @@ def preview_transaction(
     if price_usd < 0:
         raise ValueError("Transaction price cannot be negative.")
 
+    if strategy_tag is not None and strategy_tag.strip():
+        normalize_strategy_tag(strategy_tag, required=True)
+
     with get_db() as conn:
         existing = conn.execute(
-            "SELECT shares, avg_cost_usd, notes FROM portfolio_holdings WHERE ticker = ?",
+            "SELECT shares, avg_cost_usd, strategy_tag, notes FROM portfolio_holdings WHERE ticker = ?",
             (ticker_clean,),
         ).fetchone()
 
     old_shares = float(existing["shares"]) if existing else 0.0
     old_avg = float(existing["avg_cost_usd"]) if existing else 0.0
+    existing_tag = (existing["strategy_tag"] or "").strip().lower() if existing else ""
 
     if side_clean == "BUY":
         new_shares = round(old_shares + shares, 8)
@@ -636,6 +690,12 @@ def preview_transaction(
     else:
         raise ValueError("Transaction side must be 'BUY' or 'SELL'.")
 
+    resolved_tag = (
+        normalize_strategy_tag(strategy_tag, required=False)
+        if strategy_tag is not None and strategy_tag.strip()
+        else existing_tag
+    )
+
     return {
         "ticker": ticker_clean,
         "side": side_clean,
@@ -647,6 +707,9 @@ def preview_transaction(
         "new_shares": new_shares,
         "new_avg_cost_usd": new_avg,
         "new_net_cost_usd": round(new_shares * new_avg, 4),
+        "existing_strategy_tag": existing_tag,
+        "strategy_tag": resolved_tag,
+        "is_new_holding": existing is None,
     }
 
 
@@ -655,9 +718,12 @@ def apply_transaction(
     side: str,
     shares: float,
     price_usd: float,
+    strategy_tag: Optional[str] = None,
     notes: Optional[str] = None,
 ) -> Dict[str, Any]:
-    calc = preview_transaction(ticker, side, shares, price_usd)
+    calc = preview_transaction(
+        ticker, side, shares, price_usd, strategy_tag=strategy_tag
+    )
     ticker_clean = calc["ticker"]
     new_shares = calc["new_shares"]
     new_avg = calc["new_avg_cost_usd"]
@@ -665,9 +731,10 @@ def apply_transaction(
 
     with get_db() as conn:
         existing = conn.execute(
-            "SELECT notes FROM portfolio_holdings WHERE ticker = ?",
+            "SELECT strategy_tag, notes FROM portfolio_holdings WHERE ticker = ?",
             (ticker_clean,),
         ).fetchone()
+        existing_tag = (existing["strategy_tag"] or "").strip().lower() if existing else ""
         final_notes = (
             notes
             if notes is not None
@@ -675,22 +742,33 @@ def apply_transaction(
         )
 
         if new_shares <= 1e-8:
+            final_tag = existing_tag
             conn.execute(
                 "DELETE FROM portfolio_holdings WHERE ticker = ?",
                 (ticker_clean,),
             )
         else:
+            if strategy_tag is not None:
+                final_tag = normalize_strategy_tag(strategy_tag, required=True)
+            elif existing_tag in VALID_STRATEGY_TAGS:
+                final_tag = existing_tag
+            else:
+                raise ValueError(
+                    "Strategy tag is required before investing (choose 'core', 'satellite', or 'trade')."
+                )
+
             conn.execute(
                 """
-                INSERT INTO portfolio_holdings (ticker, shares, avg_cost_usd, notes, updated_at)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO portfolio_holdings (ticker, shares, avg_cost_usd, strategy_tag, notes, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
                 ON CONFLICT(ticker) DO UPDATE SET
                     shares = excluded.shares,
                     avg_cost_usd = excluded.avg_cost_usd,
+                    strategy_tag = excluded.strategy_tag,
                     notes = excluded.notes,
                     updated_at = excluded.updated_at
                 """,
-                (ticker_clean, new_shares, new_avg, final_notes, ts),
+                (ticker_clean, new_shares, new_avg, final_tag, final_notes, ts),
             )
 
         conn.execute(
@@ -711,6 +789,7 @@ def apply_transaction(
             ),
         )
 
+    calc["strategy_tag"] = final_tag
     return calc
 
 
@@ -719,9 +798,10 @@ def override_holding(
     shares: float,
     avg_cost_usd: Optional[float] = None,
     net_cost_usd: Optional[float] = None,
+    strategy_tag: Optional[str] = None,
     notes: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Directly set or override a holding's shares, avg_cost_usd (or net_cost_usd), and notes."""
+    """Directly set or override a holding's shares, avg_cost_usd (or net_cost_usd), strategy_tag, and notes."""
     ticker_clean = ticker.strip().upper()
     if not ticker_clean:
         raise ValueError("Ticker is required.")
@@ -735,6 +815,7 @@ def override_holding(
             "shares": 0.0,
             "avg_cost_usd": 0.0,
             "net_cost_usd": 0.0,
+            "strategy_tag": "",
             "notes": "",
         }
 
@@ -748,9 +829,18 @@ def override_holding(
     ts = now_iso()
     with get_db() as conn:
         existing = conn.execute(
-            "SELECT notes FROM portfolio_holdings WHERE ticker = ?",
+            "SELECT strategy_tag, notes FROM portfolio_holdings WHERE ticker = ?",
             (ticker_clean,),
         ).fetchone()
+        existing_tag = (existing["strategy_tag"] or "").strip().lower() if existing else ""
+        if strategy_tag is not None:
+            final_tag = normalize_strategy_tag(strategy_tag, required=True)
+        elif existing_tag in VALID_STRATEGY_TAGS:
+            final_tag = existing_tag
+        else:
+            raise ValueError(
+                "Strategy tag is required (choose 'core', 'satellite', or 'trade')."
+            )
         final_notes = (
             notes
             if notes is not None
@@ -758,22 +848,24 @@ def override_holding(
         )
         conn.execute(
             """
-            INSERT INTO portfolio_holdings (ticker, shares, avg_cost_usd, notes, updated_at)
-            VALUES (?, ?, ?, ?, ?)
+            INSERT INTO portfolio_holdings (ticker, shares, avg_cost_usd, strategy_tag, notes, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?)
             ON CONFLICT(ticker) DO UPDATE SET
                 shares = excluded.shares,
                 avg_cost_usd = excluded.avg_cost_usd,
+                strategy_tag = excluded.strategy_tag,
                 notes = excluded.notes,
                 updated_at = excluded.updated_at
             """,
-            (ticker_clean, round(shares, 8), round(final_avg, 6), final_notes, ts),
+            (ticker_clean, round(shares, 8), round(final_avg, 6), final_tag, final_notes, ts),
         )
         row = conn.execute(
-            "SELECT id, ticker, shares, avg_cost_usd, notes, updated_at "
+            "SELECT id, ticker, shares, avg_cost_usd, strategy_tag, notes, updated_at "
             "FROM portfolio_holdings WHERE ticker = ?",
             (ticker_clean,),
         ).fetchone()
         d = dict(row)
+        d["strategy_tag"] = (d.get("strategy_tag") or "").strip().lower()
         d["net_cost_usd"] = round(d["shares"] * d["avg_cost_usd"], 4)
         return d
 
@@ -784,6 +876,63 @@ def delete_holding(ticker: str) -> bool:
         cur = conn.execute(
             "DELETE FROM portfolio_holdings WHERE ticker = ?", (ticker_clean,)
         )
+        return cur.rowcount > 0
+
+
+# ---------------------------------------------------------------------------
+# Watchlist ("Radar") Operations — Lightweight candidate list for Scout Ideas
+# ---------------------------------------------------------------------------
+WATCHLIST_TICKER_RE = re.compile(r"^[A-Z0-9][A-Z0-9.\-]{0,14}$")
+MAX_WATCHLIST_ITEMS = 20
+
+
+def list_watchlist() -> List[Dict[str, Any]]:
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT ticker, notes, created_at FROM watchlist_items ORDER BY ticker ASC"
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
+def upsert_watchlist_item(ticker: str, notes: str = "") -> Dict[str, Any]:
+    sym = (ticker or "").strip().upper()
+    if not sym or not WATCHLIST_TICKER_RE.match(sym):
+        raise ValueError("Invalid ticker symbol (expected 1–15 letters/digits, e.g. NVDA).")
+    clean_notes = (notes or "").strip()
+    if len(clean_notes) > 300:
+        raise ValueError("Watchlist note cannot exceed 300 characters.")
+
+    ts = now_iso()
+    with get_db() as conn:
+        existing = conn.execute(
+            "SELECT ticker FROM watchlist_items WHERE ticker = ?", (sym,)
+        ).fetchone()
+        if not existing:
+            cnt = conn.execute("SELECT COUNT(*) AS c FROM watchlist_items").fetchone()["c"]
+            if cnt >= MAX_WATCHLIST_ITEMS:
+                raise ValueError(
+                    f"Watchlist is limited to {MAX_WATCHLIST_ITEMS} tickers to keep scouting focused."
+                )
+        conn.execute(
+            """
+            INSERT INTO watchlist_items (ticker, notes, created_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(ticker) DO UPDATE SET
+                notes = excluded.notes
+            """,
+            (sym, clean_notes, ts),
+        )
+        row = conn.execute(
+            "SELECT ticker, notes, created_at FROM watchlist_items WHERE ticker = ?",
+            (sym,),
+        ).fetchone()
+        return dict(row)
+
+
+def delete_watchlist_item(ticker: str) -> bool:
+    sym = (ticker or "").strip().upper()
+    with get_db() as conn:
+        cur = conn.execute("DELETE FROM watchlist_items WHERE ticker = ?", (sym,))
         return cur.rowcount > 0
 
 
@@ -1093,6 +1242,29 @@ def get_latest_session(channel: str = "web") -> Optional[Dict[str, Any]]:
         return _format_session_row(row, include_messages=True, channel=channel)
 
 
+def get_previous_briefing_session(before_trading_date: str) -> Optional[Dict[str, Any]]:
+    """Return the most recent valid AI briefing prior to `before_trading_date` for stance continuity."""
+    with get_db() as conn:
+        rows = conn.execute(
+            """
+            SELECT * FROM daily_sessions
+            WHERE trading_date < ?
+            ORDER BY trading_date DESC, id DESC
+            LIMIT 5
+            """,
+            (before_trading_date,),
+        ).fetchall()
+    for r in rows:
+        d = dict(r)
+        if is_session_chat_ready(d):
+            return {
+                "trading_date": d["trading_date"],
+                "overall_advice_markdown": d["overall_advice_markdown"],
+                "model_used": d["model_used"],
+            }
+    return None
+
+
 def get_session_by_id(
     session_id: int, channel: str = "web"
 ) -> Optional[Dict[str, Any]]:
@@ -1103,6 +1275,16 @@ def get_session_by_id(
         if not row:
             return None
         return _format_session_row(row, include_messages=True, channel=channel)
+
+
+def get_session_id_by_trading_date(trading_date: str) -> Optional[int]:
+    """Return the existing session ID for `trading_date`, if one exists."""
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT id FROM daily_sessions WHERE trading_date = ? ORDER BY id DESC LIMIT 1",
+            (trading_date,),
+        ).fetchone()
+        return int(row["id"]) if row else None
 
 
 def list_recent_sessions(days: int = 7, max_sessions: int = 7) -> List[Dict[str, Any]]:
@@ -1184,6 +1366,57 @@ def add_chat_message(
             (msg_id,),
         ).fetchone()
         return dict(row)
+
+
+def add_chat_turn_atomic(
+    session_id: int,
+    channel: str,
+    user_content: str,
+    assistant_content: str,
+    expected_session_created_at: str,
+) -> Optional[Dict[str, Dict[str, Any]]]:
+    """
+    Atomically verify `daily_sessions.created_at == expected_session_created_at`
+    and insert both the user and assistant messages in a single SQLite transaction.
+    Returns None (writing zero rows) if the session was deleted or overwritten/reset.
+    """
+    ts_user = now_iso()
+    ts_assistant = now_iso()
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT created_at FROM daily_sessions WHERE id = ?",
+            (session_id,),
+        ).fetchone()
+        if not row or row["created_at"] != expected_session_created_at:
+            return None
+
+        cur_u = conn.execute(
+            """
+            INSERT INTO chat_messages (session_id, role, channel, content, created_at)
+            VALUES (?, 'user', ?, ?, ?)
+            """,
+            (session_id, channel, user_content, ts_user),
+        )
+        u_id = cur_u.lastrowid
+        cur_a = conn.execute(
+            """
+            INSERT INTO chat_messages (session_id, role, channel, content, created_at)
+            VALUES (?, 'assistant', ?, ?, ?)
+            """,
+            (session_id, channel, assistant_content, ts_assistant),
+        )
+        a_id = cur_a.lastrowid
+        u_row = conn.execute(
+            "SELECT id, session_id, role, channel, content, created_at "
+            "FROM chat_messages WHERE id = ?",
+            (u_id,),
+        ).fetchone()
+        a_row = conn.execute(
+            "SELECT id, session_id, role, channel, content, created_at "
+            "FROM chat_messages WHERE id = ?",
+            (a_id,),
+        ).fetchone()
+        return {"user_message": dict(u_row), "assistant_message": dict(a_row)}
 
 
 def delete_chat_turn(

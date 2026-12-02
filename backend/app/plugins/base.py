@@ -3,7 +3,7 @@ from typing import Any, Dict, List, Optional
 
 
 class NotificationPlugin(ABC):
-    """Base interface for Stonk notification & two-way chat plugins (LINE, Telegram, Discord, Slack, etc.)."""
+    """Base interface for Stonks notification & two-way chat plugins (LINE, Telegram, Discord, Slack, etc.)."""
 
     plugin_id: str
     display_name: str

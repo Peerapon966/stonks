@@ -1,0 +1,30 @@
+# Git & CI
+.git
+.gitignore
+.github
+README.md
+
+# Secrets & local env (never bake into image)
+.env
+.env.*
+
+# Local SQLite databases
+data/
+backend/data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite3
+
+# Python caches & virtualenvs
+**/__pycache__/
+**/*.py[cod]
+**/.pytest_cache/
+.venv/
+venv/
+backend/.venv/
+
+# Frontend local artifacts (rebuilt cleanly in Stage 1)
+frontend/node_modules/
+frontend/dist/
+node_modules/

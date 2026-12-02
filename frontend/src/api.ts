@@ -1,4 +1,69 @@
 export type Currency = 'USD' | 'THB';
+export type StrategyTag = 'core' | 'satellite' | 'trade';
+
+export const STRATEGY_TAG_META: Record<
+  StrategyTag,
+  {
+    id: StrategyTag;
+    label: string;
+    shortLabel: string;
+    horizon: string;
+    badgeClass: string;
+    activeClass: string;
+    barClass: string;
+    dotClass: string;
+    textClass: string;
+  }
+> = {
+  core: {
+    id: 'core',
+    label: 'Core',
+    shortLabel: 'CORE',
+    horizon: 'Long-Term',
+    badgeClass: 'bg-sky-500/15 text-sky-300 border-sky-500/35',
+    activeClass: 'bg-sky-500/20 text-sky-200 border-sky-400/70 shadow-sm',
+    barClass: 'bg-sky-400',
+    dotClass: 'bg-sky-400',
+    textClass: 'text-sky-400/90',
+  },
+  satellite: {
+    id: 'satellite',
+    label: 'Satellite',
+    shortLabel: 'SATELLITE',
+    horizon: 'Medium-Term',
+    badgeClass: 'bg-violet-500/15 text-violet-300 border-violet-500/35',
+    activeClass: 'bg-violet-500/20 text-violet-200 border-violet-400/70 shadow-sm',
+    barClass: 'bg-violet-400',
+    dotClass: 'bg-violet-400',
+    textClass: 'text-violet-400/90',
+  },
+  trade: {
+    id: 'trade',
+    label: 'Trade',
+    shortLabel: 'TRADE',
+    horizon: 'Short-Term',
+    badgeClass: 'bg-amber-500/15 text-amber-300 border-amber-500/35',
+    activeClass: 'bg-amber-500/20 text-amber-200 border-amber-400/70 shadow-sm',
+    barClass: 'bg-amber-400',
+    dotClass: 'bg-amber-400',
+    textClass: 'text-amber-400/90',
+  },
+};
+
+export interface WatchlistItem {
+  ticker: string;
+  notes: string;
+  created_at: string;
+  current_price_usd?: number;
+  day_change_pct?: number;
+  rsi_14?: number | null;
+}
+
+export const STRATEGY_TAG_LIST: StrategyTag[] = ['core', 'satellite', 'trade'];
+
+export function isValidStrategyTag(val: string | null | undefined): val is StrategyTag {
+  return val === 'core' || val === 'satellite' || val === 'trade';
+}
 
 export interface FxInfo {
   rate: number;
@@ -43,6 +108,7 @@ export interface HoldingItem {
   shares: number;
   avg_cost_usd: number;
   net_cost_usd: number;
+  strategy_tag: StrategyTag | '';
   notes: string;
   updated_at: string;
   current_price_usd: number;
@@ -53,6 +119,12 @@ export interface HoldingItem {
   unrealized_pnl_pct: number;
   weight_pct: number;
   quant?: TickerQuant;
+}
+
+export interface BucketAllocationEntry {
+  count: number;
+  market_value_usd: number;
+  weight_pct: number;
 }
 
 export interface PortfolioSummary {
@@ -67,6 +139,12 @@ export interface PortfolioSummary {
   total_day_change_thb: number;
   total_day_change_pct: number;
   holding_count: number;
+  bucket_allocation?: Record<StrategyTag, BucketAllocationEntry>;
+  available_cash_usd?: number;
+  available_cash_thb?: number;
+  total_capital_usd?: number;
+  total_capital_thb?: number;
+  cash_pct_of_capital?: number;
 }
 
 export interface TransactionRecord {
@@ -255,7 +333,7 @@ export interface OpenRouterModel {
   is_priority: boolean;
 }
 
-const TOKEN_STORAGE_KEY = 'stonk_auth_token';
+const TOKEN_STORAGE_KEY = 'stonks_auth_token';
 
 export function setStoredAuthToken(token: string | null) {
   if (token) {
@@ -267,6 +345,16 @@ export function setStoredAuthToken(token: string | null) {
 
 export function getStoredAuthToken(): string | null {
   return localStorage.getItem(TOKEN_STORAGE_KEY);
+}
+
+export class ApiHttpError extends Error {
+  status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'ApiHttpError';
+    this.status = status;
+  }
 }
 
 export class ApiValidationError extends Error {
@@ -297,7 +385,7 @@ async function requestJson<T>(url: string, options?: RequestInit): Promise<T> {
 
   if (res.status === 401 && !url.includes('/api/auth/login') && !url.includes('/api/auth/status')) {
     setStoredAuthToken(null);
-    window.dispatchEvent(new CustomEvent('stonk:unauthorized'));
+    window.dispatchEvent(new CustomEvent('stonks:unauthorized'));
   }
 
   if (!res.ok) {
@@ -319,7 +407,7 @@ async function requestJson<T>(url: string, options?: RequestInit): Promise<T> {
     if (fieldErrors) {
       throw new ApiValidationError(errMsg, fieldErrors);
     }
-    throw new Error(errMsg);
+    throw new ApiHttpError(errMsg, res.status);
   }
   return res.json();
 }
@@ -393,6 +481,7 @@ export const api = {
       fx: FxInfo;
       summary: PortfolioSummary;
       holdings: HoldingItem[];
+      watchlist?: WatchlistItem[];
       recent_transactions: TransactionRecord[];
     }>(`/api/portfolio?force_refresh=${forceRefresh}`),
 
@@ -409,6 +498,7 @@ export const api = {
     side: 'BUY' | 'SELL';
     shares: number;
     price_usd: number;
+    strategy_tag?: StrategyTag;
   }) =>
     requestJson<TransactionPreview>('/api/portfolio/transactions/preview', {
       method: 'POST',
@@ -420,6 +510,7 @@ export const api = {
     side: 'BUY' | 'SELL';
     shares: number;
     price_usd: number;
+    strategy_tag?: StrategyTag;
     notes?: string;
   }) =>
     requestJson<{
@@ -437,6 +528,7 @@ export const api = {
       shares: number;
       avg_cost_usd?: number;
       net_cost_usd?: number;
+      strategy_tag?: StrategyTag;
       notes?: string;
     }
   ) =>
@@ -455,6 +547,30 @@ export const api = {
     }>(`/api/portfolio/holdings/${encodeURIComponent(ticker)}`, {
       method: 'DELETE',
     }),
+
+  updateAvailableCash: (available_cash_usd: number) =>
+    requestJson<{
+      available_cash_usd: number;
+      portfolio: { fx: FxInfo; summary: PortfolioSummary; holdings: HoldingItem[] };
+    }>('/api/portfolio/cash', {
+      method: 'PUT',
+      body: JSON.stringify({ available_cash_usd }),
+    }),
+
+  // Watchlist ("Radar")
+  getWatchlist: () => requestJson<{ items: WatchlistItem[] }>('/api/portfolio/watchlist'),
+
+  addWatchlistItem: (ticker: string, notes = '') =>
+    requestJson<{ item: WatchlistItem; items: WatchlistItem[] }>('/api/portfolio/watchlist', {
+      method: 'POST',
+      body: JSON.stringify({ ticker, notes }),
+    }),
+
+  deleteWatchlistItem: (ticker: string) =>
+    requestJson<{ deleted: boolean; items: WatchlistItem[] }>(
+      `/api/portfolio/watchlist/${encodeURIComponent(ticker)}`,
+      { method: 'DELETE' }
+    ),
 
   // Independent News Feed
   getNews: () => requestJson<NewsFeedResponse>('/api/news'),
@@ -522,6 +638,27 @@ export const api = {
     requestJson<{ ok: boolean; cancelled: boolean }>('/api/chat/cancel', {
       method: 'POST',
       body: JSON.stringify({ request_id: requestId }),
+    }),
+
+  scoutOpportunities: (
+    sessionId?: number,
+    signal?: AbortSignal,
+    requestId?: string
+  ) =>
+    requestJson<{
+      session_id: number;
+      user_message: ChatMessage;
+      assistant_message: ChatMessage;
+      watchlist_count: number;
+      scanned_count: number;
+      session: DailySession;
+    }>('/api/chat/scout', {
+      method: 'POST',
+      body: JSON.stringify({
+        session_id: sessionId,
+        request_id: requestId,
+      }),
+      signal,
     }),
 
   deleteChatTurn: (sessionId: number, messageId: number) =>
@@ -628,6 +765,187 @@ export function formatDateTimeInTz(
   } catch {
     return `${new Date(isoString).toISOString().slice(0, 16).replace('T', ' ')} (UTC)`;
   }
+}
+
+export interface WebSessionChatState {
+  session_id: number;
+  active_request_id: string | null;
+  active_mode?: 'chat' | 'scout' | string | null;
+  queued_request_ids: string[];
+  scouting_prep?: boolean;
+  scouting_active?: boolean;
+}
+
+export interface LiveBriefingState {
+  running: boolean;
+  trading_date: string | null;
+  refresh_news: boolean;
+  source: string | null;
+}
+
+export type LiveServerEvent =
+  | {
+      type: 'snapshot';
+      briefing: LiveBriefingState;
+      news_refreshing: boolean;
+      web_chats: Record<string, WebSessionChatState>;
+    }
+  | ({ type: 'briefing_status' } & LiveBriefingState)
+  | {
+      type: 'briefing_completed';
+      trading_date: string;
+      source: string;
+      refreshed_news: boolean;
+      session_id: number | null;
+    }
+  | { type: 'news_status'; running: boolean }
+  | { type: 'news_completed'; count?: number }
+  | ({ type: 'chat_state' } & WebSessionChatState)
+  | {
+      type: 'chat_session_updated';
+      session_id: number;
+      reason: 'turn_committed' | 'turn_deleted' | string;
+      completed_request_id: string | null;
+      session: DailySession;
+    }
+  | {
+      type: 'portfolio_updated';
+      reason?: string;
+      ticker?: string;
+    }
+  | {
+      type: 'settings_updated';
+      settings: AppSettings;
+      scheduler: SchedulerStatus;
+    }
+  | {
+      type: 'auth_sessions_changed';
+      reason?: string;
+      revoked_session_id?: number | null;
+      revoked_all?: boolean;
+    };
+
+export function connectLiveEvents(
+  onEvent: (evt: LiveServerEvent, isReconnect: boolean) => void
+): () => void {
+  let stopped = false;
+  let hasConnectedOnce = false;
+  let ws: WebSocket | null = null;
+  let retryTimer: ReturnType<typeof setTimeout> | null = null;
+  let pingTimer: ReturnType<typeof setInterval> | null = null;
+
+  const clearTimers = () => {
+    if (retryTimer) {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+    if (pingTimer) {
+      clearInterval(pingTimer);
+      pingTimer = null;
+    }
+  };
+
+  const connect = () => {
+    if (stopped) return;
+    clearTimers();
+
+    const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const token = getStoredAuthToken();
+    const qs = token ? `?token=${encodeURIComponent(token)}` : '';
+    const socket = new WebSocket(`${wsProto}//${window.location.host}/api/ws${qs}`);
+    ws = socket;
+    let isReconnectAttempt = hasConnectedOnce;
+
+    socket.onopen = () => {
+      isReconnectAttempt = hasConnectedOnce;
+      hasConnectedOnce = true;
+      if (pingTimer) clearInterval(pingTimer);
+      pingTimer = setInterval(() => {
+        if (socket.readyState === WebSocket.OPEN) {
+          try {
+            socket.send('ping');
+          } catch {
+            // ignore
+          }
+        }
+      }, 25_000);
+    };
+
+    socket.onmessage = (ev) => {
+      if (typeof ev.data !== 'string') return;
+      try {
+        const parsed = JSON.parse(ev.data) as { type?: string };
+        if (!parsed || !parsed.type || parsed.type === 'ping' || parsed.type === 'pong') {
+          return;
+        }
+        if (parsed.type === 'auth_revoked') {
+          stopped = true;
+          clearTimers();
+          setStoredAuthToken(null);
+          window.dispatchEvent(new CustomEvent('stonks:unauthorized'));
+          socket.close();
+          return;
+        }
+        onEvent(parsed as LiveServerEvent, isReconnectAttempt);
+      } catch {
+        // ignore malformed frame
+      }
+    };
+
+    socket.onclose = (ev) => {
+      if (ws === socket) {
+        ws = null;
+      }
+      if (pingTimer) {
+        clearInterval(pingTimer);
+        pingTimer = null;
+      }
+      if (ev.code === 4401) {
+        stopped = true;
+        clearTimers();
+        setStoredAuthToken(null);
+        window.dispatchEvent(new CustomEvent('stonks:unauthorized'));
+        return;
+      }
+      if (!stopped) {
+        retryTimer = setTimeout(() => {
+          retryTimer = null;
+          connect();
+        }, 1200);
+      }
+    };
+
+    socket.onerror = () => {
+      // onclose handles reconnect
+    };
+  };
+
+  const handleVisibilityChange = () => {
+    if (
+      document.visibilityState === 'visible' &&
+      !stopped &&
+      (!ws || ws.readyState === WebSocket.CLOSED)
+    ) {
+      connect();
+    }
+  };
+  document.addEventListener('visibilitychange', handleVisibilityChange);
+
+  connect();
+
+  return () => {
+    stopped = true;
+    document.removeEventListener('visibilitychange', handleVisibilityChange);
+    clearTimers();
+    if (ws) {
+      try {
+        ws.close();
+      } catch {
+        // ignore
+      }
+      ws = null;
+    }
+  };
 }
 
 export function isSessionChatReady(session: DailySession | null | undefined): boolean {

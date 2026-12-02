@@ -1,4 +1,4 @@
-# Stonk 📈
+# Stonks 📈
 
 AI-powered US stock news aggregator, portfolio advisor, and multi-channel conversational assistant (Web + LINE Messaging API).
 

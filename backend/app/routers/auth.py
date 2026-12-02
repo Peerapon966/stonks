@@ -16,11 +16,12 @@ from app.database import (
     sync_admin_password_from_env,
     verify_auth_token,
 )
+from app.services.concurrency import broadcast_event
 from app.services.event_notifier import dispatch_event_notification
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
-COOKIE_NAME = "stonk_session"
+COOKIE_NAME = "stonks_session"
 COOKIE_MAX_AGE = 30 * 24 * 3600  # 30 days
 
 
@@ -76,7 +77,7 @@ def _parse_device_name(user_agent: str) -> str:
 
 async def require_auth(request: Request) -> Optional[Dict[str, Any]]:
     """
-    FastAPI dependency to protect /api/* routes when STONK_ADMIN_PASSWORD is set.
+    FastAPI dependency to protect /api/* routes when STONKS_ADMIN_PASSWORD is set.
     Also runs sync_admin_password_from_env() so password changes in .env immediately
     invalidate all existing tokens.
     """
@@ -161,6 +162,7 @@ async def login_endpoint(
         title="New Device Login",
         details=f"• Device: {device}\n• IP: {client_ip}",
     )
+    broadcast_event("auth_sessions_changed", {"reason": "login"})
 
     return {
         "ok": True,
@@ -202,6 +204,7 @@ async def exchange_line_ticket_endpoint(
         title="LINE Form Ticket Authenticated",
         details=f"• Device: {device}\n• IP: {client_ip}",
     )
+    broadcast_event("auth_sessions_changed", {"reason": "line_ticket"})
 
     return {
         "ok": True,
@@ -214,8 +217,16 @@ async def exchange_line_ticket_endpoint(
 @router.post("/logout")
 async def logout_endpoint(request: Request, response: Response) -> Dict[str, Any]:
     raw_token = _extract_raw_token(request)
+    verified = verify_auth_token(raw_token)
     revoke_auth_token(raw_token)
     response.delete_cookie(key=COOKIE_NAME, path="/")
+    broadcast_event(
+        "auth_sessions_changed",
+        {
+            "reason": "logout",
+            "revoked_session_id": int(verified["id"]) if verified else None,
+        },
+    )
     return {"ok": True}
 
 
@@ -234,6 +245,10 @@ async def revoke_session_endpoint(session_id: int, request: Request) -> Dict[str
     if not revoked:
         raise HTTPException(status_code=404, detail="Session not found")
 
+    broadcast_event(
+        "auth_sessions_changed",
+        {"reason": "revoked", "revoked_session_id": int(session_id)},
+    )
     client_ip = _get_client_ip(request)
     await dispatch_event_notification(
         event_id="session_revoked",
@@ -253,6 +268,7 @@ async def logout_all_devices_endpoint(
 ) -> Dict[str, Any]:
     count = revoke_all_auth_sessions()
     response.delete_cookie(key=COOKIE_NAME, path="/")
+    broadcast_event("auth_sessions_changed", {"reason": "logout_all", "revoked_all": True})
 
     client_ip = _get_client_ip(request)
     await dispatch_event_notification(

@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Bot,
   ChevronDown,
+  Compass,
   ExternalLink,
   History,
   Loader2,
@@ -20,6 +21,7 @@ import {
 } from 'lucide-react';
 import {
   api,
+  ApiHttpError,
   Currency,
   DailySession,
   formatDateTimeInTz,
@@ -28,12 +30,18 @@ import {
   FxInfo,
   HoldingItem,
   isSessionChatReady,
+  isValidStrategyTag,
   NewsFeedResponse,
   PortfolioSummary,
   SchedulerStatus,
   SearchResultItem,
   SessionListItem,
+  STRATEGY_TAG_LIST,
+  STRATEGY_TAG_META,
+  StrategyTag,
   TickerNewsSummary,
+  WatchlistItem,
+  WebSessionChatState,
 } from '../api';
 import { LoadingSpinner } from '../components/LoadingSpinner';
 import { MarkdownRenderer, renderInline } from '../components/MarkdownRenderer';
@@ -41,6 +49,27 @@ import { PaginationBar } from '../components/PaginationBar';
 
 const PORTFOLIO_PAGE_SIZE = 5;
 const NEWS_PAGE_SIZE = 3;
+const STORAGE_KEY_PORTFOLIO_EXPANDED = 'stonks_ui_portfolio_expanded';
+const STORAGE_KEY_NEWS_EXPANDED = 'stonks_ui_news_expanded';
+
+function readStoredBool(key: string, fallback: boolean): boolean {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (raw === 'true') return true;
+    if (raw === 'false') return false;
+  } catch {
+    // ignore storage errors
+  }
+  return fallback;
+}
+
+function writeStoredBool(key: string, value: boolean): void {
+  try {
+    window.localStorage.setItem(key, value ? 'true' : 'false');
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function matchesTickerQuery(ticker: string, rawQuery: string): boolean {
   const q = rawQuery.trim().toLowerCase();
@@ -51,6 +80,7 @@ function matchesTickerQuery(ticker: string, rawQuery: string): boolean {
 }
 
 interface MainPageProps {
+  isVisible?: boolean;
   currency: Currency;
   userTimezone: string;
   configuredModel: string;
@@ -65,17 +95,28 @@ interface MainPageProps {
   onRefreshNews: () => Promise<void>;
   summary: PortfolioSummary | null;
   holdings: HoldingItem[];
+  watchlist?: WatchlistItem[];
   newsFeed: NewsFeedResponse;
   latestSession: DailySession | null;
   recentSessions: SessionListItem[];
   scheduler: SchedulerStatus | null;
   isRunningBriefing: boolean;
   isBriefingRefreshingNews: boolean;
+  activeBriefingTradingDate?: string | null;
+  liveWebChats?: Record<number, WebSessionChatState>;
+  liveSyncedSessionEvent?: {
+    seq: number;
+    completed_request_id: string | null;
+    session: DailySession;
+  } | null;
   onNavigateSettings: () => void;
   onSessionUpdated: (session: DailySession) => void;
+  onRefreshBriefing?: () => Promise<void> | void;
+  onShowNotice?: (tone: 'amber' | 'rose' | 'emerald', message: string) => void;
 }
 
 export const MainPage: React.FC<MainPageProps> = ({
+  isVisible = true,
   currency,
   userTimezone,
   configuredModel,
@@ -90,24 +131,44 @@ export const MainPage: React.FC<MainPageProps> = ({
   onRefreshNews,
   summary,
   holdings,
+  watchlist = [],
   newsFeed,
   latestSession,
   recentSessions,
   scheduler,
   isRunningBriefing,
   isBriefingRefreshingNews,
+  activeBriefingTradingDate = null,
+  liveWebChats = {},
+  liveSyncedSessionEvent = null,
   onNavigateSettings,
   onSessionUpdated,
+  onRefreshBriefing,
+  onShowNotice,
 }) => {
   const [mobileTab, setMobileTab] = useState<'port_news' | 'advice_chat'>('port_news');
-  const [portfolioExpanded, setPortfolioExpanded] = useState(true);
-  const [newsExpanded, setNewsExpanded] = useState(true);
+  const [portfolioExpanded, setPortfolioExpanded] = useState(() =>
+    readStoredBool(STORAGE_KEY_PORTFOLIO_EXPANDED, true)
+  );
+  const [newsExpanded, setNewsExpanded] = useState(() =>
+    readStoredBool(STORAGE_KEY_NEWS_EXPANDED, true)
+  );
   const [portfolioPage, setPortfolioPage] = useState(1);
   const [newsPage, setNewsPage] = useState(1);
   const [portfolioTickerSearch, setPortfolioTickerSearch] = useState('');
+  const [portfolioTagFilter, setPortfolioTagFilter] = useState<'all' | StrategyTag>('all');
   const [newsTickerSearch, setNewsTickerSearch] = useState('');
   const [activeSession, setActiveSession] = useState<DailySession | null>(latestSession);
   const [loadingSession, setLoadingSession] = useState(false);
+
+  // Persist section fold preferences across reloads
+  useEffect(() => {
+    writeStoredBool(STORAGE_KEY_PORTFOLIO_EXPANDED, portfolioExpanded);
+  }, [portfolioExpanded]);
+
+  useEffect(() => {
+    writeStoredBool(STORAGE_KEY_NEWS_EXPANDED, newsExpanded);
+  }, [newsExpanded]);
 
   // 7-day search state (Web only) — collapsible to keep top clean
   const [showSearchBar, setShowSearchBar] = useState(false);
@@ -115,16 +176,26 @@ export const MainPage: React.FC<MainPageProps> = ({
   const [searchResults, setSearchResults] = useState<SearchResultItem[] | null>(null);
   const [isSearching, setIsSearching] = useState(false);
 
-  // Chat state + cancellation
+  // Chat state + cancellation + Opportunity Scout
   const [chatInput, setChatInput] = useState('');
   const [pendingUserMessage, setPendingUserMessage] = useState<string | null>(null);
   const [isSendingChat, setIsSendingChat] = useState(false);
+  const [isScoutingIdeas, setIsScoutingIdeas] = useState(false);
+  const [activeChatReqId, setActiveChatReqId] = useState<string | null>(null);
   const [deletingMsgId, setDeletingMsgId] = useState<number | null>(null);
   const [chatError, setChatError] = useState<string | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
   const activeChatRequestIdRef = useRef<string | null>(null);
   const userCancelledChatRef = useRef(false);
+  const leftPaneScrollRef = useRef<HTMLDivElement>(null);
+  const leftPaneScrollTopRef = useRef(0);
   const chatScrollRef = useRef<HTMLDivElement>(null);
+  const chatScrollStateRef = useRef<{ top: number; atBottom: boolean }>({
+    top: 0,
+    atBottom: true,
+  });
+  const pendingChatScrollBottomRef = useRef(true);
+  const prevVisibleRef = useRef(isVisible);
   const chatEndRef = useRef<HTMLDivElement>(null);
 
   const prevLatestIdRef = useRef<number | null>(null);
@@ -142,16 +213,75 @@ export const MainPage: React.FC<MainPageProps> = ({
     }
   }, [latestSession]);
 
+  // Apply live cross-session chat commits/deletes pushed via SSE (without duplicating our own in-flight HTTP response)
+  useEffect(() => {
+    if (!liveSyncedSessionEvent || !activeSession) return;
+    if (liveSyncedSessionEvent.session.id !== activeSession.id) return;
+    if (
+      liveSyncedSessionEvent.completed_request_id &&
+      liveSyncedSessionEvent.completed_request_id === activeChatRequestIdRef.current
+    ) {
+      return;
+    }
+    setActiveSession(liveSyncedSessionEvent.session);
+    if (chatScrollStateRef.current.atBottom || isSendingChat) {
+      setTimeout(() => {
+        chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+      }, 60);
+    }
+  }, [liveSyncedSessionEvent?.seq]);
+
   // Start chat scrolled to the latest (bottom) message on initial load, session switch, or mobile Chat tab open
   useEffect(() => {
     if (isLoadingBriefing || loadingSession || isRunningBriefing || !activeSession) return;
+    if (!isVisible) {
+      pendingChatScrollBottomRef.current = true;
+      return;
+    }
+    pendingChatScrollBottomRef.current = false;
     const frame = requestAnimationFrame(() => {
       if (chatScrollRef.current) {
         chatScrollRef.current.scrollTop = chatScrollRef.current.scrollHeight;
+        chatScrollStateRef.current = {
+          top: chatScrollRef.current.scrollTop,
+          atBottom: true,
+        };
       }
     });
     return () => cancelAnimationFrame(frame);
   }, [activeSession?.id, isLoadingBriefing, loadingSession, isRunningBriefing, mobileTab]);
+
+  // Restore scroll positions when returning from Settings -> Main (browsers reset scrollTop on display: none)
+  useEffect(() => {
+    const justBecameVisible = isVisible && !prevVisibleRef.current;
+    prevVisibleRef.current = isVisible;
+    if (!justBecameVisible) return;
+    const frame = requestAnimationFrame(() => {
+      if (leftPaneScrollRef.current) {
+        leftPaneScrollRef.current.scrollTop = leftPaneScrollTopRef.current;
+      }
+      if (chatScrollRef.current) {
+        if (pendingChatScrollBottomRef.current || chatScrollStateRef.current.atBottom) {
+          chatScrollRef.current.scrollTop = chatScrollRef.current.scrollHeight;
+          pendingChatScrollBottomRef.current = false;
+        } else {
+          chatScrollRef.current.scrollTop = chatScrollStateRef.current.top;
+        }
+      }
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [isVisible]);
+
+  // Also restore left-pane scroll position when switching back to Portfolio & News tab on mobile
+  useEffect(() => {
+    if (!isVisible || mobileTab !== 'port_news') return;
+    const frame = requestAnimationFrame(() => {
+      if (leftPaneScrollRef.current) {
+        leftPaneScrollRef.current.scrollTop = leftPaneScrollTopRef.current;
+      }
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [mobileTab, isVisible]);
 
   const chatReady = isSessionChatReady(activeSession);
 
@@ -189,6 +319,7 @@ export const MainPage: React.FC<MainPageProps> = ({
     userCancelledChatRef.current = true;
     const reqId = activeChatRequestIdRef.current;
     activeChatRequestIdRef.current = null;
+    setActiveChatReqId(null);
     if (reqId) {
       api.cancelChatMessage(reqId).catch(() => {
         // Ignore network errors on explicit cancel signal
@@ -212,6 +343,7 @@ export const MainPage: React.FC<MainPageProps> = ({
         : `chat-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
     abortControllerRef.current = controller;
     activeChatRequestIdRef.current = reqId;
+    setActiveChatReqId(reqId);
     userCancelledChatRef.current = false;
 
     setChatInput('');
@@ -239,6 +371,9 @@ export const MainPage: React.FC<MainPageProps> = ({
         controller.signal.aborted ||
         (err instanceof Error && err.name === 'AbortError');
       if (!isAbort) {
+        if (err instanceof ApiHttpError && err.status === 409) {
+          onRefreshBriefing?.();
+        }
         setChatError(
           err instanceof Error
             ? `${err.message} (Message was not saved to history)`
@@ -248,8 +383,76 @@ export const MainPage: React.FC<MainPageProps> = ({
     } finally {
       abortControllerRef.current = null;
       activeChatRequestIdRef.current = null;
+      setActiveChatReqId(null);
       userCancelledChatRef.current = false;
       setIsSendingChat(false);
+    }
+  };
+
+  const handleScoutIdeas = async () => {
+    if (isSendingChat || !chatReady || !activeSession) return;
+    if (liveWebChats[activeSession.id]?.scouting_active) {
+      onShowNotice?.(
+        'amber',
+        'Opportunity Scout is already running in another session — syncing live here.'
+      );
+      return;
+    }
+
+    const controller = new AbortController();
+    const reqId =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `scout-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    abortControllerRef.current = controller;
+    activeChatRequestIdRef.current = reqId;
+    setActiveChatReqId(reqId);
+    userCancelledChatRef.current = false;
+
+    setPendingUserMessage('Scout 1–3 month trade opportunities (Watchlist + US Market Scan)...');
+    setChatError(null);
+    setIsSendingChat(true);
+    setIsScoutingIdeas(true);
+
+    setTimeout(() => {
+      chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }, 50);
+
+    try {
+      const res = await api.scoutOpportunities(activeSession.id, controller.signal, reqId);
+      setPendingUserMessage(null);
+      setActiveSession(res.session);
+      onSessionUpdated(res.session);
+      setTimeout(() => {
+        chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+      }, 80);
+    } catch (err: unknown) {
+      setPendingUserMessage(null);
+      const isAbort =
+        userCancelledChatRef.current ||
+        controller.signal.aborted ||
+        (err instanceof Error && err.name === 'AbortError');
+      if (!isAbort) {
+        if (err instanceof ApiHttpError && err.status === 409) {
+          if (err.message.toLowerCase().includes('already running')) {
+            onShowNotice?.('amber', err.message);
+            return;
+          }
+          onRefreshBriefing?.();
+        }
+        setChatError(
+          err instanceof Error
+            ? `${err.message} (Opportunity scan was not saved)`
+            : 'Failed to scout opportunities'
+        );
+      }
+    } finally {
+      abortControllerRef.current = null;
+      activeChatRequestIdRef.current = null;
+      setActiveChatReqId(null);
+      userCancelledChatRef.current = false;
+      setIsSendingChat(false);
+      setIsScoutingIdeas(false);
     }
   };
 
@@ -269,23 +472,85 @@ export const MainPage: React.FC<MainPageProps> = ({
   };
 
   const fxRate = fx.rate || 34.5;
-  const macroEntries = activeSession?.macro_snapshot
-    ? Object.entries(activeSession.macro_snapshot)
-    : [];
   const newsSummaries: TickerNewsSummary[] = newsFeed.items || [];
   const newsBusy = isRefreshingNews || isBriefingRefreshingNews;
 
-  const filteredHoldings = holdings.filter((h) =>
-    matchesTickerQuery(h.ticker, portfolioTickerSearch)
-  );
+  const isViewingLatestOrEmpty =
+    !activeSession || !latestSession || activeSession.id === latestSession.id;
+  const isBriefingOnCurrentView =
+    isRunningBriefing &&
+    (isViewingLatestOrEmpty ||
+      !activeBriefingTradingDate ||
+      activeSession?.trading_date === activeBriefingTradingDate);
+
+  const currentSessionChatState = activeSession ? liveWebChats[activeSession.id] : undefined;
+  const effectiveScoutingIdeas =
+    isScoutingIdeas || Boolean(currentSessionChatState?.scouting_active);
+  const myQueueIndex =
+    isSendingChat && activeChatReqId && currentSessionChatState
+      ? currentSessionChatState.queued_request_ids.indexOf(activeChatReqId)
+      : -1;
+  const otherSessionReplying =
+    !isSendingChat &&
+    Boolean(
+      currentSessionChatState?.active_request_id ||
+        currentSessionChatState?.scouting_active ||
+        currentSessionChatState?.scouting_prep
+    );
+  const otherSessionIsScouting =
+    !isSendingChat &&
+    Boolean(
+      currentSessionChatState?.active_mode === 'scout' ||
+        currentSessionChatState?.scouting_active ||
+        currentSessionChatState?.scouting_prep
+    );
+  const otherQueuedCount = currentSessionChatState?.queued_request_ids.length ?? 0;
+
+  useEffect(() => {
+    if (otherSessionReplying && chatScrollStateRef.current.atBottom) {
+      const timer = setTimeout(() => {
+        chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+      }, 40);
+      return () => clearTimeout(timer);
+    }
+  }, [otherSessionReplying]);
+
+  const holdingTagByTicker = new Map<string, StrategyTag>();
+  for (const h of holdings) {
+    if (isValidStrategyTag(h.strategy_tag)) {
+      holdingTagByTicker.set(h.ticker.toUpperCase(), h.strategy_tag);
+    }
+  }
+
+  const bucketStats = (() => {
+    const stats: Record<StrategyTag, { count: number; weightPct: number }> = {
+      core: { count: 0, weightPct: 0 },
+      satellite: { count: 0, weightPct: 0 },
+      trade: { count: 0, weightPct: 0 },
+    };
+    for (const h of holdings) {
+      if (isValidStrategyTag(h.strategy_tag)) {
+        stats[h.strategy_tag].count += 1;
+        stats[h.strategy_tag].weightPct += h.weight_pct || 0;
+      }
+    }
+    return stats;
+  })();
+
+  const filteredHoldings = holdings.filter((h) => {
+    if (portfolioTagFilter !== 'all' && h.strategy_tag !== portfolioTagFilter) {
+      return false;
+    }
+    return matchesTickerQuery(h.ticker, portfolioTickerSearch);
+  });
   const filteredNews = newsSummaries.filter((item) =>
     matchesTickerQuery(item.ticker, newsTickerSearch)
   );
 
-  // Reset to page 1 when search query changes
+  // Reset to page 1 when search query or strategy filter changes
   useEffect(() => {
     setPortfolioPage(1);
-  }, [portfolioTickerSearch]);
+  }, [portfolioTickerSearch, portfolioTagFilter]);
 
   useEffect(() => {
     setNewsPage(1);
@@ -375,6 +640,12 @@ export const MainPage: React.FC<MainPageProps> = ({
         {/* LEFT COLUMN (7 cols): PORTFOLIO + TODAY'S NEWS SUMMARIES        */}
         {/* =============================================================== */}
         <div
+          ref={leftPaneScrollRef}
+          onScroll={(e) => {
+            if (e.currentTarget.clientHeight > 0) {
+              leftPaneScrollTopRef.current = e.currentTarget.scrollTop;
+            }
+          }}
           className={`h-full min-h-0 overflow-y-auto pr-0.5 space-y-5 pb-4 lg:col-span-7 ${
             mobileTab === 'advice_chat' ? 'hidden lg:block' : 'block'
           }`}
@@ -531,31 +802,111 @@ export const MainPage: React.FC<MainPageProps> = ({
                   </div>
                 ) : null}
 
-                {/* Macro Pre-Market Pulse Strip */}
-                {macroEntries.length > 0 && (
-                  <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-slate-800/80 pt-3">
-                    <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 mr-1">
-                      Macro Pulse:
-                    </span>
-                    {macroEntries.map(([sym, m]) => (
-                      <div
-                        key={sym}
-                        className="flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-950/80 px-2.5 py-1 text-xs"
+                {/* Available Cash / Dry Powder Strip */}
+                {summary && (
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800/90 bg-slate-950/60 px-3 py-2 text-xs">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                        Dry Powder (Cash):
+                      </span>
+                      <span className="select-text font-mono font-bold text-white">
+                        {formatMoney(summary.available_cash_usd ?? 0, currency, fxRate)}
+                      </span>
+                      <span
+                        className={`rounded-md border px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                          (summary.cash_pct_of_capital ?? 0) < 5
+                            ? 'border-amber-500/35 bg-amber-500/10 text-amber-300'
+                            : (summary.cash_pct_of_capital ?? 0) <= 15
+                            ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
+                            : 'border-sky-500/35 bg-sky-500/10 text-sky-300'
+                        }`}
                       >
-                        <span className="font-bold text-slate-200">{sym}</span>
-                        <span className="text-slate-400">{m.price}</span>
-                        <span
-                          className={`font-semibold ${
-                            m.change_1d_pct >= 0 ? 'text-emerald-400' : 'text-rose-400'
-                          }`}
-                        >
-                          {m.change_1d_pct >= 0 ? '+' : ''}
-                          {m.change_1d_pct}%
+                        {(summary.cash_pct_of_capital ?? 0).toFixed(1)}% of capital
+                      </span>
+                      {(summary.available_cash_usd ?? 0) > 0 && (
+                        <span className="hidden sm:inline text-[11px] text-slate-500">
+                          • Total Capital:{' '}
+                          <span className="font-mono text-slate-300">
+                            {formatMoney(
+                              summary.total_capital_usd ?? summary.total_market_value_usd,
+                              currency,
+                              fxRate
+                            )}
+                          </span>
                         </span>
-                      </div>
-                    ))}
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={onNavigateSettings}
+                      className="text-[11px] font-semibold text-emerald-400 hover:text-emerald-300 transition"
+                    >
+                      Edit Cash
+                    </button>
                   </div>
                 )}
+
+                {/* Watchlist Strip (Replaces Macro Pulse — Live Prices & 1-Click TradingView Links) */}
+                <div className="mt-3.5 flex flex-wrap items-center gap-2 border-t border-slate-800/80 pt-3">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 mr-0.5">
+                    Watchlist:
+                  </span>
+                  {watchlist.length === 0 ? (
+                    <button
+                      type="button"
+                      onClick={onNavigateSettings}
+                      className="text-xs text-slate-500 hover:text-sky-300 transition"
+                    >
+                      No tickers yet — <span className="underline text-sky-400">add in Settings</span>
+                    </button>
+                  ) : (
+                    <>
+                      {watchlist.map((w) => {
+                        const pct = w.day_change_pct ?? 0;
+                        const hasPrice = (w.current_price_usd ?? 0) > 0;
+                        const tipParts = [
+                          w.notes ? w.notes : null,
+                          w.rsi_14 != null ? `RSI ${w.rsi_14}` : null,
+                          `Open ${w.ticker} chart on TradingView`,
+                        ].filter(Boolean);
+                        return (
+                          <a
+                            key={w.ticker}
+                            href={`https://www.tradingview.com/symbols/${encodeURIComponent(w.ticker)}/`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title={tipParts.join(' • ')}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-950/80 px-2.5 py-1 text-xs hover:border-sky-500/45 transition"
+                          >
+                            <span className="font-bold text-sky-300">{w.ticker}</span>
+                            {hasPrice && (
+                              <>
+                                <span className="font-mono text-slate-300">
+                                  {formatMoney(w.current_price_usd!, currency, fxRate)}
+                                </span>
+                                <span
+                                  className={`font-mono font-semibold ${
+                                    pct >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                                  }`}
+                                >
+                                  {pct >= 0 ? '+' : ''}
+                                  {pct.toFixed(2)}%
+                                </span>
+                              </>
+                            )}
+                          </a>
+                        );
+                      })}
+                      <button
+                        type="button"
+                        onClick={onNavigateSettings}
+                        className="ml-auto text-[11px] font-semibold text-slate-500 hover:text-sky-300 transition"
+                      >
+                        Edit
+                      </button>
+                    </>
+                  )}
+                </div>
 
                 {/* Holdings Table */}
                 {holdings.length === 0 ? (
@@ -576,8 +927,51 @@ export const MainPage: React.FC<MainPageProps> = ({
                   </div>
                 ) : (
                   <div>
-                    {/* Quick Ticker Search for Portfolio Holdings */}
-                    <div className="mt-4 relative">
+                    {/* Strategy Bucket Mix & Filter Pills + Quick Ticker Search */}
+                    <div className="mt-4 flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setPortfolioTagFilter('all')}
+                        className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition ${
+                          portfolioTagFilter === 'all'
+                            ? 'border-emerald-500/60 bg-emerald-500/15 text-emerald-200'
+                            : 'border-slate-800 bg-slate-950/80 text-slate-400 hover:border-slate-700 hover:text-slate-200'
+                        }`}
+                      >
+                        <span>All</span>
+                        <span className="font-mono opacity-75">({holdings.length})</span>
+                      </button>
+                      {STRATEGY_TAG_LIST.map((tagId) => {
+                        const meta = STRATEGY_TAG_META[tagId];
+                        const st = bucketStats[tagId];
+                        const isActive = portfolioTagFilter === tagId;
+                        return (
+                          <button
+                            key={tagId}
+                            type="button"
+                            onClick={() =>
+                              setPortfolioTagFilter((prev) => (prev === tagId ? 'all' : tagId))
+                            }
+                            title={`${meta.label} (${meta.horizon}) — click to filter`}
+                            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition ${
+                              isActive
+                                ? meta.activeClass
+                                : 'border-slate-800 bg-slate-950/80 text-slate-400 hover:border-slate-700 hover:text-slate-200'
+                            }`}
+                          >
+                            <span>{meta.label}</span>
+                            <span className="font-mono text-[10px] opacity-85">
+                              {st.weightPct.toFixed(0)}%
+                            </span>
+                            <span className="font-mono text-[10px] opacity-60">
+                              ({st.count})
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="mt-2.5 relative">
                       <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-slate-500" />
                       <input
                         type="text"
@@ -601,17 +995,25 @@ export const MainPage: React.FC<MainPageProps> = ({
 
                     {filteredHoldings.length === 0 ? (
                       <div className="mt-3 rounded-xl border border-dashed border-slate-800 bg-slate-950/40 p-5 text-center text-xs text-slate-400">
-                        No holdings matched{' '}
-                        <span className="font-mono text-slate-200">
-                          "{portfolioTickerSearch.trim()}"
-                        </span>
+                        No holdings matched your filter
+                        {portfolioTickerSearch.trim() ? (
+                          <>
+                            {' '}
+                            <span className="font-mono text-slate-200">
+                              "{portfolioTickerSearch.trim()}"
+                            </span>
+                          </>
+                        ) : null}
                         .{' '}
                         <button
                           type="button"
-                          onClick={() => setPortfolioTickerSearch('')}
+                          onClick={() => {
+                            setPortfolioTickerSearch('');
+                            setPortfolioTagFilter('all');
+                          }}
                           className="text-emerald-400 underline hover:text-emerald-300"
                         >
-                          Clear search
+                          Reset filters
                         </button>
                       </div>
                     ) : (
@@ -631,45 +1033,75 @@ export const MainPage: React.FC<MainPageProps> = ({
                       <tbody className="select-text divide-y divide-slate-800/60 text-xs sm:text-sm">
                         {paginatedHoldings.map((h) => {
                           const q = h.quant;
+                          const tagMeta = isValidStrategyTag(h.strategy_tag)
+                            ? STRATEGY_TAG_META[h.strategy_tag]
+                            : null;
+                          const hasEarningsSoon =
+                            q?.days_until_earnings != null &&
+                            q.days_until_earnings >= 0 &&
+                            q.days_until_earnings <= 14;
+                          const rsiColor =
+                            q?.rsi_14 != null && q.rsi_14 >= 70
+                              ? 'text-rose-400 font-semibold'
+                              : q?.rsi_14 != null && q.rsi_14 <= 30
+                              ? 'text-emerald-400 font-semibold'
+                              : 'text-slate-500';
                           return (
                             <tr key={h.ticker} className="hover:bg-slate-800/30 transition">
-                              <td className="py-3 pr-3">
-                                <div className="flex items-center gap-2">
-                                  <span className="font-bold text-white">{h.ticker}</span>
-                                  <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-medium text-slate-300">
-                                    {h.weight_pct.toFixed(1)}%
-                                  </span>
-                                </div>
-                                <div className="mt-1 flex flex-wrap gap-1">
-                                  {q?.days_until_earnings != null &&
-                                    q.days_until_earnings >= 0 &&
-                                    q.days_until_earnings <= 14 && (
-                                      <span className="rounded bg-amber-500/20 border border-amber-500/30 px-1.5 py-0.2 text-[10px] font-medium text-amber-300">
-                                        Earnings in {q.days_until_earnings}d
+                              <td className="py-2.5 pr-3">
+                                <div className="flex items-stretch gap-2.5">
+                                  <span
+                                    title={tagMeta ? `${tagMeta.label} (${tagMeta.horizon})` : undefined}
+                                    className={`w-[3px] shrink-0 rounded-full ${
+                                      tagMeta ? tagMeta.barClass : 'bg-slate-700'
+                                    }`}
+                                  />
+                                  <div className="min-w-0">
+                                    <div className="flex items-baseline gap-2">
+                                      <a
+                                        href={`https://www.tradingview.com/symbols/${encodeURIComponent(h.ticker)}/`}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        title={`Open ${h.ticker} chart on TradingView`}
+                                        className="font-bold text-white hover:text-emerald-300 transition"
+                                      >
+                                        {h.ticker}
+                                      </a>
+                                      <span className="font-mono text-[11px] text-slate-400">
+                                        {h.weight_pct.toFixed(1)}%
                                       </span>
-                                    )}
-                                  {q?.rsi_14 != null && (
-                                    <span
-                                      className={`rounded px-1.5 py-0.2 text-[10px] font-medium ${
-                                        q.rsi_14 >= 70
-                                          ? 'bg-rose-500/20 text-rose-300'
-                                          : q.rsi_14 <= 30
-                                          ? 'bg-emerald-500/20 text-emerald-300'
-                                          : 'bg-slate-800/80 text-slate-400'
-                                      }`}
-                                    >
-                                      RSI {q.rsi_14}
-                                    </span>
-                                  )}
+                                    </div>
+                                    <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[11px] leading-tight">
+                                      {tagMeta && (
+                                        <span className={`font-medium ${tagMeta.textClass}`}>
+                                          {tagMeta.label}
+                                        </span>
+                                      )}
+                                      {q?.rsi_14 != null && (
+                                        <>
+                                          {tagMeta && <span className="text-slate-700">·</span>}
+                                          <span className={rsiColor}>RSI {q.rsi_14}</span>
+                                        </>
+                                      )}
+                                      {hasEarningsSoon && (
+                                        <>
+                                          <span className="text-slate-700">·</span>
+                                          <span className="font-medium text-amber-400">
+                                            Earn {q!.days_until_earnings}d
+                                          </span>
+                                        </>
+                                      )}
+                                    </div>
+                                  </div>
                                 </div>
                               </td>
-                              <td className="py-3 px-2 text-right font-mono text-slate-200">
+                              <td className="py-2.5 px-2 text-right font-mono text-slate-200">
                                 {h.shares.toLocaleString(undefined, { maximumFractionDigits: 4 })}
                               </td>
-                              <td className="py-3 px-2 text-right font-mono text-slate-300">
+                              <td className="py-2.5 px-2 text-right font-mono text-slate-300">
                                 {formatMoney(h.avg_cost_usd, currency, fxRate)}
                               </td>
-                              <td className="py-3 px-2 text-right font-mono">
+                              <td className="py-2.5 px-2 text-right font-mono">
                                 <div className="text-slate-100">
                                   {formatMoney(h.current_price_usd, currency, fxRate)}
                                 </div>
@@ -726,7 +1158,7 @@ export const MainPage: React.FC<MainPageProps> = ({
             ))}
           </div>
 
-          {/* 2. Independent Stonk News Summaries & Source References (Foldable + Paginated) */}
+          {/* 2. Independent Stonks News Summaries & Source References (Foldable + Paginated) */}
           <div className="rounded-2xl border border-slate-800/90 bg-slate-900/70 p-4 sm:p-5 shadow-lg">
             <div
               className={`flex flex-wrap items-center justify-between gap-2.5 ${
@@ -747,7 +1179,7 @@ export const MainPage: React.FC<MainPageProps> = ({
                   />
                   <TrendingUp className="h-4 w-4 shrink-0 text-emerald-400" />
                   <h2 className="text-base font-bold text-white group-hover:text-emerald-200 transition">
-                    Targeted Stonk News & References
+                    Targeted Stonks News & References
                   </h2>
                   {!newsExpanded && newsSummaries.length > 0 && (
                     <span className="ml-1 rounded-md border border-slate-800 bg-slate-950/90 px-2 py-0.5 font-mono text-[11px] font-semibold text-slate-300">
@@ -851,16 +1283,29 @@ export const MainPage: React.FC<MainPageProps> = ({
                 ) : (
                   <>
                     <div className="space-y-4">
-                      {paginatedNews.map((item) => (
+                      {paginatedNews.map((item) => {
+                        const newsTag = holdingTagByTicker.get(item.ticker.toUpperCase());
+                        return (
                   <div
                     key={item.ticker}
                     className="rounded-xl border border-slate-800 bg-slate-950/75 p-4 transition hover:border-slate-700"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2.5">
+                      <div className="flex flex-wrap items-center gap-2">
                         <span className="rounded-lg bg-slate-800 px-2.5 py-1 text-sm font-extrabold text-white">
                           {item.ticker}
                         </span>
+                        {newsTag && (
+                          <span
+                            title={`${STRATEGY_TAG_META[newsTag].label} (${STRATEGY_TAG_META[newsTag].horizon})`}
+                            className={`inline-flex items-center gap-1.5 text-[11px] font-semibold ${STRATEGY_TAG_META[newsTag].textClass}`}
+                          >
+                            <span
+                              className={`h-1.5 w-1.5 rounded-full ${STRATEGY_TAG_META[newsTag].dotClass}`}
+                            />
+                            {STRATEGY_TAG_META[newsTag].label}
+                          </span>
+                        )}
                         <span
                           className={`rounded-md border px-2 py-0.5 text-[11px] font-bold uppercase tracking-wide ${getSentimentBadge(
                             item.sentiment
@@ -913,7 +1358,8 @@ export const MainPage: React.FC<MainPageProps> = ({
                       </div>
                     )}
                     </div>
-                  ))}
+                        );
+                      })}
                     </div>
                     <PaginationBar
                       page={newsPage}
@@ -957,8 +1403,33 @@ export const MainPage: React.FC<MainPageProps> = ({
                   </div>
                 </div>
 
-                {/* Right Controls: 7-Day Session Selector + Search Toggle */}
+                {/* Right Controls: Scout Ideas + 7-Day Session Selector + Search Toggle */}
                 <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleScoutIdeas}
+                    disabled={
+                      !chatReady ||
+                      isSendingChat ||
+                      effectiveScoutingIdeas ||
+                      isBriefingOnCurrentView
+                    }
+                    title={
+                      effectiveScoutingIdeas
+                        ? 'Opportunity Scout is currently running'
+                        : 'Scout 1–3 month trade opportunities from your Watchlist + US market scan'
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/15 px-2.5 py-1.5 text-xs font-semibold text-sky-300 hover:bg-sky-500/25 disabled:opacity-40 transition"
+                  >
+                    {effectiveScoutingIdeas ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Compass className="h-3.5 w-3.5" />
+                    )}
+                    <span className="hidden sm:inline">
+                      {effectiveScoutingIdeas ? 'Scouting...' : 'Scout Ideas'}
+                    </span>
+                  </button>
                   {recentSessions.length > 0 && (
                     <div className="flex items-center gap-1.5">
                       <History className="h-3.5 w-3.5 text-slate-400 hidden sm:inline shrink-0" />
@@ -1078,6 +1549,15 @@ export const MainPage: React.FC<MainPageProps> = ({
             {/* 2. Single Unified Chat Stream: Opening Daily Advice Message + Follow-Up Turns */}
             <div
               ref={chatScrollRef}
+              onScroll={(e) => {
+                const el = e.currentTarget;
+                if (el.clientHeight <= 0) return;
+                const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+                chatScrollStateRef.current = {
+                  top: el.scrollTop,
+                  atBottom: distFromBottom <= 32,
+                };
+              }}
               className="flex-1 min-h-0 overflow-y-auto p-3.5 sm:p-4 space-y-3"
             >
               {isLoadingBriefing || loadingSession ? (
@@ -1085,7 +1565,7 @@ export const MainPage: React.FC<MainPageProps> = ({
                   label="Loading advisor session & chat..."
                   className="py-16"
                 />
-              ) : isRunningBriefing ? (
+              ) : isBriefingOnCurrentView ? (
                 <LoadingSpinner
                   label={
                     isBriefingRefreshingNews
@@ -1106,7 +1586,7 @@ export const MainPage: React.FC<MainPageProps> = ({
                     <div className="mb-2 flex items-center justify-between text-[10px] text-slate-400">
                       <span className="inline-flex items-center gap-1.5 font-bold uppercase tracking-wider text-emerald-400">
                         <Sparkles className="h-3.5 w-3.5" />
-                        Stonk AI • Daily Advice
+                        Stonks AI • Daily Advice
                       </span>
                       {activeSession && (
                         <span>{formatDateTimeInTz(activeSession.created_at, userTimezone)}</span>
@@ -1121,7 +1601,7 @@ export const MainPage: React.FC<MainPageProps> = ({
                       </p>
                     ) : (
                       <p className="text-xs text-slate-400">
-                        No AI advice available yet. Set <code className="text-emerald-300 font-mono">OPENROUTER_API_KEY</code> in the server <code className="font-mono">.env</code> file to enable AI briefings and chat.
+                        AI advisor is not configured on the server yet. Contact your server administrator to enable AI briefings and chat.
                       </p>
                     )}
 
@@ -1145,7 +1625,7 @@ export const MainPage: React.FC<MainPageProps> = ({
                     >
                       <div className="mb-1 flex items-center justify-between text-[10px] text-slate-400">
                         <span className="font-bold uppercase tracking-wider">
-                          {msg.role === 'user' ? 'You' : 'Stonk AI'}
+                          {msg.role === 'user' ? 'You' : 'Stonks AI'}
                         </span>
                         <div className="flex items-center gap-1.5">
                           <span>{formatTimeInTz(msg.created_at, userTimezone)}</span>
@@ -1174,10 +1654,22 @@ export const MainPage: React.FC<MainPageProps> = ({
 
                   {/* Pending Message Bubble */}
                   {pendingUserMessage && (
-                    <div className="ml-5 rounded-xl bg-emerald-500/10 border border-dashed border-emerald-500/40 p-3 text-xs sm:text-sm text-slate-200">
-                      <div className="mb-1 flex items-center justify-between text-[10px] text-emerald-300">
+                    <div
+                      className={`ml-5 rounded-xl border border-dashed p-3 text-xs sm:text-sm text-slate-200 ${
+                        myQueueIndex >= 0
+                          ? 'bg-amber-500/10 border-amber-500/45'
+                          : 'bg-emerald-500/10 border-emerald-500/40'
+                      }`}
+                    >
+                      <div
+                        className={`mb-1 flex items-center justify-between text-[10px] ${
+                          myQueueIndex >= 0 ? 'text-amber-300' : 'text-emerald-300'
+                        }`}
+                      >
                         <span className="font-bold uppercase tracking-wider">
-                          You (Sending...)
+                          {myQueueIndex >= 0
+                            ? `You • Queued (#${myQueueIndex + 1})`
+                            : 'You (Sending...)'}
                         </span>
                       </div>
                       <p className="select-text whitespace-pre-wrap opacity-85">{pendingUserMessage}</p>
@@ -1185,8 +1677,42 @@ export const MainPage: React.FC<MainPageProps> = ({
                   )}
 
                   {isSendingChat && (
-                    <div className="mr-2 flex items-center rounded-xl border border-emerald-500/25 bg-slate-950/85 p-3 text-xs text-slate-300">
-                      <LoadingSpinner size="sm" inline label="Advisor is thinking..." />
+                    <div
+                      className={`mr-2 flex items-center rounded-xl border bg-slate-950/85 p-3 text-xs text-slate-300 ${
+                        myQueueIndex >= 0 ? 'border-amber-500/35' : 'border-emerald-500/25'
+                      }`}
+                    >
+                      <LoadingSpinner
+                        size="sm"
+                        inline
+                        label={
+                          myQueueIndex >= 0
+                            ? myQueueIndex === 0
+                              ? 'Queued (#1) — waiting for current reply to finish...'
+                              : `Queued (#${myQueueIndex + 1} in line) — waiting for earlier replies...`
+                            : isScoutingIdeas
+                            ? 'Scouting live market setups & drafting ideas...'
+                            : 'Advisor is thinking...'
+                        }
+                      />
+                    </div>
+                  )}
+
+                  {otherSessionReplying && (
+                    <div className="mr-2 flex items-center rounded-xl border border-sky-500/30 bg-slate-950/85 p-3 text-xs text-slate-300">
+                      <LoadingSpinner
+                        size="sm"
+                        inline
+                        label={
+                          otherSessionIsScouting
+                            ? otherQueuedCount > 0
+                              ? `Scouting 1–3 month trade setups in another session (+${otherQueuedCount} queued)...`
+                              : 'Scouting 1–3 month trade setups in another session...'
+                            : otherQueuedCount > 0
+                            ? `Advisor is replying in another session (+${otherQueuedCount} queued)...`
+                            : 'Advisor is replying in another session...'
+                        }
+                      />
                     </div>
                   )}
 
@@ -1215,7 +1741,7 @@ export const MainPage: React.FC<MainPageProps> = ({
               <div className="flex items-end gap-2">
                 <textarea
                   rows={2}
-                  disabled={!chatReady || isSendingChat}
+                  disabled={!chatReady || isSendingChat || isBriefingOnCurrentView}
                   value={chatInput}
                   onChange={(e) => setChatInput(e.target.value)}
                   onKeyDown={(e) => {

@@ -1,1 +1,1 @@
-"""Services package for Stonk backend."""
+"""Services package for Stonks backend."""

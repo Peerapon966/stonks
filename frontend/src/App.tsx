@@ -1,7 +1,8 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Calculator,
+  CheckCircle2,
   KeyRound,
   LayoutDashboard,
   Loader2,
@@ -14,11 +15,14 @@ import {
 } from 'lucide-react';
 import {
   api,
+  ApiHttpError,
   AppSettings,
+  connectLiveEvents,
   Currency,
   DailySession,
   FxInfo,
   HoldingItem,
+  LiveBriefingState,
   NewsFeedResponse,
   PortfolioSummary,
   RegisteredChannelItem,
@@ -26,11 +30,25 @@ import {
   SessionListItem,
   SupportedEventItem,
   TransactionRecord,
+  WatchlistItem,
+  WebSessionChatState,
 } from './api';
 import { LoadingSpinner } from './components/LoadingSpinner';
 import { TransactionForm } from './components/TransactionForm';
 import { MainPage } from './pages/MainPage';
-import { SettingsPage } from './pages/SettingsPage';
+import { SettingsPage, SettingsSectionId } from './pages/SettingsPage';
+
+const CURRENCY_STORAGE_KEY = 'stonks_ui_currency';
+
+function readStoredCurrency(): Currency {
+  try {
+    const raw = window.localStorage.getItem(CURRENCY_STORAGE_KEY);
+    if (raw === 'THB' || raw === 'USD') return raw;
+  } catch {
+    // ignore storage errors
+  }
+  return 'USD';
+}
 
 const DEFAULT_SETTINGS: AppSettings = {
   ai_flagship_model: 'anthropic/claude-opus-4.6',
@@ -76,8 +94,13 @@ export const App: React.FC = () => {
   const [hasUnsavedSettings, setHasUnsavedSettings] = useState(false);
   const [showUnsavedModal, setShowUnsavedModal] = useState(false);
 
-  // App Data state
-  const [currency, setCurrency] = useState<Currency>('USD');
+  // Persisted lightweight Settings view state across Main <-> Settings navigation
+  const [settingsSection, setSettingsSection] = useState<SettingsSectionId>('portfolio');
+  const [settingsHoldingsPage, setSettingsHoldingsPage] = useState(1);
+  const [settingsHoldingsSearch, setSettingsHoldingsSearch] = useState('');
+
+  // Local UI preference (per browser/session, not shared across devices)
+  const [currency, setCurrency] = useState<Currency>(() => readStoredCurrency());
   const [fx, setFx] = useState<FxInfo>({
     rate: 34.5,
     updated_at: null,
@@ -85,6 +108,7 @@ export const App: React.FC = () => {
   });
   const [summary, setSummary] = useState<PortfolioSummary | null>(null);
   const [holdings, setHoldings] = useState<HoldingItem[]>([]);
+  const [watchlist, setWatchlist] = useState<WatchlistItem[]>([]);
   const [recentTransactions, setRecentTransactions] = useState<TransactionRecord[]>([]);
   const [latestSession, setLatestSession] = useState<DailySession | null>(null);
   const [recentSessions, setRecentSessions] = useState<SessionListItem[]>([]);
@@ -108,6 +132,46 @@ export const App: React.FC = () => {
   const [isRunningBriefing, setIsRunningBriefing] = useState(false);
   const [isBriefingRefreshingNews, setIsBriefingRefreshingNews] = useState(false);
 
+  // Live SSE cross-session state (syncs Briefing/Cron/News spinners & Chat queues across all open tabs)
+  const [serverBriefing, setServerBriefing] = useState<LiveBriefingState>({
+    running: false,
+    trading_date: null,
+    refresh_news: false,
+    source: null,
+  });
+  const [serverNewsRefreshing, setServerNewsRefreshing] = useState(false);
+  const [liveWebChats, setLiveWebChats] = useState<Record<number, WebSessionChatState>>({});
+  const [liveSyncedSessionEvent, setLiveSyncedSessionEvent] = useState<{
+    seq: number;
+    completed_request_id: string | null;
+    session: DailySession;
+  } | null>(null);
+  const [authSessionsVersion, setAuthSessionsVersion] = useState(0);
+  const syncSeqRef = useRef(0);
+
+  // Non-intrusive status / conflict toast banner
+  const [appNotice, setAppNotice] = useState<{
+    id: number;
+    tone: 'amber' | 'rose' | 'emerald';
+    message: string;
+  } | null>(null);
+  const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const showAppNotice = useCallback(
+    (tone: 'amber' | 'rose' | 'emerald', message: string) => {
+      if (noticeTimerRef.current) {
+        clearTimeout(noticeTimerRef.current);
+      }
+      const id = Date.now();
+      setAppNotice({ id, tone, message });
+      noticeTimerRef.current = setTimeout(() => {
+        setAppNotice((curr) => (curr?.id === id ? null : curr));
+        noticeTimerRef.current = null;
+      }, 6000);
+    },
+    []
+  );
+
   // Run Briefing Confirmation Modal state
   const [showRunBriefingModal, setShowRunBriefingModal] = useState(false);
   const [briefingAlsoRefreshNews, setBriefingAlsoRefreshNews] = useState(false);
@@ -120,6 +184,7 @@ export const App: React.FC = () => {
       setFx(port.fx);
       setSummary(port.summary);
       setHoldings(port.holdings);
+      setWatchlist(port.watchlist || []);
       setRecentTransactions(port.recent_transactions || []);
     } catch (err) {
       console.error('Error loading portfolio:', err);
@@ -158,9 +223,6 @@ export const App: React.FC = () => {
       if (settingsRes.supported_events) setSupportedEvents(settingsRes.supported_events);
       if (settingsRes.registered_channels) setRegisteredChannels(settingsRes.registered_channels);
       if (settingsRes.core_system_prompt) setCoreSystemPrompt(settingsRes.core_system_prompt);
-      if (settingsRes.settings.display_currency) {
-        setCurrency(settingsRes.settings.display_currency);
-      }
     } catch (err) {
       console.error('Error loading initial briefing/settings:', err);
     } finally {
@@ -174,8 +236,8 @@ export const App: React.FC = () => {
       setIsAuthenticated(false);
       setAuthEnabled(true);
     };
-    window.addEventListener('stonk:unauthorized', handleUnauthorized);
-    return () => window.removeEventListener('stonk:unauthorized', handleUnauthorized);
+    window.addEventListener('stonks:unauthorized', handleUnauthorized);
+    return () => window.removeEventListener('stonks:unauthorized', handleUnauthorized);
   }, []);
 
   // Check URL for 5-minute LINE magic ticket (?line_ticket=...&mode=quick-trade) or normal auth status
@@ -249,6 +311,159 @@ export const App: React.FC = () => {
     return () => clearInterval(interval);
   }, [isAuthenticated, fetchPortfolioData, fetchNewsFeed, fetchBriefingAndSettings]);
 
+  // Connect live SSE event stream so all open tabs (PC, Mobile, Cron) stay synchronized
+  useEffect(() => {
+    if (!isAuthenticated) {
+      setServerBriefing({
+        running: false,
+        trading_date: null,
+        refresh_news: false,
+        source: null,
+      });
+      setServerNewsRefreshing(false);
+      setLiveWebChats({});
+      return;
+    }
+
+    const disconnect = connectLiveEvents((evt, isReconnect) => {
+      switch (evt.type) {
+        case 'snapshot': {
+          setServerBriefing(evt.briefing);
+          setServerNewsRefreshing(Boolean(evt.news_refreshing));
+          const mappedChats: Record<number, WebSessionChatState> = {};
+          for (const st of Object.values(evt.web_chats || {})) {
+            if (
+              st &&
+              (st.active_request_id ||
+                st.queued_request_ids.length > 0 ||
+                st.scouting_prep ||
+                st.scouting_active)
+            ) {
+              mappedChats[st.session_id] = st;
+            }
+          }
+          setLiveWebChats(mappedChats);
+          if (evt.briefing.running) {
+            setShowRunBriefingModal(false);
+          } else if (isReconnect) {
+            void fetchPortfolioData(false, false);
+            void fetchBriefingAndSettings(false);
+            void fetchNewsFeed(false);
+          }
+          break;
+        }
+        case 'briefing_status': {
+          setServerBriefing({
+            running: evt.running,
+            trading_date: evt.trading_date,
+            refresh_news: evt.refresh_news,
+            source: evt.source,
+          });
+          if (evt.running) {
+            setShowRunBriefingModal(false);
+          }
+          if (!evt.refresh_news) {
+            setIsBriefingRefreshingNews(false);
+          }
+          break;
+        }
+        case 'briefing_completed': {
+          setServerBriefing({
+            running: false,
+            trading_date: null,
+            refresh_news: false,
+            source: null,
+          });
+          setIsBriefingRefreshingNews(false);
+          void fetchBriefingAndSettings(false);
+          void fetchPortfolioData(false, false);
+          if (evt.refreshed_news) {
+            void fetchNewsFeed(false);
+          }
+          break;
+        }
+        case 'news_status': {
+          setServerNewsRefreshing(evt.running);
+          break;
+        }
+        case 'news_completed': {
+          setServerNewsRefreshing(false);
+          setIsBriefingRefreshingNews(false);
+          void fetchNewsFeed(false);
+          break;
+        }
+        case 'chat_state': {
+          setLiveWebChats((prev) => {
+            const next = { ...prev };
+            if (
+              !evt.active_request_id &&
+              evt.queued_request_ids.length === 0 &&
+              !evt.scouting_prep &&
+              !evt.scouting_active
+            ) {
+              delete next[evt.session_id];
+            } else {
+              next[evt.session_id] = {
+                session_id: evt.session_id,
+                active_request_id: evt.active_request_id,
+                active_mode: evt.active_mode,
+                queued_request_ids: evt.queued_request_ids,
+                scouting_prep: evt.scouting_prep,
+                scouting_active: evt.scouting_active,
+              };
+            }
+            return next;
+          });
+          break;
+        }
+        case 'chat_session_updated': {
+          if (evt.session) {
+            setLatestSession((prev) =>
+              prev && prev.id === evt.session.id ? evt.session : prev
+            );
+            setRecentSessions((prev) =>
+              prev.map((s) =>
+                s.id === evt.session.id
+                  ? {
+                      ...s,
+                      message_count: evt.session.messages?.length ?? s.message_count,
+                    }
+                  : s
+              )
+            );
+            syncSeqRef.current += 1;
+            setLiveSyncedSessionEvent({
+              seq: syncSeqRef.current,
+              completed_request_id: evt.completed_request_id,
+              session: evt.session,
+            });
+          }
+          break;
+        }
+        case 'portfolio_updated': {
+          void fetchPortfolioData(false, false);
+          void fetchNewsFeed(false);
+          break;
+        }
+        case 'settings_updated': {
+          if (evt.settings) {
+            setSettings(evt.settings);
+          }
+          if (evt.scheduler) {
+            setScheduler(evt.scheduler);
+          }
+          break;
+        }
+        case 'auth_sessions_changed': {
+          setAuthSessionsVersion((v) => v + 1);
+          break;
+        }
+      }
+    });
+
+    return () => disconnect();
+  }, [isAuthenticated, fetchBriefingAndSettings, fetchNewsFeed, fetchPortfolioData]);
+
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!loginPassword.trim() || isLoggingIn) return;
@@ -290,23 +505,46 @@ export const App: React.FC = () => {
     setPage('main');
   };
 
-  const handleToggleCurrency = async (nextCurr: Currency) => {
+  const handleToggleCurrency = (nextCurr: Currency) => {
     setCurrency(nextCurr);
     try {
-      const res = await api.updateSettings({ display_currency: nextCurr });
-      setSettings(res.settings);
+      window.localStorage.setItem(CURRENCY_STORAGE_KEY, nextCurr);
     } catch {
-      // ignore
+      // ignore storage errors
     }
   };
 
+  const effectiveRunningBriefing = isRunningBriefing || serverBriefing.running;
+  const effectiveBriefingRefreshingNews =
+    (isRunningBriefing && isBriefingRefreshingNews) ||
+    (serverBriefing.running && serverBriefing.refresh_news);
+  const effectiveRefreshingNews = isRefreshingNews || serverNewsRefreshing;
+
   const handleRefreshNews = async () => {
-    if (isRefreshingNews || isBriefingRefreshingNews || holdings.length === 0) return;
+    if (effectiveRefreshingNews || effectiveBriefingRefreshingNews || holdings.length === 0) {
+      if (effectiveRefreshingNews || effectiveBriefingRefreshingNews) {
+        showAppNotice('amber', 'News refresh is already running — syncing live on this screen.');
+      }
+      return;
+    }
     setIsRefreshingNews(true);
     try {
       const res = await api.refreshNews();
       setNewsFeed(res);
     } catch (err) {
+      if (err instanceof ApiHttpError && err.status === 409) {
+        setServerNewsRefreshing(true);
+        showAppNotice(
+          'amber',
+          'News refresh is already running in another session — syncing live here.'
+        );
+        await fetchNewsFeed(false);
+      } else {
+        showAppNotice(
+          'rose',
+          err instanceof Error ? err.message : 'Failed to refresh news.'
+        );
+      }
       console.error('Failed to refresh news:', err);
     } finally {
       setIsRefreshingNews(false);
@@ -318,7 +556,14 @@ export const App: React.FC = () => {
     : null;
 
   const handleOpenRunBriefingModal = () => {
-    if (isRunningBriefing || holdings.length === 0) return;
+    if (holdings.length === 0) return;
+    if (effectiveRunningBriefing) {
+      showAppNotice(
+        'amber',
+        'A daily briefing is already running — syncing live on this screen.'
+      );
+      return;
+    }
     // Default checked only when no stored news exists yet; otherwise keep manual briefing brief-only unless opted in
     setBriefingAlsoRefreshNews(newsFeed.items.length === 0);
     setShowRunBriefingModal(true);
@@ -342,6 +587,19 @@ export const App: React.FC = () => {
       setScheduler(res.scheduler);
       await fetchPortfolioData(false, false);
     } catch (err) {
+      if (err instanceof ApiHttpError && err.status === 409) {
+        setServerBriefing((prev) => ({ ...prev, running: true }));
+        showAppNotice(
+          'amber',
+          'A daily briefing is already running in another session — syncing live here.'
+        );
+        await fetchBriefingAndSettings(false);
+      } else {
+        showAppNotice(
+          'rose',
+          err instanceof Error ? err.message : 'Failed to run daily briefing.'
+        );
+      }
       console.error('Failed to run briefing:', err);
     } finally {
       setIsRunningBriefing(false);
@@ -359,7 +617,7 @@ export const App: React.FC = () => {
     );
   }
 
-  // Login Gate Screen when STONK_ADMIN_PASSWORD is enabled and user is not logged in
+  // Login Gate Screen when server password protection is enabled and user is not logged in
   if (authEnabled && !isAuthenticated) {
     return (
       <div className="flex min-h-[100dvh] items-center justify-center bg-slate-950 px-4">
@@ -370,10 +628,10 @@ export const App: React.FC = () => {
             </div>
             <div>
               <h1 className="text-lg font-black tracking-tight text-white">
-                STONK — Protected Access
+                STONKS
               </h1>
               <p className="text-xs text-slate-400">
-                Enter your master admin password to unlock portfolio & AI advisor
+                Sign in to access your portfolio &amp; AI advisor
               </p>
             </div>
           </div>
@@ -382,7 +640,7 @@ export const App: React.FC = () => {
             <div>
               <label className="block text-xs font-semibold text-slate-300 mb-1.5 flex items-center gap-1.5">
                 <KeyRound className="h-3.5 w-3.5 text-emerald-400" />
-                Admin Password
+                Password
               </label>
               <input
                 type="password"
@@ -390,7 +648,7 @@ export const App: React.FC = () => {
                 autoFocus
                 value={loginPassword}
                 onChange={(e) => setLoginPassword(e.target.value)}
-                placeholder="Enter STONK_ADMIN_PASSWORD..."
+                placeholder="Enter password"
                 className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
               />
             </div>
@@ -412,7 +670,7 @@ export const App: React.FC = () => {
                   Signing in...
                 </>
               ) : (
-                'Unlock Stonk (30-Day Session)'
+                'Sign In'
               )}
             </button>
           </form>
@@ -443,7 +701,7 @@ export const App: React.FC = () => {
             </div>
             <div>
               <div className="text-base sm:text-lg font-black tracking-tight text-white leading-none">
-                STONK
+                STONKS
               </div>
               <div className="mt-0.5 text-[10px] text-slate-400 hidden sm:block">
                 Pre-Market News & AI Portfolio Advisor
@@ -485,17 +743,21 @@ export const App: React.FC = () => {
             <button
               type="button"
               onClick={handleOpenRunBriefingModal}
-              disabled={isRunningBriefing || holdings.length === 0}
-              title="Run AI portfolio briefing now (with optional news refresh)"
+              disabled={effectiveRunningBriefing || holdings.length === 0}
+              title={
+                effectiveRunningBriefing
+                  ? 'Daily briefing is currently running'
+                  : 'Run AI portfolio briefing now (with optional news refresh)'
+              }
               className="inline-flex h-10 w-10 sm:h-auto sm:w-auto items-center justify-center gap-1.5 rounded-xl bg-emerald-500/20 border border-emerald-500/40 sm:px-3.5 sm:py-2 text-xs font-bold text-emerald-300 hover:bg-emerald-500/30 disabled:opacity-40 transition"
             >
-              {isRunningBriefing ? (
+              {effectiveRunningBriefing ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
               ) : (
                 <Zap className="h-4 w-4" />
               )}
               <span className="hidden md:inline">
-                {isRunningBriefing ? 'Running Briefing...' : 'Run Briefing'}
+                {effectiveRunningBriefing ? 'Running Briefing...' : 'Run Briefing'}
               </span>
             </button>
 
@@ -544,10 +806,50 @@ export const App: React.FC = () => {
         </div>
       </header>
 
-      {/* Main Content Area */}
+      {/* Non-intrusive Floating Status / Conflict Toast */}
+      {appNotice && (
+        <div className="fixed top-16 right-4 left-4 sm:left-auto z-50 sm:max-w-md pointer-events-none flex justify-end">
+          <div
+            role="status"
+            className={`pointer-events-auto flex items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-xs shadow-2xl backdrop-blur-md ${
+              appNotice.tone === 'amber'
+                ? 'border-amber-500/45 bg-slate-900/95 text-amber-200'
+                : appNotice.tone === 'rose'
+                ? 'border-rose-500/45 bg-slate-900/95 text-rose-200'
+                : 'border-emerald-500/45 bg-slate-900/95 text-emerald-200'
+            }`}
+          >
+            {appNotice.tone === 'emerald' ? (
+              <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0 mt-0.5" />
+            ) : (
+              <AlertTriangle
+                className={`h-4 w-4 shrink-0 mt-0.5 ${
+                  appNotice.tone === 'amber' ? 'text-amber-400' : 'text-rose-400'
+                }`}
+              />
+            )}
+            <span className="leading-relaxed">{appNotice.message}</span>
+            <button
+              type="button"
+              onClick={() => setAppNotice(null)}
+              aria-label="Dismiss notification"
+              className="ml-1 rounded p-0.5 text-slate-400 hover:text-white transition"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Main Content Area — Keep MainPage mounted so fold states, pages, searches & chat draft stay intact */}
       <main className={page === 'main' ? 'flex-1 min-h-0 flex flex-col overflow-hidden' : 'flex-1'}>
-        {page === 'main' ? (
+        <div
+          className={
+            page === 'main' ? 'flex-1 min-h-0 flex flex-col overflow-hidden' : 'hidden'
+          }
+        >
           <MainPage
+            isVisible={page === 'main'}
             currency={currency}
             userTimezone={userTz}
             configuredModel={settings.ai_flagship_model}
@@ -557,30 +859,49 @@ export const App: React.FC = () => {
             isLoadingBriefing={isLoadingBriefing}
             isLoadingNews={isLoadingNews}
             isRefreshingFx={isRefreshingFx}
-            isRefreshingNews={isRefreshingNews}
+            isRefreshingNews={effectiveRefreshingNews}
             onRefreshFx={() => fetchPortfolioData(true)}
             onRefreshNews={handleRefreshNews}
             summary={summary}
             holdings={holdings}
+            watchlist={watchlist}
             newsFeed={newsFeed}
             latestSession={latestSession}
             recentSessions={recentSessions}
             scheduler={scheduler}
-            isRunningBriefing={isRunningBriefing}
-            isBriefingRefreshingNews={isBriefingRefreshingNews}
-            onNavigateSettings={() => setPage('settings')}
+            isRunningBriefing={effectiveRunningBriefing}
+            isBriefingRefreshingNews={effectiveBriefingRefreshingNews}
+            activeBriefingTradingDate={serverBriefing.trading_date}
+            liveWebChats={liveWebChats}
+            liveSyncedSessionEvent={liveSyncedSessionEvent}
+            onNavigateSettings={() => {
+              setSettingsSection('portfolio');
+              setPage('settings');
+            }}
             onSessionUpdated={(updated) => {
               if (!latestSession || updated.id === latestSession.id) {
                 setLatestSession(updated);
               }
             }}
+            onRefreshBriefing={() => fetchBriefingAndSettings(false)}
+            onShowNotice={showAppNotice}
           />
-        ) : (
+        </div>
+        {page === 'settings' && (
           <SettingsPage
+            activeSection={settingsSection}
+            onActiveSectionChange={setSettingsSection}
+            holdingsPage={settingsHoldingsPage}
+            onHoldingsPageChange={setSettingsHoldingsPage}
+            holdingsSearch={settingsHoldingsSearch}
+            onHoldingsSearchChange={setSettingsHoldingsSearch}
             currency={currency}
             fx={fx}
+            summary={summary}
             isLoadingPortfolio={isLoadingPortfolio}
             holdings={holdings}
+            watchlist={watchlist}
+            authSessionsVersion={authSessionsVersion}
             recentTransactions={recentTransactions}
             settings={settings}
             scheduler={scheduler}
@@ -597,9 +918,6 @@ export const App: React.FC = () => {
               if (evs) setSupportedEvents(evs);
               if (chs) setRegisteredChannels(chs);
               setHasUnsavedSettings(false);
-              if (newSettings.display_currency) {
-                setCurrency(newSettings.display_currency);
-              }
             }}
             onLoggedOutAll={() => {
               if (authEnabled) setIsAuthenticated(false);
@@ -632,6 +950,7 @@ export const App: React.FC = () => {
             </p>
             <TransactionForm
               fxRate={fx.rate || 34.5}
+              holdings={holdings}
               onSuccess={async () => {
                 await fetchPortfolioData(false);
               }}

@@ -1,15 +1,26 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Loader2, Plus, Search } from 'lucide-react';
-import { api, TickerSearchResult, TransactionPreview } from '../api';
+import {
+  api,
+  HoldingItem,
+  isValidStrategyTag,
+  STRATEGY_TAG_LIST,
+  STRATEGY_TAG_META,
+  StrategyTag,
+  TickerSearchResult,
+  TransactionPreview,
+} from '../api';
 
 interface TransactionFormProps {
   fxRate: number;
+  holdings?: HoldingItem[];
   onSuccess: () => Promise<void>;
   onPendingInputChange?: (hasPending: boolean) => void;
 }
 
 export const TransactionForm: React.FC<TransactionFormProps> = ({
   fxRate,
+  holdings = [],
   onSuccess,
   onPendingInputChange,
 }) => {
@@ -17,7 +28,28 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({
   const [txSide, setTxSide] = useState<'BUY' | 'SELL'>('BUY');
   const [txShares, setTxShares] = useState('');
   const [txPrice, setTxPrice] = useState('');
+  const [txStrategyTag, setTxStrategyTag] = useState<StrategyTag | ''>('');
   const [txNotes, setTxNotes] = useState('');
+  const lastSyncedTickerRef = useRef<string>('');
+
+  const matchedHolding = useMemo(() => {
+    const clean = txTicker.trim().toUpperCase();
+    if (!clean) return null;
+    return holdings.find((h) => h.ticker.toUpperCase() === clean) || null;
+  }, [holdings, txTicker]);
+
+  // Auto-fill existing holding's tag when typing an already-owned ticker;
+  // ALWAYS clear to unselected ('') for brand-new tickers so user explicitly plans before investing.
+  useEffect(() => {
+    const clean = txTicker.trim().toUpperCase();
+    if (clean === lastSyncedTickerRef.current) return;
+    lastSyncedTickerRef.current = clean;
+    if (matchedHolding && isValidStrategyTag(matchedHolding.strategy_tag)) {
+      setTxStrategyTag(matchedHolding.strategy_tag);
+    } else {
+      setTxStrategyTag('');
+    }
+  }, [txTicker, matchedHolding]);
 
   // Searchable Ticker Autocomplete state
   const [tickerSuggestions, setTickerSuggestions] = useState<TickerSearchResult[]>([]);
@@ -30,6 +62,16 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({
   const [txPreviewError, setTxPreviewError] = useState<string | null>(null);
   const [isSubmittingTx, setIsSubmittingTx] = useState(false);
   const [txFeedback, setTxFeedback] = useState<string | null>(null);
+
+  // Require an explicit strategy tag whenever the resulting position stays open (> 0 shares)
+  const requiresStrategyTag = useMemo(() => {
+    if (txSide === 'BUY') return true;
+    // Partial SELL still keeps shares open; full SELL closes position so no tag needed
+    if (txPreview && txPreview.new_shares <= 1e-8) return false;
+    return !matchedHolding || !isValidStrategyTag(matchedHolding.strategy_tag);
+  }, [txSide, txPreview, matchedHolding]);
+
+  const missingRequiredTag = requiresStrategyTag && !txStrategyTag;
 
   useEffect(() => {
     const hasPending =
@@ -107,6 +149,12 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({
     if (!cleanTicker || isNaN(numShares) || numShares <= 0 || isNaN(numPrice) || numPrice < 0) {
       return;
     }
+    if (missingRequiredTag) {
+      setTxPreviewError(
+        'Pick a strategy tag (Core, Satellite, or Trade) before investing — no default bucket.'
+      );
+      return;
+    }
 
     setIsSubmittingTx(true);
     setTxFeedback(null);
@@ -116,6 +164,7 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({
         side: txSide,
         shares: numShares,
         price_usd: numPrice,
+        strategy_tag: txStrategyTag || undefined,
         notes: txNotes.trim() ? txNotes.trim() : undefined,
       });
       setTxFeedback(
@@ -128,6 +177,8 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({
       setTxTicker('');
       setTxShares('');
       setTxPrice('');
+      setTxStrategyTag('');
+      lastSyncedTickerRef.current = '';
       setTxNotes('');
       setTxPreview(null);
       await onSuccess();
@@ -270,7 +321,56 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({
         </div>
       </div>
 
-      {/* ROW 2: Strategy Note + Submit Button (Strictly contained within 12-col grid) */}
+      {/* ROW 2: Required Strategy Bucket Picker (No default — must explicitly choose) */}
+      <div>
+        <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+          <label className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+            Holding Strategy Tag{' '}
+            {requiresStrategyTag && <span className="text-rose-400">*</span>}
+          </label>
+          <span
+            className={`text-[11px] ${
+              missingRequiredTag ? 'text-amber-300/90' : 'text-slate-500'
+            }`}
+          >
+            {matchedHolding && isValidStrategyTag(matchedHolding.strategy_tag)
+              ? `Current bucket: ${STRATEGY_TAG_META[matchedHolding.strategy_tag].label} — switch if your plan changed`
+              : missingRequiredTag
+              ? 'Required: choose your holding horizon before investing'
+              : 'Selected strategy bucket'}
+          </span>
+        </div>
+        <div className="grid grid-cols-3 gap-2">
+          {STRATEGY_TAG_LIST.map((tagId) => {
+            const meta = STRATEGY_TAG_META[tagId];
+            const isSelected = txStrategyTag === tagId;
+            return (
+              <button
+                key={tagId}
+                type="button"
+                onClick={() => {
+                  setTxStrategyTag(tagId);
+                  if (txPreviewError && txPreviewError.toLowerCase().includes('strategy')) {
+                    setTxPreviewError(null);
+                  }
+                }}
+                className={`flex flex-col items-center justify-center rounded-xl border px-2.5 py-2 text-center transition ${
+                  isSelected
+                    ? meta.activeClass
+                    : 'border-slate-800 bg-slate-900/90 text-slate-400 hover:border-slate-700 hover:text-slate-200'
+                }`}
+              >
+                <span className="text-xs font-bold leading-tight">{meta.label}</span>
+                <span className="mt-0.5 text-[10px] opacity-80 leading-tight">
+                  {meta.horizon}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* ROW 3: Strategy Note + Submit Button (Strictly contained within 12-col grid) */}
       <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-12 sm:items-end">
         <div className="sm:col-span-9">
           <label className="block truncate text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-1.5">
@@ -280,7 +380,7 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({
             type="text"
             value={txNotes}
             onChange={(e) => setTxNotes(e.target.value)}
-            placeholder="e.g. Long-term compounder, accumulate below $1,950, trim above $2,150"
+            placeholder="e.g. Accumulate below $1,950, trim above $2,150, exit before earnings"
             className="h-10 w-full rounded-xl border border-slate-700/90 bg-slate-900 px-3 text-xs sm:text-sm text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
           />
         </div>
@@ -288,7 +388,12 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({
         <div className="sm:col-span-3">
           <button
             type="submit"
-            disabled={isSubmittingTx || !!txPreviewError}
+            disabled={isSubmittingTx || !!txPreviewError || missingRequiredTag}
+            title={
+              missingRequiredTag
+                ? 'Select a Strategy Tag (Core, Satellite, or Trade) first'
+                : undefined
+            }
             className="flex h-10 w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-500 px-4 text-xs sm:text-sm font-bold text-slate-950 shadow-md shadow-emerald-500/10 hover:bg-emerald-400 disabled:opacity-40 transition"
           >
             {isSubmittingTx ? (

@@ -1,5 +1,5 @@
-# Stage 1: Build Vite + React + TypeScript Frontend
-FROM node:20-alpine AS frontend-builder
+# Stage 1: Build Vite + React + TypeScript Frontend (runs natively on build host for fast multi-arch Buildx)
+FROM --platform=$BUILDPLATFORM node:20-alpine AS frontend-builder
 WORKDIR /app/frontend
 COPY frontend/package.json ./
 RUN npm install
@@ -12,7 +12,7 @@ WORKDIR /app
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    STONK_DATA_DIR=/app/backend/data
+    STONKS_DATA_DIR=/app/backend/data
 
 COPY backend/requirements.txt ./backend/requirements.txt
 RUN pip install --no-cache-dir -r ./backend/requirements.txt

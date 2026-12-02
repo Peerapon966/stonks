@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bell,
   Bot,
@@ -7,12 +7,15 @@ import {
   Check,
   ChevronDown,
   Clock,
+  Compass,
   Edit3,
+  ExternalLink,
   Globe,
   KeyRound,
   Link2,
   Loader2,
   LogOut,
+  Plus,
   RefreshCw,
   Save,
   Search,
@@ -35,13 +38,20 @@ import {
   FxInfo,
   HoldingItem,
   InvestorLevel,
+  isValidStrategyTag,
   MarketScheduleConfig,
   MarketSchedulerStatus,
   OpenRouterModel,
+  PortfolioSummary,
   RegisteredChannelItem,
   SchedulerStatus,
+  STRATEGY_TAG_LIST,
+  STRATEGY_TAG_META,
+  StrategyTag,
   SupportedEventItem,
+  TickerSearchResult,
   TransactionRecord,
+  WatchlistItem,
 } from '../api';
 import { LoadingSpinner } from '../components/LoadingSpinner';
 import { PaginationBar } from '../components/PaginationBar';
@@ -102,7 +112,7 @@ const INVESTOR_LEVEL_OPTIONS: {
   },
 ];
 
-type SettingsSectionId = 'portfolio' | 'ai' | 'channels' | 'general' | 'security';
+export type SettingsSectionId = 'portfolio' | 'ai' | 'channels' | 'general' | 'security';
 
 interface SettingsNavItem {
   id: SettingsSectionId;
@@ -151,10 +161,19 @@ const SETTINGS_NAV_ITEMS: SettingsNavItem[] = [
 ];
 
 interface SettingsPageProps {
+  activeSection: SettingsSectionId;
+  onActiveSectionChange: (section: SettingsSectionId) => void;
+  holdingsPage: number;
+  onHoldingsPageChange: React.Dispatch<React.SetStateAction<number>>;
+  holdingsSearch: string;
+  onHoldingsSearchChange: (query: string) => void;
   currency: Currency;
   fx: FxInfo;
+  summary?: PortfolioSummary | null;
   isLoadingPortfolio?: boolean;
   holdings: HoldingItem[];
+  watchlist?: WatchlistItem[];
+  authSessionsVersion?: number;
   recentTransactions: TransactionRecord[];
   settings: AppSettings;
   scheduler: SchedulerStatus | null;
@@ -173,10 +192,19 @@ interface SettingsPageProps {
 }
 
 export const SettingsPage: React.FC<SettingsPageProps> = ({
+  activeSection,
+  onActiveSectionChange,
+  holdingsPage,
+  onHoldingsPageChange,
+  holdingsSearch,
+  onHoldingsSearchChange,
   currency,
   fx,
+  summary = null,
   isLoadingPortfolio = false,
   holdings,
+  watchlist: watchlistProp,
+  authSessionsVersion = 0,
   recentTransactions,
   settings,
   scheduler,
@@ -188,11 +216,146 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   onSettingsChanged,
   onLoggedOutAll,
 }) => {
-  const [activeSection, setActiveSection] = useState<SettingsSectionId>('portfolio');
+  const setActiveSection = onActiveSectionChange;
+  const setHoldingsPage = onHoldingsPageChange;
+  const handleHoldingsSearchChange = (value: string) => {
+    onHoldingsSearchChange(value);
+    setHoldingsPage(1);
+  };
   const fxRate = fx.rate || 34.5;
 
   // Pending transaction input tracker
   const [hasPendingTxInput, setHasPendingTxInput] = useState(false);
+
+  // Available Cash / Dry Powder state (instant save on Tab 1)
+  const [cashInputUsd, setCashInputUsd] = useState<string>(() =>
+    String(summary?.available_cash_usd ?? 0)
+  );
+  const [isSavingCash, setIsSavingCash] = useState(false);
+  const [cashFeedback, setCashFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
+
+  useEffect(() => {
+    if (summary?.available_cash_usd !== undefined) {
+      setCashInputUsd(String(summary.available_cash_usd));
+    }
+  }, [summary?.available_cash_usd]);
+
+  const handleSaveCash = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const parsed = parseFloat(cashInputUsd);
+    if (isNaN(parsed) || !isFinite(parsed) || parsed < 0 || parsed > 1_000_000_000) {
+      setCashFeedback({ ok: false, msg: 'Enter a valid cash balance ($0 or greater).' });
+      return;
+    }
+    setIsSavingCash(true);
+    setCashFeedback(null);
+    try {
+      const res = await api.updateAvailableCash(parsed);
+      setCashInputUsd(String(res.available_cash_usd));
+      setCashFeedback({ ok: true, msg: 'Dry powder updated!' });
+      setTimeout(() => setCashFeedback(null), 3500);
+      await onPortfolioChanged();
+    } catch (err: unknown) {
+      setCashFeedback({
+        ok: false,
+        msg: err instanceof Error ? err.message : 'Failed to update cash balance.',
+      });
+    } finally {
+      setIsSavingCash(false);
+    }
+  };
+
+  // Watchlist ("Radar") state — searchable ticker autocomplete for Scout Ideas & Overview strip
+  const [watchlist, setWatchlist] = useState<WatchlistItem[]>(() => watchlistProp || []);
+  const [watchTickerInput, setWatchTickerInput] = useState('');
+  const [watchNoteInput, setWatchNoteInput] = useState('');
+  const [isSavingWatch, setIsSavingWatch] = useState(false);
+  const [watchError, setWatchError] = useState<string | null>(null);
+  const [watchSuggestions, setWatchSuggestions] = useState<TickerSearchResult[]>([]);
+  const [showWatchSuggestions, setShowWatchSuggestions] = useState(false);
+  const [isSearchingWatchTicker, setIsSearchingWatchTicker] = useState(false);
+  const watchDropdownRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (watchlistProp) {
+      setWatchlist(watchlistProp);
+    }
+  }, [watchlistProp]);
+
+  useEffect(() => {
+    let active = true;
+    api
+      .getWatchlist()
+      .then((res) => {
+        if (active) setWatchlist(res.items || []);
+      })
+      .catch(() => {
+        // ignore
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    const handleClickOutside = (e: MouseEvent) => {
+      if (
+        watchDropdownRef.current &&
+        !watchDropdownRef.current.contains(e.target as Node)
+      ) {
+        setShowWatchSuggestions(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
+
+  useEffect(() => {
+    if (!showWatchSuggestions) return;
+    const timer = setTimeout(async () => {
+      setIsSearchingWatchTicker(true);
+      try {
+        const res = await api.searchTickers(watchTickerInput.trim());
+        setWatchSuggestions(res.results || []);
+      } catch {
+        setWatchSuggestions([]);
+      } finally {
+        setIsSearchingWatchTicker(false);
+      }
+    }, 220);
+    return () => clearTimeout(timer);
+  }, [watchTickerInput, showWatchSuggestions]);
+
+  const handleAddWatchlistItem = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const sym = watchTickerInput.trim().toUpperCase();
+    if (!sym) return;
+    setIsSavingWatch(true);
+    setWatchError(null);
+    setShowWatchSuggestions(false);
+    try {
+      const res = await api.addWatchlistItem(sym, watchNoteInput.trim());
+      setWatchlist(res.items || []);
+      setWatchTickerInput('');
+      setWatchNoteInput('');
+      await onPortfolioChanged();
+    } catch (err: unknown) {
+      setWatchError(err instanceof Error ? err.message : 'Failed to add ticker to watchlist.');
+    } finally {
+      setIsSavingWatch(false);
+    }
+  };
+
+  const handleRemoveWatchlistItem = async (ticker: string) => {
+    setWatchError(null);
+    try {
+      const res = await api.deleteWatchlistItem(ticker);
+      setWatchlist(res.items || []);
+      await onPortfolioChanged();
+    } catch (err: unknown) {
+      setWatchError(err instanceof Error ? err.message : 'Failed to remove ticker.');
+    }
+  };
 
   // -------------------------------------------------------------------------
   // Direct Manual Override State
@@ -201,23 +364,23 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [editShares, setEditShares] = useState('');
   const [editAvgCost, setEditAvgCost] = useState('');
   const [editNetCost, setEditNetCost] = useState('');
+  const [editStrategyTag, setEditStrategyTag] = useState<StrategyTag | ''>('');
   const [editNotes, setEditNotes] = useState('');
+  const [overrideError, setOverrideError] = useState<string | null>(null);
   const [isSavingOverride, setIsSavingOverride] = useState(false);
-  const [holdingsPage, setHoldingsPage] = useState(1);
-  const [holdingsSearch, setHoldingsSearch] = useState('');
+  const [holdingsTagFilter, setHoldingsTagFilter] = useState<'all' | StrategyTag>('all');
 
   const filteredSettingsHoldings = useMemo(() => {
     const q = holdingsSearch.trim().toLowerCase();
-    if (!q) return holdings;
-    const tokens = q.split(/[\s,]+/).filter(Boolean);
-    return holdings.filter((h) =>
-      tokens.some((tok) => h.ticker.toLowerCase().includes(tok))
-    );
-  }, [holdings, holdingsSearch]);
-
-  useEffect(() => {
-    setHoldingsPage(1);
-  }, [holdingsSearch]);
+    const tokens = q ? q.split(/[\s,]+/).filter(Boolean) : [];
+    return holdings.filter((h) => {
+      if (holdingsTagFilter !== 'all' && h.strategy_tag !== holdingsTagFilter) {
+        return false;
+      }
+      if (tokens.length === 0) return true;
+      return tokens.some((tok) => h.ticker.toLowerCase().includes(tok));
+    });
+  }, [holdings, holdingsSearch, holdingsTagFilter]);
 
   useEffect(() => {
     const maxPage = Math.max(
@@ -225,7 +388,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       Math.ceil(filteredSettingsHoldings.length / SETTINGS_HOLDINGS_PAGE_SIZE)
     );
     setHoldingsPage((prev) => Math.min(prev, maxPage));
-  }, [filteredSettingsHoldings.length]);
+  }, [filteredSettingsHoldings.length, setHoldingsPage]);
 
   const paginatedSettingsHoldings = filteredSettingsHoldings.slice(
     (holdingsPage - 1) * SETTINGS_HOLDINGS_PAGE_SIZE,
@@ -237,7 +400,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     setEditShares(String(h.shares));
     setEditAvgCost(String(h.avg_cost_usd));
     setEditNetCost(String(h.net_cost_usd));
+    setEditStrategyTag(isValidStrategyTag(h.strategy_tag) ? h.strategy_tag : '');
     setEditNotes(h.notes || '');
+    setOverrideError(null);
   };
 
   const handleEditSharesChange = (val: string) => {
@@ -271,17 +436,24 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     const s = parseFloat(editShares);
     const avg = parseFloat(editAvgCost);
     if (isNaN(s) || s < 0 || isNaN(avg) || avg < 0) return;
+    if (s > 0 && !editStrategyTag) {
+      setOverrideError('Please pick a Strategy Tag (Core, Satellite, or Trade) before saving.');
+      return;
+    }
 
     setIsSavingOverride(true);
+    setOverrideError(null);
     try {
       await api.overrideHolding(ticker, {
         shares: s,
         avg_cost_usd: avg,
+        strategy_tag: editStrategyTag || undefined,
         notes: editNotes,
       });
       setEditingTicker(null);
       await onPortfolioChanged();
-    } catch (err) {
+    } catch (err: unknown) {
+      setOverrideError(err instanceof Error ? err.message : 'Failed to update holding.');
       console.error('Failed to override holding:', err);
     } finally {
       setIsSavingOverride(false);
@@ -350,7 +522,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     if (activeSection === 'security') {
       loadDeviceSessions();
     }
-  }, [activeSection, loadDeviceSessions]);
+  }, [activeSection, authSessionsVersion, loadDeviceSessions]);
 
   const hasUnsavedConfigChanges = useMemo(() => {
     const scalarKeys: (keyof AppSettings)[] = [
@@ -532,7 +704,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     setSettingsSavedMsg(null);
     setServerFieldErrors({});
     try {
-      const res = await api.updateSettings(formSettings);
+      // Cash is managed independently via PUT /api/portfolio/cash on Tab 1
+      const payloadToSave = { ...formSettings } as Record<string, unknown>;
+      delete payloadToSave.available_cash_usd;
+      const res = await api.updateSettings(payloadToSave as Partial<AppSettings>);
       onSettingsChanged(
         res.settings,
         res.scheduler,
@@ -576,7 +751,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       return next;
     });
     try {
-      const saved = await api.updateSettings(formSettings);
+      const payloadToSave = { ...formSettings } as Record<string, unknown>;
+      delete payloadToSave.available_cash_usd;
+      const saved = await api.updateSettings(payloadToSave as Partial<AppSettings>);
       onSettingsChanged(
         saved.settings,
         saved.scheduler,
@@ -801,17 +978,227 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
               <TransactionForm
                 fxRate={fxRate}
+                holdings={holdings}
                 onSuccess={onPortfolioChanged}
                 onPendingInputChange={setHasPendingTxInput}
               />
+
+              {/* Available Cash / Dry Powder Card (Instant Save) */}
+              <form
+                onSubmit={handleSaveCash}
+                className="mt-4 rounded-xl border border-slate-800 bg-slate-950/75 p-4 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between"
+              >
+                <div className="flex-1 min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                      Available Cash / Dry Powder (USD)
+                    </label>
+                    {summary && (
+                      <span className="rounded border border-slate-800 bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
+                        {(summary.cash_pct_of_capital ?? 0).toFixed(1)}% of total capital
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-0.5 text-[11px] text-slate-500">
+                    Kept separate from stock P&amp;L. Tells the AI whether to deploy cash on dips (5–15% target reserve) or rotate existing positions.
+                  </p>
+                  <div className="mt-2 flex flex-wrap items-center gap-2.5">
+                    <div className="relative w-44">
+                      <span className="pointer-events-none absolute left-3 top-2 font-mono text-xs text-slate-500">
+                        $
+                      </span>
+                      <input
+                        type="number"
+                        step="any"
+                        min="0"
+                        value={cashInputUsd}
+                        onChange={(e) => {
+                          setCashInputUsd(e.target.value);
+                          setCashFeedback(null);
+                        }}
+                        placeholder="0.00"
+                        className="h-9 w-full rounded-lg border border-slate-700/90 bg-slate-900 pl-7 pr-3 font-mono text-xs sm:text-sm text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
+                      />
+                    </div>
+                    {!isNaN(parseFloat(cashInputUsd)) && parseFloat(cashInputUsd) >= 0 && (
+                      <span className="font-mono text-xs text-slate-400">
+                        ≈ ฿
+                        {(parseFloat(cashInputUsd) * fxRate).toLocaleString(undefined, {
+                          maximumFractionDigits: 0,
+                        })}
+                      </span>
+                    )}
+                  </div>
+                  {cashFeedback && (
+                    <div
+                      className={`mt-1.5 text-[11px] font-medium ${
+                        cashFeedback.ok ? 'text-emerald-400' : 'text-rose-400'
+                      }`}
+                    >
+                      {cashFeedback.msg}
+                    </div>
+                  )}
+                </div>
+                <button
+                  type="submit"
+                  disabled={isSavingCash}
+                  className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3.5 text-xs font-bold text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-40 transition"
+                >
+                  {isSavingCash ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Check className="h-3.5 w-3.5" />
+                  )}
+                  <span>Save Cash</span>
+                </button>
+              </form>
+
+              {/* Lightweight Watchlist ("Radar") Card for On-Demand Scout Ideas */}
+              <div className="mt-4 rounded-xl border border-slate-800 bg-slate-950/75 p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-300">
+                      <Compass className="h-3.5 w-3.5 text-sky-400" />
+                      Watchlist / Opportunity Radar ({watchlist.length}/20)
+                    </div>
+                    <p className="mt-0.5 text-[11px] text-slate-500">
+                      Tickers you&apos;re keeping an eye on. Checked alongside the market scanner whenever you click <strong>Scout Ideas</strong> in AI Chat.
+                    </p>
+                  </div>
+                </div>
+
+                <form
+                  onSubmit={handleAddWatchlistItem}
+                  className="flex flex-col gap-2 sm:flex-row sm:items-center"
+                >
+                  <div className="relative w-full sm:w-44" ref={watchDropdownRef}>
+                    <input
+                      type="text"
+                      value={watchTickerInput}
+                      onFocus={() => setShowWatchSuggestions(true)}
+                      onChange={(e) => {
+                        setWatchTickerInput(e.target.value.toUpperCase());
+                        setShowWatchSuggestions(true);
+                        setWatchError(null);
+                      }}
+                      placeholder="Search ticker (e.g. NVDA)"
+                      maxLength={15}
+                      className="h-9 w-full rounded-lg border border-slate-700/90 bg-slate-900 pl-3 pr-8 font-mono text-xs font-bold uppercase text-white placeholder:font-normal placeholder:normal-case placeholder-slate-500 focus:border-sky-500 focus:outline-none"
+                    />
+                    {isSearchingWatchTicker ? (
+                      <Loader2 className="pointer-events-none absolute right-2.5 top-2.5 h-4 w-4 animate-spin text-sky-400" />
+                    ) : (
+                      <Search className="pointer-events-none absolute right-2.5 top-2.5 h-3.5 w-3.5 text-slate-500" />
+                    )}
+
+                    {showWatchSuggestions && watchSuggestions.length > 0 && (
+                      <div className="absolute left-0 top-full z-40 mt-1.5 w-72 max-h-60 overflow-y-auto rounded-xl border border-slate-700 bg-slate-900 p-1.5 shadow-2xl">
+                        {watchSuggestions.map((item) => (
+                          <button
+                            key={`${item.symbol}-${item.exchange}`}
+                            type="button"
+                            onClick={() => {
+                              setWatchTickerInput(item.symbol);
+                              setShowWatchSuggestions(false);
+                              setWatchError(null);
+                            }}
+                            className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs hover:bg-slate-800 transition"
+                          >
+                            <div className="min-w-0">
+                              <div className="font-mono font-bold text-sky-300">
+                                {item.symbol}
+                              </div>
+                              <div className="truncate text-[11px] text-slate-300">
+                                {item.name}
+                              </div>
+                            </div>
+                            <span className="shrink-0 rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-mono text-slate-400">
+                              {item.exchange}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                  <input
+                    type="text"
+                    value={watchNoteInput}
+                    onChange={(e) => setWatchNoteInput(e.target.value)}
+                    placeholder="Optional note (e.g. wait for pullback under $130)"
+                    maxLength={300}
+                    className="h-9 flex-1 rounded-lg border border-slate-700/90 bg-slate-900 px-3 text-xs text-white placeholder-slate-500 focus:border-sky-500 focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={isSavingWatch || !watchTickerInput.trim()}
+                    className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/15 px-3.5 text-xs font-bold text-sky-300 hover:bg-sky-500/25 disabled:opacity-40 transition"
+                  >
+                    {isSavingWatch ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Plus className="h-3.5 w-3.5" />
+                    )}
+                    <span>Add</span>
+                  </button>
+                </form>
+
+                {watchError && (
+                  <div className="text-[11px] font-medium text-rose-400">{watchError}</div>
+                )}
+
+                {watchlist.length === 0 ? (
+                  <div className="rounded-lg border border-dashed border-slate-800/90 px-3 py-2.5 text-[11px] text-slate-500">
+                    No watchlist tickers yet — Scout Ideas will still scan liquid US leaders automatically, or add your own names above.
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap gap-2">
+                    {watchlist.map((w) => (
+                      <div
+                        key={w.ticker}
+                        className="inline-flex items-center gap-2 rounded-lg border border-slate-800 bg-slate-900/90 px-2.5 py-1.5 text-xs"
+                      >
+                        <a
+                          href={`https://www.tradingview.com/symbols/${encodeURIComponent(w.ticker)}/`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          title={`Open ${w.ticker} chart on TradingView`}
+                          className="inline-flex items-center gap-1 font-mono font-bold text-sky-300 hover:text-sky-200 transition"
+                        >
+                          {w.ticker}
+                          <ExternalLink className="h-2.5 w-2.5 opacity-70" />
+                        </a>
+                        {w.notes && (
+                          <span className="max-w-[200px] truncate text-[11px] text-slate-400">
+                            {w.notes}
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveWatchlistItem(w.ticker)}
+                          title={`Remove ${w.ticker}`}
+                          className="text-slate-500 hover:text-rose-400 transition"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
 
               {/* Direct Manual Override Holdings Table */}
               <div className="mt-6">
                 <div className="mb-2 flex items-center justify-between">
                   <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
-                    Current Holdings — Click "Edit" on any row to manually override Shares, Avg Price, or Net Cost
+                    Current Holdings — Click "Edit" on any row to manually override Strategy, Shares, Avg Price, or Net Cost
                   </h3>
                 </div>
+
+                {overrideError && (
+                  <div className="mb-3 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+                    {overrideError}
+                  </div>
+                )}
 
                 {isLoadingPortfolio ? (
                   <div className="rounded-xl border border-slate-800/80 bg-slate-950/40 py-8">
@@ -823,12 +1210,51 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   </div>
                 ) : (
                   <div>
+                    <div className="mb-2.5 flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setHoldingsTagFilter('all');
+                          setHoldingsPage(1);
+                        }}
+                        className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition ${
+                          holdingsTagFilter === 'all'
+                            ? 'border-emerald-500/60 bg-emerald-500/15 text-emerald-200'
+                            : 'border-slate-800 bg-slate-950/80 text-slate-400 hover:border-slate-700 hover:text-slate-200'
+                        }`}
+                      >
+                        All ({holdings.length})
+                      </button>
+                      {STRATEGY_TAG_LIST.map((tagId) => {
+                        const meta = STRATEGY_TAG_META[tagId];
+                        const count = holdings.filter((h) => h.strategy_tag === tagId).length;
+                        const isActive = holdingsTagFilter === tagId;
+                        return (
+                          <button
+                            key={tagId}
+                            type="button"
+                            onClick={() => {
+                              setHoldingsTagFilter((prev) => (prev === tagId ? 'all' : tagId));
+                              setHoldingsPage(1);
+                            }}
+                            className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition ${
+                              isActive
+                                ? meta.activeClass
+                                : 'border-slate-800 bg-slate-950/80 text-slate-400 hover:border-slate-700 hover:text-slate-200'
+                            }`}
+                          >
+                            {meta.label} ({count})
+                          </button>
+                        );
+                      })}
+                    </div>
+
                     <div className="mb-3 relative">
                       <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-slate-500" />
                       <input
                         type="text"
                         value={holdingsSearch}
-                        onChange={(e) => setHoldingsSearch(e.target.value)}
+                        onChange={(e) => handleHoldingsSearchChange(e.target.value)}
                         placeholder="Search holding by ticker (e.g. MELI, ORCL)..."
                         aria-label="Search holdings by ticker"
                         className="w-full rounded-lg border border-slate-800 bg-slate-950/90 pl-8 pr-8 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:border-emerald-500/60 focus:outline-none"
@@ -836,7 +1262,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                       {holdingsSearch && (
                         <button
                           type="button"
-                          onClick={() => setHoldingsSearch('')}
+                          onClick={() => handleHoldingsSearchChange('')}
                           aria-label="Clear holdings search"
                           className="absolute right-2 top-2 text-slate-500 hover:text-slate-200 transition"
                         >
@@ -847,17 +1273,25 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
                     {filteredSettingsHoldings.length === 0 ? (
                       <div className="rounded-xl border border-dashed border-slate-800 p-5 text-center text-xs text-slate-400">
-                        No holdings matched{' '}
-                        <span className="font-mono text-slate-200">
-                          "{holdingsSearch.trim()}"
-                        </span>
+                        No holdings matched your filter
+                        {holdingsSearch.trim() ? (
+                          <>
+                            {' '}
+                            <span className="font-mono text-slate-200">
+                              "{holdingsSearch.trim()}"
+                            </span>
+                          </>
+                        ) : null}
                         .{' '}
                         <button
                           type="button"
-                          onClick={() => setHoldingsSearch('')}
+                          onClick={() => {
+                            handleHoldingsSearchChange('');
+                            setHoldingsTagFilter('all');
+                          }}
                           className="text-emerald-400 underline hover:text-emerald-300"
                         >
-                          Clear search
+                          Reset filters
                         </button>
                       </div>
                     ) : (
@@ -867,6 +1301,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                       <thead>
                         <tr className="border-b border-slate-800 text-[11px] uppercase tracking-wider text-slate-400">
                           <th className="py-2.5 pr-3">Ticker</th>
+                          <th className="py-2.5 px-2">Strategy</th>
                           <th className="py-2.5 px-2">Shares</th>
                           <th className="py-2.5 px-2">Avg Price (USD)</th>
                           <th className="py-2.5 px-2">Net Cost (USD / THB)</th>
@@ -880,6 +1315,48 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                           return (
                             <tr key={h.ticker} className="hover:bg-slate-800/25">
                               <td className="py-3 pr-3 font-bold text-white">{h.ticker}</td>
+                              <td className="py-3 px-2">
+                                {isEditing ? (
+                                  <div className="inline-flex items-center gap-1">
+                                    {STRATEGY_TAG_LIST.map((tagId) => {
+                                      const meta = STRATEGY_TAG_META[tagId];
+                                      const selected = editStrategyTag === tagId;
+                                      return (
+                                        <button
+                                          key={tagId}
+                                          type="button"
+                                          onClick={() => {
+                                            setEditStrategyTag(tagId);
+                                            setOverrideError(null);
+                                          }}
+                                          title={`${meta.label} (${meta.horizon})`}
+                                          className={`rounded border px-1.5 py-0.5 text-[10px] font-bold uppercase transition ${
+                                            selected
+                                              ? meta.activeClass
+                                              : 'border-slate-700 bg-slate-950 text-slate-400 hover:text-slate-200'
+                                          }`}
+                                        >
+                                          {meta.label}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                ) : isValidStrategyTag(h.strategy_tag) ? (
+                                  <span
+                                    title={`${STRATEGY_TAG_META[h.strategy_tag].label} (${STRATEGY_TAG_META[h.strategy_tag].horizon})`}
+                                    className={`inline-flex items-center gap-1.5 text-xs font-medium ${STRATEGY_TAG_META[h.strategy_tag].textClass}`}
+                                  >
+                                    <span
+                                      className={`h-1.5 w-1.5 rounded-full ${STRATEGY_TAG_META[h.strategy_tag].dotClass}`}
+                                    />
+                                    {STRATEGY_TAG_META[h.strategy_tag].label}
+                                  </span>
+                                ) : (
+                                  <span className="text-[10px] text-rose-400 font-semibold">
+                                    Required
+                                  </span>
+                                )}
+                              </td>
                               <td className="py-3 px-2 font-mono">
                                 {isEditing ? (
                                   <input
@@ -1434,7 +1911,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                           </span>
                           {plugin.server_ready === false && (
                             <span className="rounded bg-amber-500/15 border border-amber-500/30 px-2 py-0.5 text-[10px] font-bold text-amber-300">
-                              Server Bot Credentials Not Set in .env
+                              Bot Not Configured on Server
                             </span>
                           )}
                         </div>
@@ -1909,7 +2386,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                       Active Device Sessions & Token Revocation
                     </h2>
                     <p className="text-xs text-slate-400 mt-0.5">
-                      Master password is set via <code className="text-emerald-300 font-mono">STONK_ADMIN_PASSWORD</code> in <code className="font-mono">.env</code>. Rotating it in <code className="font-mono">.env</code> automatically revokes all tokens within 60 seconds.
+                      Access password is managed on the server. Changing the password automatically signs out all active devices.
                     </p>
                   </div>
 
@@ -1929,11 +2406,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   <div className="rounded-xl border border-dashed border-slate-800 bg-slate-950/60 p-4 text-xs text-slate-400 flex items-center gap-2.5">
                     <KeyRound className="h-4 w-4 text-amber-400 shrink-0" />
                     <span>
-                      <strong>Admin Password Not Enabled Yet:</strong> Set{' '}
-                      <code className="text-emerald-300 font-mono">
-                        STONK_ADMIN_PASSWORD=your_secret
-                      </code>{' '}
-                      in your <code className="font-mono">.env</code> file to lock down the Web UI and track active device sessions here.
+                      <strong>Password Protection Not Enabled:</strong> Once password sign-in is enabled on the server, active device sessions and remote sign-out controls will appear here.
                     </span>
                   </div>
                 ) : loadingSessions ? (

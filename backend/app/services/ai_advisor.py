@@ -9,36 +9,32 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional
 import httpx
 
 from app.database import (
-    add_chat_message,
+    STRATEGY_TAG_LABELS,
+    add_chat_turn_atomic,
     get_env_var,
     get_session_by_id,
     get_session_messages,
     get_settings,
     is_session_chat_ready,
 )
+from app.services.concurrency import (
+    ChatCancelledError,
+    ChatExecutionEntry,
+    SessionConflictError,
+    acquire_lock_cancellable,
+    broadcast_event,
+    cancel_active_chat_request,
+    get_session_chat_lock,
+    is_briefing_running,
+    mark_chat_entry_active,
+    mark_chat_entry_queued,
+    register_chat_entry,
+    unregister_chat_entry,
+)
 
 logger = logging.getLogger(__name__)
 
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
-
-# Active web chat cancellation registry (keyed by client-generated request_id)
-_ACTIVE_CHAT_CANCEL_EVENTS: Dict[str, asyncio.Event] = {}
-
-
-class ChatCancelledError(RuntimeError):
-    """Raised when an in-flight chat completion is explicitly cancelled or client disconnects."""
-
-
-def cancel_active_chat_request(request_id: str) -> bool:
-    """Signal an in-flight chat request to abort its OpenRouter stream immediately."""
-    key = (request_id or "").strip()
-    if not key:
-        return False
-    ev = _ACTIVE_CHAT_CANCEL_EVENTS.get(key)
-    if ev is not None:
-        ev.set()
-        return True
-    return False
 
 MOBILE_SAFE_FORMATTING_RULES = """FORMATTING RULES (STRICT — OUTPUT IS READ ON BOTH WEB & MOBILE LINE CHAT):
 - NEVER use Markdown tables (`| col | col |`), ASCII tables, pipe-separated columns, or fenced code blocks for text/numbers. They break and look terrible on mobile screens and LINE chat.
@@ -51,10 +47,20 @@ ACTIONABLE_ADVISOR_RULES = """ACTIONABLE PORTFOLIO ADVICE RULES (CRITICAL — DO
 - Your #1 job is to give DECISIVE, PRACTICAL, ACTIONABLE PORTFOLIO ADVICE on what the user should actually DO with their holdings—like a candid, experienced mentor taking a clear stand.
 - NEVER retreat into passive fence-sitting like "do your own homework", "decide what you're comfortable with", "don't check prices every hour", or "time will tell". (The UI already displays a separate decision-support disclaimer banner—you do NOT need to add disclaimers or soften your calls.)
 - When reviewing the portfolio (in a daily briefing or when asked for portfolio advice in chat), cover EVERY holding in the packet—NEVER skip stocks or lump half the portfolio into a lazy 1-line "quick note on the rest".
+- ALWAYS evaluate EVERY stock through the lens of its assigned **Strategy Bucket** (`CORE` = Long-Term, `SATELLITE` = Medium-Term, `TRADE` = Short-Term) plus any User Strategy Note:
+  - **CORE (Long-Term):** Foundational compounders/ETFs—tolerate normal short-term volatility, look to `ADD ON DIP` when quality is intact, and ONLY challenge `CORE` status if structural quality/moat is cracking, cyclicality doesn't fit a core hold, or valuation is extreme.
+  - **SATELLITE (Medium-Term):** Higher-beta growth/thematic plays—actively police position sizing (call out if a single Satellite is oversized vs. the total portfolio!), trim into parabolic runs, and watch medium-term thesis milestones closely.
+  - **TRADE (Short-Term):** Tactical/swing/catalyst positions—strictly enforce exit, profit-taking, and stop-loss discipline; explicitly warn about binary upcoming earnings risk; and aggressively call out **thesis drift / bag-holding** if a red Trade is quietly turning into an unplanned long-term hold.
+- **BOLD RECLASSIFICATION & EXIT CALLS (BACKED BY RECEIPTS):** Do NOT blindly accept the user's current bucket labels. If a holding is structurally mismatched with its bucket (e.g., an oversized Satellite that should either be trimmed or consciously promoted to Core, a volatile/cyclical Core holding better suited as Satellite/Trade, or a Trade that should be exited on the next bounce), explicitly say so and back your recommendation with concrete metrics from the packet (weight %, P&L %, fundamentals/growth/margins/FCF, analyst revisions, earnings surprises, technicals, or news catalyst). Never recommend shifting buckets over random 1-day price noise—only when there is a real structural or risk-management reason.
+- **STANCE CONTINUITY:** If a **Previous Briefing Memory** section is provided, maintain disciplined conviction—do NOT flip-flop your call on a stock from one day to the next unless a material new catalyst, analyst revision, earnings report, or price threshold actually changed; if your stance changes, briefly state *what changed*.
+- **AVAILABLE CASH / DRY POWDER DISCIPLINE:** Always factor in the user's reported `Available Cash (Dry Powder)` and `Cash % of Total Capital`:
+  - **Low cash (< 5% of capital):** Do NOT suggest buying dips with imaginary money—explicitly advise funding adds/new plays by rotating out of or trimming an existing position (e.g., exiting/taking profit on a `TRADE` or trimming an oversized `SATELLITE`) or waiting for fresh deposits.
+  - **Healthy cash (5%–15%):** Keep a sensible reserve buffer while deploying selectively into the highest-conviction `ADD ON DIP` or `TRADE` setup with realistic USD sizing.
+  - **Heavy cash (> 15–20%):** Flag cash drag if attractive setups exist and suggest staged tranche deployment in concrete USD amounts rather than lump-summing blindly.
 - For EACH holding, explicitly provide:
-  1. **Action Stance** — pick ONE clear call: `HOLD`, `ADD ON DIP`, `TRIM / TAKE PROFIT`, `WATCH CLOSELY (DO NOT ADD YET)`, or `WAIT FOR EARNINGS`.
-  2. **Why (1–2 crisp sentences)** — tie the user's exact position weight, avg cost / unrealized P&L, and the real news or earnings catalyst directly to that stance (in language matched to their Investor Competency Level).
-  3. **Concrete Next Move / Trigger** — what to actually do next and under what condition (e.g. a price/event trigger, whether to wait before averaging down, whether to trim on a rebound to cut concentration, or whether to sit tight and ignore noise).
+  1. **Action Stance** — pick ONE clear call: `HOLD`, `ADD ON DIP`, `TRIM / TAKE PROFIT`, `SELL / EXIT ON BOUNCE`, `WATCH CLOSELY (DO NOT ADD YET)`, or `WAIT FOR EARNINGS`, and include a **Bucket Fit** note if you think the user should shift it between `CORE` / `SATELLITE` / `TRADE`.
+  2. **Why (1–2 crisp sentences)** — tie the user's exact strategy bucket, position weight, avg cost / unrealized P&L, and real news/earnings/technical catalyst directly to that stance (in language matched to their Investor Competency Level).
+  3. **Concrete Next Move / Trigger** — what to actually do next and under what condition (e.g. a price/event trigger, exit/trim plan on rebound, whether to wait before averaging down, or whether to sit tight and ignore noise).
 - Always include a brief **Top 2–3 Priorities** section ranking which specific stocks actually need action/attention next vs. which ones can safely be left untouched."""
 
 INVESTOR_LEVEL_DIRECTIVES: Dict[str, str] = {
@@ -73,7 +79,7 @@ INVESTOR_LEVEL_DIRECTIVES: Dict[str, str] = {
     ),
     "pro": (
         "INVESTOR COMPETENCY LEVEL: PRO / DEEP TECHNICAL\n"
-        "- Deliver full institutional depth: cite exact technicals (RSI(14), 50d/200d SMA, 52W range distance, relative volume), valuation multiples (Forward P/E, analyst target dispersion), macro yields/volatility (^TNX, ^VIX, SPY/QQQ), explicit position-sizing / trim / add triggers, and rigorous Bull vs. Bear Devil's Advocate risk analysis."
+        "- Deliver full institutional depth: cite exact technicals (RSI(14), 50d/200d SMA, 52W range distance, relative volume, beta, short float), fundamentals (YoY revenue/EPS growth, operating/net margins, FCF, D/E, Forward P/E, PEG, P/S), quarterly EPS surprise streaks, recent Street upgrades/downgrades & PT revisions, macro yields/volatility (^TNX, ^VIX, SPY/QQQ), explicit position-sizing / trim / add triggers, and rigorous Bull vs. Bear Devil's Advocate risk analysis."
     ),
 }
 
@@ -145,8 +151,8 @@ def get_investor_level_directive(investor_level: str = "beginner") -> str:
 
 
 def get_core_system_prompt() -> str:
-    """Return the server-owned core system prompt (optionally overridden via STONK_SYSTEM_PROMPT_FILE in .env)."""
-    override_path = get_env_var("STONK_SYSTEM_PROMPT_FILE")
+    """Return the server-owned core system prompt (optionally overridden via STONKS_SYSTEM_PROMPT_FILE in .env)."""
+    override_path = get_env_var("STONKS_SYSTEM_PROMPT_FILE")
     if override_path:
         p = Path(override_path)
         if p.exists() and p.is_file():
@@ -155,7 +161,7 @@ def get_core_system_prompt() -> str:
                 if content:
                     return content
             except Exception as exc:
-                logger.warning("Could not read STONK_SYSTEM_PROMPT_FILE %s: %s", override_path, exc)
+                logger.warning("Could not read STONKS_SYSTEM_PROMPT_FILE %s: %s", override_path, exc)
     return CORE_BRIEFING_SYSTEM_PROMPT
 
 
@@ -297,6 +303,18 @@ async def fetch_openrouter_models(force_refresh: bool = False) -> List[Dict[str,
     return _models_cache
 
 
+def _format_compact_usd(val: float) -> str:
+    sign = "-" if val < 0 else "+"
+    av = abs(val)
+    if av >= 1e12:
+        return f"{sign}${av / 1e12:.2f}T"
+    if av >= 1e9:
+        return f"{sign}${av / 1e9:.2f}B"
+    if av >= 1e6:
+        return f"{sign}${av / 1e6:.0f}M"
+    return f"{sign}${av:,.0f}"
+
+
 def build_financial_context_prompt(
     trading_date: str,
     usd_thb_rate: float,
@@ -304,10 +322,12 @@ def build_financial_context_prompt(
     enriched_holdings: List[Dict[str, Any]],
     raw_news_by_ticker: Dict[str, List[Dict[str, Any]]],
     stored_news_summaries: Optional[Dict[str, Dict[str, Any]]] = None,
+    previous_briefing: Optional[Dict[str, Any]] = None,
+    available_cash_usd: float = 0.0,
 ) -> str:
     """Build the high-signal quantitative + news context packet for the flagship model."""
     lines: List[str] = [
-        f"# STONK PRE-MARKET INTELLIGENCE PACKET — {trading_date}",
+        f"# STONKS PRE-MARKET INTELLIGENCE PACKET — {trading_date}",
         f"- Exchange Rate: 1 USD = {usd_thb_rate:.2f} THB",
         "",
         "## 1. MACRO PRE-MARKET PULSE",
@@ -321,15 +341,42 @@ def build_financial_context_prompt(
         lines.append("- Macro index data unavailable.")
 
     all_tickers = [h["ticker"] for h in enriched_holdings]
+    bucket_weights: Dict[str, float] = {"core": 0.0, "satellite": 0.0, "trade": 0.0}
+    bucket_counts: Dict[str, int] = {"core": 0, "satellite": 0, "trade": 0}
+    for h in enriched_holdings:
+        bt = (h.get("strategy_tag") or "").strip().lower()
+        if bt in bucket_weights:
+            bucket_weights[bt] += float(h.get("weight_pct") or 0.0)
+            bucket_counts[bt] += 1
+
+    total_equity_usd = sum(float(h.get("market_value_usd") or 0.0) for h in enriched_holdings)
+    clean_cash = max(0.0, float(available_cash_usd or 0.0))
+    total_capital_usd = total_equity_usd + clean_cash
+    cash_pct = (clean_cash / total_capital_usd * 100.0) if total_capital_usd > 0 else 0.0
+
     lines.append("")
     lines.append(
         f"## 2. USER PORTFOLIO HOLDINGS ({len(all_tickers)} STOCKS: {', '.join(all_tickers)}) & SIGNALS"
     )
+    lines.append(
+        f"- **Available Cash (Dry Powder):** ${clean_cash:,.2f} (฿{clean_cash * usd_thb_rate:,.0f}) — "
+        f"{cash_pct:.1f}% of Total Investable Capital (${total_capital_usd:,.2f} = "
+        f"${total_equity_usd:,.2f} equities + ${clean_cash:,.2f} cash)"
+    )
+    lines.append(
+        f"- **Strategy Bucket Mix (Equities):** "
+        f"CORE (Long-Term): {bucket_weights['core']:.1f}% ({bucket_counts['core']} stocks) | "
+        f"SATELLITE (Medium-Term): {bucket_weights['satellite']:.1f}% ({bucket_counts['satellite']} stocks) | "
+        f"TRADE (Short-Term): {bucket_weights['trade']:.1f}% ({bucket_counts['trade']} stocks)"
+    )
+    lines.append("")
     for h in enriched_holdings:
         sym = h["ticker"]
         q = h.get("quant", {})
+        raw_tag = (h.get("strategy_tag") or "").strip().lower()
+        tag_display = STRATEGY_TAG_LABELS.get(raw_tag, "UNTAGGED")
         lines.append(
-            f"### {sym} — Portfolio Weight: {h.get('weight_pct', 0):.1f}% | "
+            f"### {sym} [{tag_display}] — Portfolio Weight: {h.get('weight_pct', 0):.1f}% | "
             f"Shares: {h['shares']} | Avg Cost: ${h['avg_cost_usd']:.2f} | "
             f"Current Price: ${h.get('current_price_usd', 0):.2f} ({h.get('day_change_pct', 0):+.2f}% 1D) | "
             f"Unrealized P&L: ${h.get('unrealized_pnl_usd', 0):+.2f} ({h.get('unrealized_pnl_pct', 0):+.2f}%)"
@@ -352,8 +399,34 @@ def build_financial_context_prompt(
             tech_parts.append(f"Dist from 52W High: {q['pct_from_52w_high']:+.1f}%")
         if q.get("rel_volume") is not None:
             tech_parts.append(f"Rel Vol (vs 20d): {q['rel_volume']}x")
+        if q.get("beta") is not None:
+            tech_parts.append(f"Beta: {q['beta']}")
+        if q.get("short_pct_float") is not None:
+            tech_parts.append(f"Short Float: {q['short_pct_float']}%")
         if tech_parts:
-            lines.append("- **Technicals**: " + " | ".join(tech_parts))
+            lines.append("- **Technicals & Volatility**: " + " | ".join(tech_parts))
+
+        fund_parts = []
+        if q.get("sector"):
+            fund_parts.append(f"Sector: {q['sector']}")
+        if q.get("revenue_growth_pct") is not None:
+            fund_parts.append(f"Rev YoY: {q['revenue_growth_pct']:+.1f}%")
+        if q.get("earnings_growth_pct") is not None:
+            fund_parts.append(f"EPS YoY: {q['earnings_growth_pct']:+.1f}%")
+        if q.get("operating_margin_pct") is not None:
+            fund_parts.append(f"Op Margin: {q['operating_margin_pct']:.1f}%")
+        if q.get("profit_margin_pct") is not None:
+            fund_parts.append(f"Net Margin: {q['profit_margin_pct']:.1f}%")
+        if q.get("free_cashflow_usd") is not None:
+            fund_parts.append(f"FCF: {_format_compact_usd(float(q['free_cashflow_usd']))}")
+        if q.get("debt_to_equity") is not None:
+            fund_parts.append(f"D/E: {q['debt_to_equity']:.1f}%")
+        if q.get("peg_ratio") is not None:
+            fund_parts.append(f"PEG: {q['peg_ratio']}")
+        if q.get("price_to_sales") is not None:
+            fund_parts.append(f"P/S: {q['price_to_sales']}")
+        if fund_parts:
+            lines.append("- **Fundamentals**: " + " | ".join(fund_parts))
 
         cat_parts = []
         if q.get("next_earnings_date"):
@@ -370,6 +443,27 @@ def build_financial_context_prompt(
             )
         if cat_parts:
             lines.append("- **Catalysts & Valuation**: " + " | ".join(cat_parts))
+
+        surprises = q.get("earnings_surprises") or []
+        if surprises:
+            s_fmt = ", ".join(f"{float(s):+.1f}%" for s in surprises)
+            lines.append(f"- **Quarterly EPS Surprises (oldest→latest)**: {s_fmt}")
+
+        analyst_actions = q.get("recent_analyst_actions") or []
+        if analyst_actions:
+            act_strs = []
+            for a in analyst_actions[:3]:
+                grade_txt = a.get("to_grade") or ""
+                if a.get("from_grade") and a["from_grade"] != grade_txt:
+                    grade_txt = f"{a['from_grade']}→{grade_txt}"
+                pt_txt = ""
+                if a.get("target_curr") and a.get("target_prior"):
+                    pt_txt = f", {a.get('pt_action') or 'PT'} ${a['target_prior']:g}→${a['target_curr']:g}"
+                elif a.get("target_curr"):
+                    pt_txt = f", PT ${a['target_curr']:g}"
+                dt_prefix = f"{a['date']} " if a.get("date") else ""
+                act_strs.append(f"{dt_prefix}{a['firm']} ({grade_txt}{pt_txt})")
+            lines.append("- **Recent Analyst Revisions**: " + "; ".join(act_strs))
 
         stored_sum = (stored_news_summaries or {}).get(sym)
         articles = raw_news_by_ticker.get(sym, [])
@@ -400,6 +494,18 @@ def build_financial_context_prompt(
                         if len(excerpt) > 180:
                             excerpt = excerpt[:177].rstrip() + "..."
                         lines.append(f"     Excerpt: {excerpt}")
+        lines.append("")
+
+    if previous_briefing and (previous_briefing.get("overall_advice_markdown") or "").strip():
+        prev_date = previous_briefing.get("trading_date") or "prior session"
+        prev_md = str(previous_briefing["overall_advice_markdown"]).strip()
+        if len(prev_md) > 1400:
+            prev_md = prev_md[:1397].rstrip() + "..."
+        lines.append(f"## 3. PREVIOUS BRIEFING MEMORY ({prev_date})")
+        lines.append(
+            "Use this strictly for stance continuity (don't flip-flop without a material new catalyst; briefly explain what changed if you alter a call):"
+        )
+        lines.append(prev_md)
         lines.append("")
 
     return "\n".join(lines)
@@ -582,8 +688,8 @@ async def generate_news_summaries(
     headers = {
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
-        "HTTP-Referer": "https://stonk.local",
-        "X-Title": "Stonk News Summarizer",
+        "HTTP-Referer": "https://stonks.local",
+        "X-Title": "Stonks News Summarizer",
     }
 
     try:
@@ -700,6 +806,8 @@ async def generate_daily_briefing(
     enriched_holdings: List[Dict[str, Any]],
     raw_news_by_ticker: Dict[str, List[Dict[str, Any]]],
     stored_news_summaries: Optional[List[Dict[str, Any]]] = None,
+    previous_briefing: Optional[Dict[str, Any]] = None,
+    available_cash_usd: float = 0.0,
 ) -> Dict[str, Any]:
     """
     Call the configured Flagship OpenRouter model to produce:
@@ -726,6 +834,8 @@ async def generate_daily_briefing(
         enriched_holdings=enriched_holdings,
         raw_news_by_ticker=raw_news_by_ticker,
         stored_news_summaries=stored_summary_map,
+        previous_briefing=previous_briefing,
+        available_cash_usd=available_cash_usd,
     )
 
     # Fallback if server has not configured OPENROUTER_API_KEY in .env yet
@@ -750,7 +860,8 @@ async def generate_daily_briefing(
         fallback_advice = (
             "### ⚙️ OpenRouter API Key Not Configured on Server\n\n"
             "Your live portfolio valuation, technical indicators (`RSI`, `SMA`, `52W range`), and live news references have been aggregated below.\n\n"
-            "To unlock **Flagship AI Portfolio Advice & Interactive Chat**, set `OPENROUTER_API_KEY` in the server `.env` file."
+            "AI provider credentials are not configured on the server yet. "
+            "Ask your server administrator to enable AI briefings and chat."
         )
         return {
             "market_status": "OPEN",
@@ -780,8 +891,8 @@ async def generate_daily_briefing(
     headers = {
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
-        "HTTP-Referer": "https://stonk.local",
-        "X-Title": "Stonk Portfolio Advisor",
+        "HTTP-Referer": "https://stonks.local",
+        "X-Title": "Stonks Portfolio Advisor",
     }
 
     try:
@@ -866,10 +977,19 @@ async def chat_with_advisor(
     channel: str = "web",
     is_disconnected_cb: Optional[Callable[[], Awaitable[bool]]] = None,
     request_id: Optional[str] = None,
+    display_user_message: Optional[str] = None,
+    extra_system_instruction: Optional[str] = None,
+    mode: str = "chat",
+    pre_registered_entry: Optional[ChatExecutionEntry] = None,
 ) -> Dict[str, Any]:
     """
     Continue conversation from the session's briefing context (used by both Web and LINE).
-    Never commits the user or assistant message to DB unless the LLM call succeeds and was not cancelled.
+    - Serializes concurrent requests on the same (session_id, channel) in a strict FIFO queue
+      so multi-device chats (PC + Mobile) stay context-coherent, while allowing instant
+      cancellation while waiting in the queue OR mid-stream.
+    - Guards against same-day daily briefing resets via active-briefing checks, immediate
+      in-flight cancellation on reset, and optimistic `created_at` verification before commit.
+    - Never commits the user or assistant message to DB unless the LLM call succeeds cleanly.
     """
     session = get_session_by_id(session_id)
     if not session:
@@ -877,199 +997,383 @@ async def chat_with_advisor(
     if not is_session_chat_ready(session):
         raise ValueError("Chat is disabled until a valid AI advice briefing has been generated.")
 
+    initial_created_at = session["created_at"]
+    session_trading_date = session["trading_date"]
+
+    if is_briefing_running(trading_date=session_trading_date):
+        raise SessionConflictError(
+            "Today's daily briefing is currently refreshing. Please wait a moment for the new briefing to finish."
+        )
+
     settings = get_settings()
     api_key = (settings.get("openrouter_api_key") or "").strip()
     if not api_key:
         raise RuntimeError(
-            "OpenRouter API key is not configured. Please add it in Settings first."
+            "AI provider credentials are not configured on the server yet."
         )
-
-    model_id = (
-        settings.get("ai_flagship_model")
-        or session.get("model_used")
-        or "anthropic/claude-opus-4.6"
-    ).strip()
-    enable_reasoning = bool(settings.get("enable_reasoning", True))
 
     clean_user_text = user_message.strip()
-    investor_level = (settings.get("investor_level") or "beginner").strip().lower()
-    custom_prompt = (settings.get("custom_advisor_prompt") or "").strip()
-    runtime_directive = build_chat_runtime_directive(
-        investor_level=investor_level,
-        user_custom_prompt=custom_prompt,
-        channel=channel,
-    )
-    all_msgs = get_session_messages(session_id, include_system=True, channel=channel)
-    llm_messages = [{"role": m["role"], "content": m["content"]} for m in all_msgs]
-    if llm_messages and llm_messages[0]["role"] == "system":
-        llm_messages[0]["content"] = (
-            f"{llm_messages[0]['content']}\n\n{runtime_directive}"
-        )
+    persisted_user_text = (display_user_message or clean_user_text).strip()
+
+    # Register BEFORE waiting on the per-(session_id, channel) FIFO lock so queued messages
+    # can be cancelled immediately via POST /api/chat/cancel or client disconnect.
+    if pre_registered_entry is not None:
+        entry = pre_registered_entry
+        mark_chat_entry_queued(entry)
     else:
-        llm_messages.insert(0, {"role": "system", "content": runtime_directive})
-    llm_messages.append({"role": "user", "content": clean_user_text})
-
-    payload: Dict[str, Any] = {
-        "model": model_id,
-        "messages": llm_messages,
-        "temperature": 0.4,
-        "stream": True,
-    }
-    if enable_reasoning:
-        payload["reasoning"] = {"effort": "medium"}
-
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type": "application/json",
-        "HTTP-Referer": "https://stonk.local",
-        "X-Title": "Stonk Portfolio Advisor",
-    }
-
-    async def _stream_openrouter_reply() -> str:
-        """
-        Stream completion over SSE so that cancelling this task immediately closes the
-        upstream TCP connection to OpenRouter, halting generation & billing on supported providers.
-        """
-        req_payload = dict(payload)
-        async with httpx.AsyncClient(timeout=httpx.Timeout(90.0, connect=15.0)) as client:
-            for attempt in range(2):
-                async with client.stream(
-                    "POST",
-                    f"{OPENROUTER_BASE_URL}/chat/completions",
-                    headers=headers,
-                    json=req_payload,
-                ) as resp:
-                    if resp.status_code >= 400 and "reasoning" in req_payload and attempt == 0:
-                        await resp.aread()
-                        req_payload.pop("reasoning", None)
-                        continue
-                    if resp.status_code >= 400:
-                        body_bytes = await resp.aread()
-                        err_detail = body_bytes.decode("utf-8", errors="ignore")[:300]
-                        raise RuntimeError(f"HTTP {resp.status_code}: {err_detail}")
-
-                    content_type = (resp.headers.get("content-type") or "").lower()
-                    if "application/json" in content_type and "text/event-stream" not in content_type:
-                        raw_body = await resp.aread()
-                        data = json.loads(raw_body.decode("utf-8", errors="ignore") or "{}")
-                        return (
-                            data.get("choices", [{}])[0].get("message", {}).get("content", "")
-                        ).strip()
-
-                    chunks: List[str] = []
-                    async for line in resp.aiter_lines():
-                        if not line:
-                            continue
-                        stripped = line.strip()
-                        if not stripped or stripped.startswith(":"):
-                            continue
-                        if not stripped.startswith("data:"):
-                            continue
-                        data_str = stripped[5:].strip()
-                        if data_str == "[DONE]":
-                            break
-                        try:
-                            evt = json.loads(data_str)
-                        except Exception:
-                            continue
-                        if isinstance(evt, dict) and evt.get("error"):
-                            err_obj = evt["error"]
-                            err_msg = (
-                                err_obj.get("message")
-                                if isinstance(err_obj, dict)
-                                else str(err_obj)
-                            )
-                            raise RuntimeError(err_msg or "OpenRouter stream error")
-                        choices = evt.get("choices") if isinstance(evt, dict) else None
-                        if choices and isinstance(choices, list):
-                            delta = choices[0].get("delta") or {}
-                            piece = delta.get("content")
-                            if piece:
-                                chunks.append(piece)
-                    return "".join(chunks).strip()
-        raise RuntimeError("Empty response returned by AI model.")
-
-    async def _watch_client_disconnect() -> bool:
-        assert is_disconnected_cb is not None
-        while True:
-            if await is_disconnected_cb():
-                return True
-            await asyncio.sleep(0.15)
-
-    req_key = (request_id or "").strip()
-    cancel_event = asyncio.Event()
-    if req_key:
-        _ACTIVE_CHAT_CANCEL_EVENTS[req_key] = cancel_event
-
-    llm_task = asyncio.create_task(_stream_openrouter_reply())
-    watcher_tasks: List[asyncio.Task[Any]] = [
-        asyncio.create_task(cancel_event.wait()),
-    ]
-    if is_disconnected_cb is not None:
-        watcher_tasks.append(asyncio.create_task(_watch_client_disconnect()))
+        entry = register_chat_entry(
+            session_id=session_id, channel=channel, request_id=request_id, mode=mode
+        )
+    cancel_event = entry.cancel_event
+    req_key = entry.request_id
+    session_lock = get_session_chat_lock(session_id=session_id, channel=channel)
+    lock_acquired = False
 
     try:
-        done, _ = await asyncio.wait(
-            {llm_task, *watcher_tasks},
-            return_when=asyncio.FIRST_COMPLETED,
+        lock_acquired = await acquire_lock_cancellable(
+            lock=session_lock,
+            cancel_event=cancel_event,
+            is_disconnected_cb=is_disconnected_cb,
         )
-        cancelled_early = (
-            cancel_event.is_set()
-            or (any(t in done for t in watcher_tasks) and not llm_task.done())
-        )
-        if cancelled_early:
-            # Cancel streaming task immediately so httpx closes the upstream OpenRouter TCP socket
-            if not llm_task.done():
-                llm_task.cancel()
-            try:
-                await llm_task
-            except (asyncio.CancelledError, Exception):
-                pass
+        if not lock_acquired:
+            if entry.cancel_reason == "briefing_reset":
+                raise SessionConflictError(
+                    "Today's briefing was refreshed while your message was waiting in queue. Please review the new briefing and retry."
+                )
             logger.warning(
-                "Chat request cancelled (request_id=%s); aborted OpenRouter stream and skipped DB commit.",
+                "Queued chat request cancelled before execution (request_id=%s).",
+                req_key or "none",
+            )
+            raise ChatCancelledError("Chat request cancelled while queued.")
+
+        mark_chat_entry_active(entry)
+
+        # Re-check briefing & session state AFTER acquiring lock (something may have finished while queued)
+        if is_briefing_running(trading_date=session_trading_date):
+            raise SessionConflictError(
+                "Today's daily briefing is currently refreshing. Please wait a moment for the new briefing to finish."
+            )
+        fresh_session = get_session_by_id(session_id)
+        if not fresh_session or fresh_session["created_at"] != initial_created_at:
+            raise SessionConflictError(
+                "Today's briefing was refreshed while your message was waiting. Please review the new briefing and retry."
+            )
+        if not is_session_chat_ready(fresh_session):
+            raise ValueError("Chat is disabled until a valid AI advice briefing has been generated.")
+
+        # Refresh settings & full DB chat history NOW so queued follow-ups see prior devices' turns!
+        settings = get_settings()
+        api_key = (settings.get("openrouter_api_key") or "").strip()
+        if not api_key:
+            raise RuntimeError(
+                "AI provider credentials are not configured on the server yet."
+            )
+        model_id = (
+            settings.get("ai_flagship_model")
+            or fresh_session.get("model_used")
+            or "anthropic/claude-opus-4.6"
+        ).strip()
+        enable_reasoning = bool(settings.get("enable_reasoning", True))
+        investor_level = (settings.get("investor_level") or "beginner").strip().lower()
+        custom_prompt = (settings.get("custom_advisor_prompt") or "").strip()
+        runtime_directive = build_chat_runtime_directive(
+            investor_level=investor_level,
+            user_custom_prompt=custom_prompt,
+            channel=channel,
+        )
+        if extra_system_instruction:
+            runtime_directive = f"{runtime_directive}\n\n{extra_system_instruction.strip()}"
+
+        all_msgs = get_session_messages(session_id, include_system=True, channel=channel)
+        llm_messages = [{"role": m["role"], "content": m["content"]} for m in all_msgs]
+        if llm_messages and llm_messages[0]["role"] == "system":
+            llm_messages[0]["content"] = (
+                f"{llm_messages[0]['content']}\n\n{runtime_directive}"
+            )
+        else:
+            llm_messages.insert(0, {"role": "system", "content": runtime_directive})
+        llm_messages.append({"role": "user", "content": clean_user_text})
+
+        payload: Dict[str, Any] = {
+            "model": model_id,
+            "messages": llm_messages,
+            "temperature": 0.4,
+            "stream": True,
+        }
+        if enable_reasoning:
+            payload["reasoning"] = {"effort": "medium"}
+
+        headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+            "HTTP-Referer": "https://stonks.local",
+            "X-Title": "Stonks Portfolio Advisor",
+        }
+
+        async def _stream_openrouter_reply() -> str:
+            """
+            Stream completion over SSE so that cancelling this task immediately closes the
+            upstream TCP connection to OpenRouter, halting generation & billing on supported providers.
+            """
+            req_payload = dict(payload)
+            async with httpx.AsyncClient(timeout=httpx.Timeout(90.0, connect=15.0)) as client:
+                for attempt in range(2):
+                    async with client.stream(
+                        "POST",
+                        f"{OPENROUTER_BASE_URL}/chat/completions",
+                        headers=headers,
+                        json=req_payload,
+                    ) as resp:
+                        if resp.status_code >= 400 and "reasoning" in req_payload and attempt == 0:
+                            await resp.aread()
+                            req_payload.pop("reasoning", None)
+                            continue
+                        if resp.status_code >= 400:
+                            body_bytes = await resp.aread()
+                            err_detail = body_bytes.decode("utf-8", errors="ignore")[:300]
+                            raise RuntimeError(f"HTTP {resp.status_code}: {err_detail}")
+
+                        content_type = (resp.headers.get("content-type") or "").lower()
+                        if "application/json" in content_type and "text/event-stream" not in content_type:
+                            raw_body = await resp.aread()
+                            data = json.loads(raw_body.decode("utf-8", errors="ignore") or "{}")
+                            return (
+                                data.get("choices", [{}])[0].get("message", {}).get("content", "")
+                            ).strip()
+
+                        chunks: List[str] = []
+                        async for line in resp.aiter_lines():
+                            if not line:
+                                continue
+                            stripped = line.strip()
+                            if not stripped or stripped.startswith(":"):
+                                continue
+                            if not stripped.startswith("data:"):
+                                continue
+                            data_str = stripped[5:].strip()
+                            if data_str == "[DONE]":
+                                break
+                            try:
+                                evt = json.loads(data_str)
+                            except Exception:
+                                continue
+                            if isinstance(evt, dict) and evt.get("error"):
+                                err_obj = evt["error"]
+                                err_msg = (
+                                    err_obj.get("message")
+                                    if isinstance(err_obj, dict)
+                                    else str(err_obj)
+                                )
+                                raise RuntimeError(err_msg or "OpenRouter stream error")
+                            choices = evt.get("choices") if isinstance(evt, dict) else None
+                            if choices and isinstance(choices, list):
+                                delta = choices[0].get("delta") or {}
+                                piece = delta.get("content")
+                                if piece:
+                                    chunks.append(piece)
+                        return "".join(chunks).strip()
+            raise RuntimeError("Empty response returned by AI model.")
+
+        async def _watch_client_disconnect() -> bool:
+            assert is_disconnected_cb is not None
+            while True:
+                if await is_disconnected_cb():
+                    return True
+                await asyncio.sleep(0.15)
+
+        llm_task = asyncio.create_task(_stream_openrouter_reply())
+        watcher_tasks: List[asyncio.Task[Any]] = [
+            asyncio.create_task(cancel_event.wait()),
+        ]
+        if is_disconnected_cb is not None:
+            watcher_tasks.append(asyncio.create_task(_watch_client_disconnect()))
+
+        try:
+            done, _ = await asyncio.wait(
+                {llm_task, *watcher_tasks},
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            cancelled_early = (
+                cancel_event.is_set()
+                or (any(t in done for t in watcher_tasks) and not llm_task.done())
+            )
+            if cancelled_early:
+                # Cancel streaming task immediately so httpx closes the upstream OpenRouter TCP socket
+                if not llm_task.done():
+                    llm_task.cancel()
+                try:
+                    await llm_task
+                except (asyncio.CancelledError, Exception):
+                    pass
+                if entry.cancel_reason == "briefing_reset":
+                    logger.warning(
+                        "Chat request aborted due to daily briefing reset (session_id=%s, request_id=%s).",
+                        session_id,
+                        req_key or "none",
+                    )
+                    raise SessionConflictError(
+                        "Today's briefing was refreshed while your reply was generating. Reloading the latest briefing."
+                    )
+                logger.warning(
+                    "Chat request cancelled (request_id=%s); aborted OpenRouter stream and skipped DB commit.",
+                    req_key or "none",
+                )
+                raise ChatCancelledError("Chat request cancelled.")
+
+            reply_text = await llm_task
+            if not reply_text:
+                raise RuntimeError("Empty response returned by AI model.")
+        except (ChatCancelledError, SessionConflictError):
+            raise
+        except RuntimeError:
+            raise
+        except Exception as exc:
+            logger.error("Chat completion error (not committed to history): %s", exc)
+            raise RuntimeError(f"AI request failed ({model_id}): {exc}") from exc
+        finally:
+            for wt in watcher_tasks:
+                if not wt.done():
+                    wt.cancel()
+                    try:
+                        await wt
+                    except (asyncio.CancelledError, Exception):
+                        pass
+
+        # Final optimistic safety check right before DB commit (catches reset/cancel on final chunk)
+        if entry.cancel_reason == "briefing_reset":
+            raise SessionConflictError(
+                "Today's briefing was refreshed while your reply was generating. Reloading the latest briefing."
+            )
+        if cancel_event.is_set() or (is_disconnected_cb is not None and await is_disconnected_cb()):
+            logger.warning(
+                "Chat request cancelled before DB commit (request_id=%s); skipping DB commit.",
                 req_key or "none",
             )
             raise ChatCancelledError("Chat request cancelled.")
 
-        reply_text = await llm_task
-        if not reply_text:
-            raise RuntimeError("Empty response returned by AI model.")
-    except ChatCancelledError:
-        raise
-    except RuntimeError:
-        raise
-    except Exception as exc:
-        logger.error("Chat completion error (not committed to history): %s", exc)
-        raise RuntimeError(f"AI request failed ({model_id}): {exc}") from exc
-    finally:
-        if req_key and _ACTIVE_CHAT_CANCEL_EVENTS.get(req_key) is cancel_event:
-            _ACTIVE_CHAT_CANCEL_EVENTS.pop(req_key, None)
-        for wt in watcher_tasks:
-            if not wt.done():
-                wt.cancel()
-                try:
-                    await wt
-                except (asyncio.CancelledError, Exception):
-                    pass
-
-    # Final safety check if cancelled right as the final chunk arrived
-    if cancel_event.is_set() or (is_disconnected_cb is not None and await is_disconnected_cb()):
-        logger.warning(
-            "Chat request cancelled before DB commit (request_id=%s); skipping DB commit.",
-            req_key or "none",
+        committed = add_chat_turn_atomic(
+            session_id=session_id,
+            channel=channel,
+            user_content=persisted_user_text,
+            assistant_content=reply_text,
+            expected_session_created_at=initial_created_at,
         )
-        raise ChatCancelledError("Chat request cancelled.")
+        if not committed:
+            logger.warning(
+                "Session %s was modified/reset before chat commit; skipping stale DB write.",
+                session_id,
+            )
+            raise SessionConflictError(
+                "Today's briefing was refreshed while your reply was generating. Reloading the latest briefing."
+            )
 
-    user_msg_row = add_chat_message(
-        session_id=session_id,
-        role="user",
-        channel=channel,
-        content=clean_user_text,
-    )
-    assistant_msg_row = add_chat_message(
-        session_id=session_id,
-        role="assistant",
-        channel=channel,
-        content=reply_text,
-    )
-    return {"user_message": user_msg_row, "assistant_message": assistant_msg_row}
+        if (channel or "web").strip().lower() == "web":
+            updated_session = get_session_by_id(session_id, channel="web")
+            if updated_session:
+                broadcast_event(
+                    "chat_session_updated",
+                    {
+                        "session_id": int(session_id),
+                        "reason": "turn_committed",
+                        "completed_request_id": entry.public_id,
+                        "session": updated_session,
+                    },
+                )
+
+        return committed
+    finally:
+        unregister_chat_entry(entry)
+        if lock_acquired:
+            session_lock.release()
+
+
+SCOUT_OPPORTUNITIES_DIRECTIVE = """OPPORTUNITY SCOUT MODE (1–3 MONTH TRADE / SATELLITE PLAYBOOK):
+- The user wants fresh, high-conviction 1–3 month swing/tactical stock ideas grounded STRICTLY in the live Watchlist & Market Scanner candidates provided in their message (NEVER invent tickers or prices not in the provided candidate list).
+- Keep the user's CORE holdings untouched—focus strictly on the Trade / Satellite side.
+- Cross-check every candidate against the user's CURRENT HOLDINGS, SECTOR CONCENTRATION, and AVAILABLE CASH (DRY POWDER):
+  - Avoid piling into duplicate sector/theme risk unless the setup is exceptional and clearly justified.
+  - Give realistic USD sizing based on their actual Available Cash (or explicitly advise which existing `TRADE` / oversized `SATELLITE` to trim/rotate out of if cash is below 5%).
+- Format cleanly with mobile-safe Markdown (NO tables):
+  1. `### 🎯 Cash & Portfolio Fit Check` (2 crisp bullets: current dry powder, whether to deploy cash or rotate an existing Trade, and what sector/exposure fits best).
+  2. `### 🚀 Top 1–3 Trade Ideas (1–3 Month Horizon)` — For each pick, include:
+     - Bold ticker + source tag (`Watchlist` or `Market Scan`), current USD price, and a clickable TradingView chart link: `[Chart](https://www.tradingview.com/symbols/TICKER/)`
+     - **Setup & Why It Fits:** tie exact live price, setup type, fundamentals/growth/analyst revisions, and earnings countdown to why it complements the portfolio.
+     - **Action Plan:** exact Entry Zone ($), Profit Target ($), Invalidation/Stop ($), and Suggested Sizing ($ or rotation plan).
+  3. `### ⏭️ Watchlist / Candidates to Skip or Wait On` — briefly name any Watchlist or scanned candidates that look stretched, risky before earnings, or redundant right now."""
+
+
+def format_scout_candidate_block(
+    label: str,
+    ticker: str,
+    q: Dict[str, Any],
+    setup_type: str = "",
+    user_note: str = "",
+    headlines: Optional[List[Dict[str, Any]]] = None,
+) -> str:
+    price = float(q.get("price") or 0.0)
+    header = f"### {ticker} [{label}]"
+    if setup_type:
+        header += f" — Setup: {setup_type}"
+    header += f" | Price: ${price:,.2f} ({float(q.get('change_1d_pct') or 0.0):+.2f}% 1D)"
+    parts = [header]
+    if user_note:
+        parts.append(f"- **User Watchlist Note**: {user_note}")
+
+    tech = []
+    if q.get("change_5d_pct") is not None:
+        tech.append(f"5D: {q['change_5d_pct']:+.1f}%")
+    if q.get("change_1m_pct") is not None:
+        tech.append(f"1M: {q['change_1m_pct']:+.1f}%")
+    if q.get("rsi_14") is not None:
+        tech.append(f"RSI(14): {q['rsi_14']}")
+    if q.get("sma_50") is not None:
+        tech.append(f"50d SMA: ${q['sma_50']}")
+    if q.get("pct_from_52w_high") is not None:
+        tech.append(f"From 52W High: {q['pct_from_52w_high']:+.1f}%")
+    if q.get("beta") is not None:
+        tech.append(f"Beta: {q['beta']}")
+    if tech:
+        parts.append("- **Technicals**: " + " | ".join(tech))
+
+    fund = []
+    if q.get("sector"):
+        fund.append(f"Sector: {q['sector']}")
+    if q.get("revenue_growth_pct") is not None:
+        fund.append(f"Rev YoY: {q['revenue_growth_pct']:+.1f}%")
+    if q.get("operating_margin_pct") is not None:
+        fund.append(f"Op Margin: {q['operating_margin_pct']:.1f}%")
+    if q.get("forward_pe"):
+        fund.append(f"Fwd P/E: {q['forward_pe']}")
+    if q.get("peg_ratio") is not None:
+        fund.append(f"PEG: {q['peg_ratio']}")
+    if q.get("next_earnings_date"):
+        fund.append(
+            f"Next Earnings: {q['next_earnings_date']} ({q.get('days_until_earnings')}d away)"
+        )
+    if q.get("target_mean_price"):
+        fund.append(
+            f"Analyst Mean PT: ${q['target_mean_price']} ({q.get('recommendation_key', 'N/A')})"
+        )
+    if fund:
+        parts.append("- **Fundamentals & Catalysts**: " + " | ".join(fund))
+
+    surprises = q.get("earnings_surprises") or []
+    if surprises:
+        parts.append(
+            "- **EPS Surprises (4Q)**: " + ", ".join(f"{float(s):+.1f}%" for s in surprises)
+        )
+    actions = q.get("recent_analyst_actions") or []
+    if actions:
+        top_a = actions[0]
+        pt_s = (
+            f" ${top_a['target_prior']:g}→${top_a['target_curr']:g}"
+            if top_a.get("target_curr") and top_a.get("target_prior")
+            else ""
+        )
+        parts.append(
+            f"- **Latest Analyst Action**: {top_a.get('date', '')} {top_a.get('firm', '')} ({top_a.get('to_grade', '')}{pt_s})"
+        )
+    if headlines:
+        hl_txt = "; ".join(f"{h['title']} ({h['source']})" for h in headlines[:2])
+        parts.append(f"- **Top Headlines**: {hl_txt}")
+    return "\n".join(parts)

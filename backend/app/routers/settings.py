@@ -1,3 +1,4 @@
+import math
 import re
 from typing import Any, Dict
 from zoneinfo import ZoneInfo
@@ -14,6 +15,7 @@ from app.plugins.registry import get_all_plugins, get_plugin
 from app.routers.auth import require_auth
 from app.scheduler import get_scheduler_status, reschedule_briefing_job
 from app.services.ai_advisor import fetch_openrouter_models, get_core_system_prompt
+from app.services.concurrency import broadcast_event
 from app.services.event_notifier import (
     SUPPORTED_EVENTS,
     dispatch_event_notification,
@@ -101,7 +103,14 @@ async def validate_settings_payload(payload: Dict[str, Any]) -> Dict[str, str]:
                 f"Additional instructions cannot exceed {MAX_CUSTOM_PROMPT_LEN:,} characters."
             )
 
-    # 2. Display Currency & Timezone
+    # 2. Display Currency, Cash & Timezone
+    if "available_cash_usd" in payload:
+        raw_cash = payload["available_cash_usd"]
+        if isinstance(raw_cash, bool) or not isinstance(raw_cash, (int, float)):
+            errors["available_cash_usd"] = "Available cash must be a number in USD."
+        elif not math.isfinite(float(raw_cash)) or float(raw_cash) < 0 or float(raw_cash) > 1_000_000_000:
+            errors["available_cash_usd"] = "Available cash must be between $0 and $1,000,000,000."
+
     if "display_currency" in payload:
         raw_c = payload["display_currency"]
         if not isinstance(raw_c, str) or raw_c.strip().upper() not in VALID_CURRENCIES:
@@ -215,9 +224,21 @@ async def update_settings_endpoint(payload: Dict[str, Any]) -> Dict[str, Any]:
         sanitized["user_timezone"] = sanitized["user_timezone"].strip()
     if "display_currency" in sanitized and isinstance(sanitized["display_currency"], str):
         sanitized["display_currency"] = sanitized["display_currency"].strip().upper()
+    if "available_cash_usd" in sanitized and isinstance(sanitized["available_cash_usd"], (int, float)):
+        sanitized["available_cash_usd"] = round(float(sanitized["available_cash_usd"]), 2)
 
     updated = update_settings(sanitized)
     sched = reschedule_briefing_job()
+    pub_settings = get_public_settings()
+    broadcast_event(
+        "settings_updated",
+        {
+            "settings": pub_settings,
+            "scheduler": sched,
+        },
+    )
+    if "available_cash_usd" in sanitized:
+        broadcast_event("portfolio_updated", {"reason": "cash_updated"})
     if any(
         k in payload
         for k in (
@@ -245,7 +266,7 @@ async def update_settings_endpoint(payload: Dict[str, Any]) -> Dict[str, Any]:
             ),
         )
     return {
-        "settings": get_public_settings(),
+        "settings": pub_settings,
         "scheduler": sched,
         "supported_events": SUPPORTED_EVENTS,
         "registered_channels": get_registered_channels(),
