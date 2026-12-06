@@ -67,12 +67,13 @@ jobs:
         run: |
           set -euo pipefail
 
-          bash -c "$(curl -fsSL https://raw.githubusercontent.com/oracle/oci-cli/master/scripts/install/install.sh)" -- --accept-all-defaults
+          bash -c "$(curl -fsSL https://raw.githubusercontent.com/oracle/oci-cli/master/scripts/install/install.sh)" install.sh --accept-all-defaults
           echo "$HOME/bin" >> "$GITHUB_PATH"
 
           mkdir -p ~/.oci && chmod 700 ~/.oci
           printf '%s\n' "$OCI_API_PRIVATE_KEY" | tr -d '\r' > ~/.oci/oci_api_key.pem
           chmod 600 ~/.oci/oci_api_key.pem
+          openssl pkey -in ~/.oci/oci_api_key.pem -noout
 
           cat > ~/.oci/config <<EOF
           [DEFAULT]
