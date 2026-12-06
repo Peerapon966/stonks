@@ -129,17 +129,23 @@ jobs:
           set -euo pipefail
           exec 2>&1
           sudo -u ${OCI_SSH_USER} -H bash -euo pipefail <<'EOS'
+          DOCKER="\$(PATH="\$PATH:/usr/local/bin:/snap/bin" command -v docker || true)"
+          if [ -z "\$DOCKER" ] || ! sudo "\$DOCKER" compose version >/dev/null 2>&1; then
+            echo "ERROR: docker and 'docker compose' v2 are required on the VM."
+            echo "Install with: curl -fsSL https://get.docker.com | sudo sh"
+            exit 1
+          fi
           DIR="${OCI_DEPLOY_DIR}"
           DIR="\${DIR/#\~/\$HOME}"
           mkdir -p "\$DIR/data" "\$DIR/tailscale/state"
           cd "\$DIR"
-          [ -f docker-compose.yml ] && sudo docker compose down || true
+          [ -f docker-compose.yml ] && sudo "\$DOCKER" compose down || true
           echo '${BUNDLE_B64}' | base64 -d | tar -xzf -
           echo '${ENV_B64}' | base64 -d | gunzip > .env
           chmod 600 .env
-          sudo docker compose pull --quiet
-          sudo docker compose up -d
-          sudo docker compose ps
+          sudo "\$DOCKER" compose pull --quiet
+          sudo "\$DOCKER" compose up -d
+          sudo "\$DOCKER" compose ps
           EOS
           EOF
 
