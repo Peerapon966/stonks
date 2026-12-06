@@ -1,0 +1,30 @@
+name: stonks
+
+services:
+  tailscale:
+    image: tailscale/tailscale:stable
+    container_name: stonks-tailscale
+    hostname: stonks
+    restart: unless-stopped
+    environment:
+      - TS_AUTHKEY=${TS_AUTHKEY:-}
+      - TS_STATE_DIR=/var/lib/tailscale
+      - TS_USERSPACE=true
+      - TS_SERVE_CONFIG=/config/serve.json
+    volumes:
+      - ./tailscale/state:/var/lib/tailscale
+      - ./tailscale/config:/config:ro
+
+  app:
+    image: ${STONKS_IMAGE}
+    container_name: stonks-app
+    pull_policy: always
+    restart: unless-stopped
+    network_mode: service:tailscale
+    depends_on:
+      - tailscale
+    volumes:
+      - ./data:/app/backend/data
+      - ./.env:/app/.env:ro
+    environment:
+      - STONKS_DATA_DIR=/app/backend/data

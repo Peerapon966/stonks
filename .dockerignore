@@ -8,9 +8,12 @@ README.md
 .env
 .env.*
 
-# Local SQLite databases
+# Local SQLite databases, deploy bundle & Tailscale node state
 data/
 backend/data/
+tailscale/
+tailscale-state/
+deploy/
 *.db
 *.db-wal
 *.db-shm

@@ -9,6 +9,9 @@ venv/
 # SQLite & local data
 data/
 backend/data/
+tailscale-state/
+deploy/data/
+deploy/tailscale/state/
 *.db
 *.sqlite3
 

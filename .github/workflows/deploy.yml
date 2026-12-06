@@ -1,0 +1,165 @@
+name: Deploy to OCI
+
+on:
+  workflow_run:
+    workflows: ["Release"]
+    types: [completed]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-oci
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy to OCI Instance
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success')
+    permissions:
+      contents: read
+
+    steps:
+      - name: Resolve tag & download deploy bundle
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          RUN_TAG: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          set -euo pipefail
+
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            if [ "$REF_TYPE" != "tag" ]; then
+              echo "::error::Select a tag (not branch '$REF_NAME') in the 'Use workflow from' dropdown."
+              exit 1
+            fi
+            TAG="$REF_NAME"
+          else
+            TAG="$RUN_TAG"
+            if [[ "$TAG" == *-* ]]; then
+              echo "Skipping auto-deploy for pre-release '$TAG'."
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+
+          gh release download "$TAG" \
+            --repo "${{ github.repository }}" \
+            --pattern "stonks-deploy.tar.gz" \
+            --clobber
+
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Install & configure OCI CLI
+        if: steps.release.outputs.skip != 'true'
+        env:
+          OCI_USER_OCID: ${{ secrets.OCI_USER_OCID }}
+          OCI_FINGERPRINT: ${{ secrets.OCI_FINGERPRINT }}
+          OCI_API_PRIVATE_KEY: ${{ secrets.OCI_API_PRIVATE_KEY }}
+          OCI_TENANCY_OCID: ${{ secrets.OCI_TENANCY_OCID }}
+          OCI_REGION: ${{ vars.OCI_REGION }}
+        run: |
+          set -euo pipefail
+
+          bash -c "$(curl -fsSL https://raw.githubusercontent.com/oracle/oci-cli/master/scripts/install/install.sh)" -- --accept-all-defaults
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+
+          mkdir -p ~/.oci && chmod 700 ~/.oci
+          printf '%s\n' "$OCI_API_PRIVATE_KEY" | tr -d '\r' > ~/.oci/oci_api_key.pem
+          chmod 600 ~/.oci/oci_api_key.pem
+
+          cat > ~/.oci/config <<EOF
+          [DEFAULT]
+          user=${OCI_USER_OCID}
+          fingerprint=${OCI_FINGERPRINT}
+          key_file=${HOME}/.oci/oci_api_key.pem
+          tenancy=${OCI_TENANCY_OCID}
+          region=${OCI_REGION}
+          EOF
+          chmod 600 ~/.oci/config
+
+      - name: Generate .env file
+        if: steps.release.outputs.skip != 'true'
+        env:
+          TAG: ${{ steps.release.outputs.tag }}
+          IMAGE_REPO: ${{ vars.DOCKERHUB_IMAGE || format('{0}/stonks', secrets.DOCKERHUB_USERNAME) }}
+          TS_AUTHKEY: ${{ secrets.TS_AUTHKEY }}
+          STONKS_ADMIN_PASSWORD: ${{ secrets.STONKS_ADMIN_PASSWORD }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          FINNHUB_API_KEY: ${{ secrets.FINNHUB_API_KEY }}
+          LINE_CHANNEL_ACCESS_TOKEN: ${{ secrets.LINE_CHANNEL_ACCESS_TOKEN }}
+          LINE_CHANNEL_SECRET: ${{ secrets.LINE_CHANNEL_SECRET }}
+        run: |
+          set -euo pipefail
+
+          {
+            printf "STONKS_IMAGE='%s:%s'\n" "$IMAGE_REPO" "$TAG"
+            printf "TS_AUTHKEY='%s'\n" "$TS_AUTHKEY"
+            printf "STONKS_ADMIN_PASSWORD='%s'\n" "$STONKS_ADMIN_PASSWORD"
+            printf "OPENROUTER_API_KEY='%s'\n" "$OPENROUTER_API_KEY"
+            printf "FINNHUB_API_KEY='%s'\n" "$FINNHUB_API_KEY"
+            printf "LINE_CHANNEL_ACCESS_TOKEN='%s'\n" "$LINE_CHANNEL_ACCESS_TOKEN"
+            printf "LINE_CHANNEL_SECRET='%s'\n" "$LINE_CHANNEL_SECRET"
+          } > .env
+          chmod 600 .env
+
+      - name: Run deploy command on OCI
+        if: steps.release.outputs.skip != 'true'
+        env:
+          TAG: ${{ steps.release.outputs.tag }}
+          OCI_COMPARTMENT_OCID: ${{ secrets.OCI_COMPARTMENT_OCID }}
+          OCI_TARGET_INSTANCE_OCID: ${{ secrets.OCI_TARGET_INSTANCE_OCID }}
+          OCI_SSH_USER: ${{ vars.OCI_SSH_USER }}
+          OCI_DEPLOY_DIR: ${{ vars.OCI_DEPLOY_DIR }}
+        run: |
+          set -euo pipefail
+
+          BUNDLE_B64="$(base64 -w0 stonks-deploy.tar.gz)"
+          ENV_B64="$(gzip -c .env | base64 -w0)"
+
+          cat > remote.sh <<EOF
+          #!/usr/bin/env bash
+          set -euo pipefail
+          exec 2>&1
+          sudo -u ${OCI_SSH_USER} -H bash -euo pipefail <<'EOS'
+          DIR="${OCI_DEPLOY_DIR}"
+          DIR="\${DIR/#\~/\$HOME}"
+          mkdir -p "\$DIR/data" "\$DIR/tailscale/state"
+          cd "\$DIR"
+          [ -f docker-compose.yml ] && sudo docker compose down || true
+          echo '${BUNDLE_B64}' | base64 -d | tar -xzf -
+          echo '${ENV_B64}' | base64 -d | gunzip > .env
+          chmod 600 .env
+          sudo docker compose pull --quiet
+          sudo docker compose up -d
+          sudo docker compose ps
+          EOS
+          EOF
+
+          jq -n --arg id "$OCI_TARGET_INSTANCE_OCID" '{instanceId: $id}' > target.json
+          jq -n --rawfile script remote.sh '{source: {sourceType: "TEXT", text: $script}, output: {outputType: "TEXT"}}' > content.json
+
+          CMD_ID="$(oci instance-agent command create \
+            --compartment-id "$OCI_COMPARTMENT_OCID" \
+            --target file://target.json \
+            --content file://content.json \
+            --timeout-in-seconds 600 \
+            --display-name "stonks-deploy-${TAG}" \
+            --query 'data.id' --raw-output)"
+
+          echo "Waiting for OCI Run Command $CMD_ID..."
+          for _ in {1..60}; do
+            sleep 5
+            RES="$(oci instance-agent command-execution get --command-id "$CMD_ID" --instance-id "$OCI_TARGET_INSTANCE_OCID" 2>/dev/null || true)"
+            STATE="$(echo "$RES" | jq -r '.data."lifecycle-state" // empty')"
+            [[ "$STATE" =~ ^(SUCCEEDED|FAILED|TIMED_OUT|CANCELED)$ ]] && break
+          done
+
+          echo "$RES" | jq -r '.data.content.text // empty'
+          [[ "$STATE" == "SUCCEEDED" && "$(echo "$RES" | jq -r '.data.content."exit-code"')" == "0" ]]
