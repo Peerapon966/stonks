@@ -55,6 +55,7 @@ import {
 } from '../api';
 import { LoadingSpinner } from '../components/LoadingSpinner';
 import { PaginationBar } from '../components/PaginationBar';
+import { StrategyQuickPicker } from '../components/StrategyQuickPicker';
 import { TransactionForm } from '../components/TransactionForm';
 
 const SETTINGS_HOLDINGS_PAGE_SIZE = 10;
@@ -1190,7 +1191,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               <div className="mt-6">
                 <div className="mb-2 flex items-center justify-between">
                   <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
-                    Current Holdings — Click "Edit" on any row to manually override Strategy, Shares, Avg Price, or Net Cost
+                    Current Holdings — Click a Strategy badge to switch in 1 click, or &quot;Edit&quot; to adjust Shares, Cost &amp; Notes
                   </h3>
                 </div>
 
@@ -1298,177 +1299,238 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                       <>
                         <div className="overflow-x-auto">
                           <table className="w-full text-left border-collapse">
-                      <thead>
-                        <tr className="border-b border-slate-800 text-[11px] uppercase tracking-wider text-slate-400">
-                          <th className="py-2.5 pr-3">Ticker</th>
-                          <th className="py-2.5 px-2">Strategy</th>
-                          <th className="py-2.5 px-2">Shares</th>
-                          <th className="py-2.5 px-2">Avg Price (USD)</th>
-                          <th className="py-2.5 px-2">Net Cost (USD / THB)</th>
-                          <th className="py-2.5 px-2">Strategy Note</th>
-                          <th className="py-2.5 pl-2 text-right">Actions</th>
-                        </tr>
-                      </thead>
-                      <tbody className="select-text divide-y divide-slate-800/70 text-xs sm:text-sm">
-                        {paginatedSettingsHoldings.map((h) => {
-                          const isEditing = editingTicker === h.ticker;
-                          return (
-                            <tr key={h.ticker} className="hover:bg-slate-800/25">
-                              <td className="py-3 pr-3 font-bold text-white">{h.ticker}</td>
-                              <td className="py-3 px-2">
-                                {isEditing ? (
-                                  <div className="inline-flex items-center gap-1">
-                                    {STRATEGY_TAG_LIST.map((tagId) => {
-                                      const meta = STRATEGY_TAG_META[tagId];
-                                      const selected = editStrategyTag === tagId;
-                                      return (
-                                        <button
-                                          key={tagId}
-                                          type="button"
-                                          onClick={() => {
-                                            setEditStrategyTag(tagId);
-                                            setOverrideError(null);
-                                          }}
-                                          title={`${meta.label} (${meta.horizon})`}
-                                          className={`rounded border px-1.5 py-0.5 text-[10px] font-bold uppercase transition ${
-                                            selected
-                                              ? meta.activeClass
-                                              : 'border-slate-700 bg-slate-950 text-slate-400 hover:text-slate-200'
-                                          }`}
+                            <thead>
+                              <tr className="border-b border-slate-800 text-[11px] uppercase tracking-wider text-slate-400">
+                                <th className="py-2.5 pr-2">Ticker</th>
+                                <th className="py-2.5 px-2">Strategy</th>
+                                <th className="py-2.5 px-2 text-right">Shares</th>
+                                <th className="py-2.5 px-2 text-right">Avg Price</th>
+                                <th className="py-2.5 px-2 text-right">Net Cost</th>
+                                <th className="py-2.5 pl-2 text-right">Actions</th>
+                              </tr>
+                            </thead>
+                            <tbody className="select-text divide-y divide-slate-800/70 text-xs sm:text-sm">
+                              {paginatedSettingsHoldings.map((h) => {
+                                const isEditing = editingTicker === h.ticker;
+                                const handleEditKeyDown = (
+                                  e: React.KeyboardEvent<HTMLInputElement>
+                                ) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    void saveDirectOverride(h.ticker);
+                                  } else if (e.key === 'Escape') {
+                                    e.preventDefault();
+                                    setEditingTicker(null);
+                                  }
+                                };
+
+                                if (isEditing) {
+                                  return (
+                                    <tr key={h.ticker}>
+                                      <td colSpan={6} className="py-2.5">
+                                        <div className="rounded-xl border border-emerald-500/45 bg-slate-900/90 p-3 sm:p-3.5 shadow-lg space-y-3">
+                                          {/* Top Row: Ticker + Strategy Buttons + Save/Cancel right in plain sight */}
+                                          <div className="flex flex-wrap items-center justify-between gap-2">
+                                            <div className="flex flex-wrap items-center gap-2.5">
+                                              <span className="rounded-lg bg-slate-950 px-2.5 py-1 text-sm font-bold text-white border border-slate-800">
+                                                {h.ticker}
+                                              </span>
+                                              <div className="inline-flex items-center gap-1">
+                                                {STRATEGY_TAG_LIST.map((tagId) => {
+                                                  const meta = STRATEGY_TAG_META[tagId];
+                                                  const selected = editStrategyTag === tagId;
+                                                  return (
+                                                    <button
+                                                      key={tagId}
+                                                      type="button"
+                                                      onClick={() => {
+                                                        setEditStrategyTag(tagId);
+                                                        setOverrideError(null);
+                                                      }}
+                                                      title={`${meta.label} (${meta.horizon})`}
+                                                      className={`rounded-lg border px-2.5 py-1 text-xs font-bold transition ${
+                                                        selected
+                                                          ? meta.activeClass
+                                                          : 'border-slate-700/90 bg-slate-950 text-slate-400 hover:border-slate-600 hover:text-slate-200'
+                                                      }`}
+                                                    >
+                                                      {meta.label}
+                                                    </button>
+                                                  );
+                                                })}
+                                              </div>
+                                            </div>
+
+                                            <div className="flex items-center gap-1.5 ml-auto">
+                                              <button
+                                                type="button"
+                                                disabled={isSavingOverride}
+                                                onClick={() => saveDirectOverride(h.ticker)}
+                                                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-50 transition"
+                                              >
+                                                {isSavingOverride ? (
+                                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                                ) : (
+                                                  <Check className="h-3.5 w-3.5 stroke-[2.5]" />
+                                                )}
+                                                Save
+                                              </button>
+                                              <button
+                                                type="button"
+                                                disabled={isSavingOverride}
+                                                onClick={() => setEditingTicker(null)}
+                                                className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs font-medium text-slate-300 hover:text-white transition"
+                                              >
+                                                <X className="h-3.5 w-3.5" />
+                                                Cancel
+                                              </button>
+                                            </div>
+                                          </div>
+
+                                          {/* Middle Row: 3-column numeric inputs (zero horizontal overflow) */}
+                                          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                                            <div>
+                                              <label className="mb-1 block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                                                Shares
+                                              </label>
+                                              <input
+                                                type="number"
+                                                step="any"
+                                                value={editShares}
+                                                onKeyDown={handleEditKeyDown}
+                                                onChange={(e) =>
+                                                  handleEditSharesChange(e.target.value)
+                                                }
+                                                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-white focus:border-emerald-500 focus:outline-none"
+                                              />
+                                            </div>
+
+                                            <div>
+                                              <label className="mb-1 block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                                                Avg Price (USD)
+                                              </label>
+                                              <div className="relative">
+                                                <span className="pointer-events-none absolute left-2.5 top-1.5 font-mono text-xs text-slate-500">
+                                                  $
+                                                </span>
+                                                <input
+                                                  type="number"
+                                                  step="any"
+                                                  value={editAvgCost}
+                                                  onKeyDown={handleEditKeyDown}
+                                                  onChange={(e) =>
+                                                    handleEditAvgChange(e.target.value)
+                                                  }
+                                                  className="w-full rounded-lg border border-slate-700 bg-slate-950 pl-6 pr-2.5 py-1.5 font-mono text-xs text-white focus:border-emerald-500 focus:outline-none"
+                                                />
+                                              </div>
+                                            </div>
+
+                                            <div>
+                                              <label className="mb-1 block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                                                Net Cost (USD)
+                                              </label>
+                                              <div className="relative">
+                                                <span className="pointer-events-none absolute left-2.5 top-1.5 font-mono text-xs text-slate-500">
+                                                  $
+                                                </span>
+                                                <input
+                                                  type="number"
+                                                  step="any"
+                                                  value={editNetCost}
+                                                  onKeyDown={handleEditKeyDown}
+                                                  onChange={(e) =>
+                                                    handleEditNetChange(e.target.value)
+                                                  }
+                                                  className="w-full rounded-lg border border-slate-700 bg-slate-950 pl-6 pr-2.5 py-1.5 font-mono text-xs text-white focus:border-emerald-500 focus:outline-none"
+                                                />
+                                              </div>
+                                            </div>
+                                          </div>
+
+                                          {/* Bottom Row: Full-width optional Strategy Note */}
+                                          <div>
+                                            <label className="mb-1 block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                                              Strategy Note for AI Advisor (Optional)
+                                            </label>
+                                            <input
+                                              type="text"
+                                              value={editNotes}
+                                              onKeyDown={handleEditKeyDown}
+                                              onChange={(e) => setEditNotes(e.target.value)}
+                                              placeholder="e.g. Accumulate on dips, trim above target, exit before earnings..."
+                                              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
+                                            />
+                                          </div>
+                                        </div>
+                                      </td>
+                                    </tr>
+                                  );
+                                }
+
+                                return (
+                                  <tr key={h.ticker} className="hover:bg-slate-800/25">
+                                    <td className="py-3 pr-2">
+                                      <div className="font-bold text-white">{h.ticker}</div>
+                                      {h.notes ? (
+                                        <div
+                                          title={h.notes}
+                                          className="mt-0.5 max-w-[190px] truncate text-[11px] text-slate-400"
                                         >
-                                          {meta.label}
+                                          {h.notes}
+                                        </div>
+                                      ) : null}
+                                    </td>
+                                    <td className="py-3 px-2 whitespace-nowrap">
+                                      <StrategyQuickPicker
+                                        holding={h}
+                                        onUpdated={onPortfolioChanged}
+                                        onError={(msg) => setOverrideError(msg)}
+                                      />
+                                    </td>
+                                    <td className="py-3 px-2 text-right font-mono text-slate-200 whitespace-nowrap">
+                                      {h.shares}
+                                    </td>
+                                    <td className="py-3 px-2 text-right font-mono text-slate-300 whitespace-nowrap">
+                                      ${h.avg_cost_usd.toFixed(4)}
+                                    </td>
+                                    <td className="py-3 px-2 text-right font-mono whitespace-nowrap">
+                                      <div className="text-white font-semibold">
+                                        {formatMoney(h.net_cost_usd, currency, fxRate)}
+                                      </div>
+                                      <div className="text-slate-500 text-[11px]">
+                                        {formatMoney(
+                                          h.net_cost_usd,
+                                          currency === 'USD' ? 'THB' : 'USD',
+                                          fxRate
+                                        )}
+                                      </div>
+                                    </td>
+                                    <td className="py-3 pl-2 text-right whitespace-nowrap">
+                                      <div className="inline-flex items-center gap-1.5">
+                                        <button
+                                          type="button"
+                                          onClick={() => startEditingHolding(h)}
+                                          className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 py-1 text-xs text-slate-200 hover:border-emerald-500/50 hover:text-emerald-300 transition"
+                                        >
+                                          <Edit3 className="h-3.5 w-3.5" />
+                                          Edit
                                         </button>
-                                      );
-                                    })}
-                                  </div>
-                                ) : isValidStrategyTag(h.strategy_tag) ? (
-                                  <span
-                                    title={`${STRATEGY_TAG_META[h.strategy_tag].label} (${STRATEGY_TAG_META[h.strategy_tag].horizon})`}
-                                    className={`inline-flex items-center gap-1.5 text-xs font-medium ${STRATEGY_TAG_META[h.strategy_tag].textClass}`}
-                                  >
-                                    <span
-                                      className={`h-1.5 w-1.5 rounded-full ${STRATEGY_TAG_META[h.strategy_tag].dotClass}`}
-                                    />
-                                    {STRATEGY_TAG_META[h.strategy_tag].label}
-                                  </span>
-                                ) : (
-                                  <span className="text-[10px] text-rose-400 font-semibold">
-                                    Required
-                                  </span>
-                                )}
-                              </td>
-                              <td className="py-3 px-2 font-mono">
-                                {isEditing ? (
-                                  <input
-                                    type="number"
-                                    step="any"
-                                    value={editShares}
-                                    onChange={(e) => handleEditSharesChange(e.target.value)}
-                                    className="w-24 rounded border border-emerald-500/60 bg-slate-950 px-2 py-1 text-xs text-white"
-                                  />
-                                ) : (
-                                  h.shares
-                                )}
-                              </td>
-                              <td className="py-3 px-2 font-mono">
-                                {isEditing ? (
-                                  <input
-                                    type="number"
-                                    step="any"
-                                    value={editAvgCost}
-                                    onChange={(e) => handleEditAvgChange(e.target.value)}
-                                    className="w-28 rounded border border-emerald-500/60 bg-slate-950 px-2 py-1 text-xs text-white"
-                                  />
-                                ) : (
-                                  `$${h.avg_cost_usd.toFixed(4)}`
-                                )}
-                              </td>
-                              <td className="py-3 px-2 font-mono">
-                                {isEditing ? (
-                                  <div className="flex items-center gap-1">
-                                    <span className="text-slate-400">$</span>
-                                    <input
-                                      type="number"
-                                      step="any"
-                                      value={editNetCost}
-                                      onChange={(e) => handleEditNetChange(e.target.value)}
-                                      className="w-28 rounded border border-emerald-500/60 bg-slate-950 px-2 py-1 text-xs text-white"
-                                    />
-                                  </div>
-                                ) : (
-                                  <div>
-                                    <span className="text-white font-semibold">
-                                      ${h.net_cost_usd.toFixed(2)}
-                                    </span>{' '}
-                                    <span className="text-slate-500 text-xs">
-                                      ({formatMoney(
-                                        h.net_cost_usd,
-                                        currency === 'USD' ? 'THB' : 'USD',
-                                        fxRate
-                                      )})
-                                    </span>
-                                  </div>
-                                )}
-                              </td>
-                              <td className="py-3 px-2">
-                                {isEditing ? (
-                                  <input
-                                    type="text"
-                                    value={editNotes}
-                                    onChange={(e) => setEditNotes(e.target.value)}
-                                    placeholder="Strategy note..."
-                                    className="w-full min-w-[160px] rounded border border-emerald-500/60 bg-slate-950 px-2 py-1 text-xs text-white"
-                                  />
-                                ) : (
-                                  <span className="text-slate-400 text-xs">{h.notes || '—'}</span>
-                                )}
-                              </td>
-                              <td className="py-3 pl-2 text-right">
-                                {isEditing ? (
-                                  <div className="inline-flex items-center gap-1.5">
-                                    <button
-                                      type="button"
-                                      disabled={isSavingOverride}
-                                      onClick={() => saveDirectOverride(h.ticker)}
-                                      className="inline-flex items-center gap-1 rounded bg-emerald-500 px-2.5 py-1 text-xs font-bold text-slate-950 hover:bg-emerald-400"
-                                    >
-                                      <Check className="h-3.5 w-3.5" />
-                                      Save
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => setEditingTicker(null)}
-                                      className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2 py-1 text-xs text-slate-300 hover:text-white"
-                                    >
-                                      <X className="h-3.5 w-3.5" />
-                                    </button>
-                                  </div>
-                                ) : (
-                                  <div className="inline-flex items-center gap-1.5">
-                                    <button
-                                      type="button"
-                                      onClick={() => startEditingHolding(h)}
-                                      className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-800/80 px-2.5 py-1 text-xs text-slate-200 hover:border-emerald-500/50 hover:text-emerald-300 transition"
-                                    >
-                                      <Edit3 className="h-3.5 w-3.5" />
-                                      Edit
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => handleDeleteHolding(h.ticker)}
-                                      className="inline-flex items-center rounded border border-slate-800 bg-slate-900 p-1 text-slate-400 hover:border-rose-500/40 hover:text-rose-400 transition"
-                                      title="Delete holding"
-                                    >
-                                      <Trash2 className="h-3.5 w-3.5" />
-                                    </button>
-                                  </div>
-                                )}
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
+                                        <button
+                                          type="button"
+                                          onClick={() => handleDeleteHolding(h.ticker)}
+                                          className="inline-flex items-center rounded-lg border border-slate-800 bg-slate-900 p-1.5 text-slate-400 hover:border-rose-500/40 hover:text-rose-400 transition"
+                                          title="Delete holding"
+                                        >
+                                          <Trash2 className="h-3.5 w-3.5" />
+                                        </button>
+                                      </div>
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
                         </div>
                         <PaginationBar
                           page={holdingsPage}

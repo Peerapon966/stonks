@@ -878,6 +878,7 @@ export const App: React.FC = () => {
               setSettingsSection('portfolio');
               setPage('settings');
             }}
+            onPortfolioChanged={() => fetchPortfolioData(false, false)}
             onSessionUpdated={(updated) => {
               if (!latestSession || updated.id === latestSession.id) {
                 setLatestSession(updated);

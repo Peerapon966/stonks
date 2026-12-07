@@ -46,6 +46,7 @@ import {
 import { LoadingSpinner } from '../components/LoadingSpinner';
 import { MarkdownRenderer, renderInline } from '../components/MarkdownRenderer';
 import { PaginationBar } from '../components/PaginationBar';
+import { StrategyQuickPicker } from '../components/StrategyQuickPicker';
 
 const PORTFOLIO_PAGE_SIZE = 5;
 const NEWS_PAGE_SIZE = 3;
@@ -110,6 +111,7 @@ interface MainPageProps {
     session: DailySession;
   } | null;
   onNavigateSettings: () => void;
+  onPortfolioChanged?: () => Promise<void> | void;
   onSessionUpdated: (session: DailySession) => void;
   onRefreshBriefing?: () => Promise<void> | void;
   onShowNotice?: (tone: 'amber' | 'rose' | 'emerald', message: string) => void;
@@ -142,6 +144,7 @@ export const MainPage: React.FC<MainPageProps> = ({
   liveWebChats = {},
   liveSyncedSessionEvent = null,
   onNavigateSettings,
+  onPortfolioChanged,
   onSessionUpdated,
   onRefreshBriefing,
   onShowNotice,
@@ -1072,14 +1075,15 @@ export const MainPage: React.FC<MainPageProps> = ({
                                       </span>
                                     </div>
                                     <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[11px] leading-tight">
-                                      {tagMeta && (
-                                        <span className={`font-medium ${tagMeta.textClass}`}>
-                                          {tagMeta.label}
-                                        </span>
-                                      )}
+                                      <StrategyQuickPicker
+                                        compact
+                                        holding={h}
+                                        onUpdated={() => onPortfolioChanged?.()}
+                                        onError={(msg) => onShowNotice?.('rose', msg)}
+                                      />
                                       {q?.rsi_14 != null && (
                                         <>
-                                          {tagMeta && <span className="text-slate-700">·</span>}
+                                          <span className="text-slate-700">·</span>
                                           <span className={rsiColor}>RSI {q.rsi_14}</span>
                                         </>
                                       )}
