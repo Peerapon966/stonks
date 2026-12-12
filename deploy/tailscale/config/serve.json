@@ -14,7 +14,7 @@
           "Proxy": "http://cadvisor:8080"
         },
         "/node-exporter": {
-          "Proxy": "http://host.docker.internal:9100"
+          "Proxy": "http://node_exporter:9100"
         }
       }
     }
