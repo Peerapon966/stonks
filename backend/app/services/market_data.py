@@ -25,6 +25,7 @@ _fx_cache: Dict[str, Any] = {
 
 _quote_cache: Dict[str, Dict[str, Any]] = {}
 _quote_cache_ts: float = 0.0
+_quote_cache_ts_by_sym: Dict[str, float] = {}
 _deep_catalyst_cache: Dict[str, Dict[str, Any]] = {}
 
 
@@ -306,46 +307,54 @@ def _fetch_single_ticker_yf_quant(symbol: str) -> Dict[str, Any]:
 async def get_quotes_for_tickers(
     tickers: List[str], finnhub_api_key: str = "", force_refresh: bool = False
 ) -> Dict[str, Dict[str, Any]]:
-    """Return quotes for tickers with 2-minute caching."""
-    global _quote_cache, _quote_cache_ts
+    """Return quotes for tickers with per-ticker 2-minute caching and non-blocking parallel fetches."""
+    global _quote_cache, _quote_cache_ts, _quote_cache_ts_by_sym
     now_ts = time.time()
-    clean_tickers = sorted({t.strip().upper() for t in tickers if t.strip()})
+    clean_tickers = sorted({t.strip().upper() for t in tickers if t and t.strip()})
     if not clean_tickers:
         return {}
 
-    if (
-        not force_refresh
-        and (now_ts - _quote_cache_ts) < CACHE_TTL_SECONDS
-        and all(t in _quote_cache for t in clean_tickers)
-    ):
-        return {t: _quote_cache[t] for t in clean_tickers}
-
     results: Dict[str, Dict[str, Any]] = {}
+    missing_tickers: List[str] = []
     for sym in clean_tickers:
-        q = _fetch_single_ticker_yf_quant(sym)
-        # If Finnhub key is available and price is still 0, fallback/enrich with Finnhub /quote
-        if finnhub_api_key and q["price"] <= 0:
-            try:
-                async with httpx.AsyncClient(timeout=8.0) as client:
-                    r = await client.get(
-                        "https://finnhub.io/api/v1/quote",
-                        params={"symbol": sym, "token": finnhub_api_key},
-                    )
-                    if r.status_code == 200:
-                        d = r.json()
-                        if d.get("c") and float(d["c"]) > 0:
-                            q["price"] = round(float(d["c"]), 4)
-                            q["prev_close"] = round(float(d.get("pc") or d["c"]), 4)
-                            q["change_1d_usd"] = round(float(d.get("d") or 0.0), 4)
-                            q["change_1d_pct"] = round(float(d.get("dp") or 0.0), 2)
-            except Exception as exc:
-                logger.warning("Finnhub quote fallback failed for %s: %s", sym, exc)
+        sym_ts = _quote_cache_ts_by_sym.get(sym, _quote_cache_ts)
+        if not force_refresh and sym in _quote_cache and (now_ts - sym_ts) < CACHE_TTL_SECONDS:
+            results[sym] = _quote_cache[sym]
+        else:
+            missing_tickers.append(sym)
 
-        results[sym] = q
-        _quote_cache[sym] = q
+    if not missing_tickers:
+        return results
 
-    _quote_cache_ts = now_ts
-    return results
+    sem = asyncio.Semaphore(6)
+
+    async def _fetch_one(sym: str) -> None:
+        async with sem:
+            q = await asyncio.to_thread(_fetch_single_ticker_yf_quant, sym)
+            if finnhub_api_key and q["price"] <= 0:
+                try:
+                    async with httpx.AsyncClient(timeout=8.0) as client:
+                        r = await client.get(
+                            "https://finnhub.io/api/v1/quote",
+                            params={"symbol": sym, "token": finnhub_api_key},
+                        )
+                        if r.status_code == 200:
+                            d = r.json()
+                            if d.get("c") and float(d["c"]) > 0:
+                                q["price"] = round(float(d["c"]), 4)
+                                q["prev_close"] = round(float(d.get("pc") or d["c"]), 4)
+                                q["change_1d_usd"] = round(float(d.get("d") or 0.0), 4)
+                                q["change_1d_pct"] = round(float(d.get("dp") or 0.0), 2)
+                except Exception as exc:
+                    logger.warning("Finnhub quote fallback failed for %s: %s", sym, exc)
+            ts_done = time.time()
+            results[sym] = q
+            _quote_cache[sym] = q
+            _quote_cache_ts_by_sym[sym] = ts_done
+
+    await asyncio.gather(*(_fetch_one(s) for s in missing_tickers))
+    _quote_cache_ts = time.time()
+    return {t: results[t] for t in clean_tickers if t in results}
 
 
 def _fetch_single_ticker_deep_catalysts(symbol: str) -> Dict[str, Any]:
@@ -681,6 +690,20 @@ POPULAR_US_TICKERS: List[Dict[str, str]] = [
     {"symbol": "SPY", "name": "SPDR S&P 500 ETF Trust", "exchange": "NYSEArca", "type": "ETF"},
     {"symbol": "QQQ", "name": "Invesco QQQ Trust", "exchange": "NASDAQ", "type": "ETF"},
     {"symbol": "VOO", "name": "Vanguard S&P 500 ETF", "exchange": "NYSEArca", "type": "ETF"},
+    {"symbol": "VTI", "name": "Vanguard Total Stock Market ETF", "exchange": "NYSEArca", "type": "ETF"},
+    {"symbol": "RSP", "name": "Invesco S&P 500 Equal Weight ETF", "exchange": "NYSEArca", "type": "ETF"},
+    {"symbol": "SCHD", "name": "Schwab US Dividend Equity ETF", "exchange": "NYSEArca", "type": "ETF"},
+    {"symbol": "VXUS", "name": "Vanguard Total International Stock ETF", "exchange": "NASDAQ", "type": "ETF"},
+    {"symbol": "AVUV", "name": "Avantis US Small Cap Value ETF", "exchange": "NYSEArca", "type": "ETF"},
+    {"symbol": "VIG", "name": "Vanguard Dividend Appreciation ETF", "exchange": "NYSEArca", "type": "ETF"},
+    {"symbol": "QQQM", "name": "Invesco NASDAQ 100 ETF", "exchange": "NASDAQ", "type": "ETF"},
+    {"symbol": "SGOV", "name": "iShares 0-3 Month Treasury Bond ETF", "exchange": "NYSEArca", "type": "ETF"},
+    {"symbol": "GLD", "name": "SPDR Gold Shares", "exchange": "NYSEArca", "type": "ETF"},
+    {"symbol": "WM", "name": "Waste Management, Inc.", "exchange": "NYSE", "type": "EQUITY"},
+    {"symbol": "SPGI", "name": "S&P Global Inc.", "exchange": "NYSE", "type": "EQUITY"},
+    {"symbol": "ISRG", "name": "Intuitive Surgical, Inc.", "exchange": "NASDAQ", "type": "EQUITY"},
+    {"symbol": "WMT", "name": "Walmart Inc.", "exchange": "NYSE", "type": "EQUITY"},
+    {"symbol": "XOM", "name": "Exxon Mobil Corporation", "exchange": "NYSE", "type": "EQUITY"},
 ]
 
 
@@ -775,166 +798,27 @@ async def search_tickers(
 
 
 # ---------------------------------------------------------------------------
-# Free Liquid US Opportunity Scanner (1–3 Month Swing Setups for Scout Ideas)
+# Backward-Compatible Opportunity Scanner Facade (Implemented in market_discovery.py)
 # ---------------------------------------------------------------------------
-SCOUT_SCAN_UNIVERSE: List[str] = [
-    "NVDA", "META", "TSM", "NFLX", "CRWD", "PANW", "PLTR", "ANET", "APP",
-    "UBER", "NOW", "COST", "JPM", "GS", "LLY", "ISRG", "GEV", "CEG",
-    "VST", "MU", "AMD", "ARM", "INTU", "ADBE", "SHOP", "SPOT", "BKNG",
-    "V", "MA", "UNH", "NEE", "CAT", "LMT", "TSLA", "AAPL", "RDDT",
-]
-
-_scout_scan_cache: Dict[str, Any] = {"ts": 0.0, "rows": []}
-SCOUT_SCAN_TTL_SECONDS = 1800  # 30 minutes
-
-
-def _run_batch_opportunity_scan(universe: List[str]) -> List[Dict[str, Any]]:
-    """
-    Fast single-batch 3-month technical screen over liquid US equities.
-    Scores concrete 1–3 month setups (Pullback in Uptrend vs. Momentum Breakout)
-    while filtering out overbought chasing (RSI > 74) and broken downtrends.
-    """
-    if not universe:
-        return []
-    scored: List[Dict[str, Any]] = []
-    try:
-        df = yf.download(
-            tickers=universe,
-            period="3mo",
-            interval="1d",
-            group_by="ticker",
-            threads=True,
-            progress=False,
-            auto_adjust=True,
-        )
-        if df is None or df.empty:
-            return []
-
-        single_ticker = len(universe) == 1
-        for sym in universe:
-            try:
-                sub = df if single_ticker else df[sym]
-                if sub is None or sub.empty or "Close" not in sub:
-                    continue
-                closes = [
-                    float(x)
-                    for x in sub["Close"].dropna().tolist()
-                    if _safe_float(x) is not None
-                ]
-                if len(closes) < 50:
-                    continue
-                curr = closes[-1]
-                if curr <= 0:
-                    continue
-                c5 = closes[-6] if len(closes) >= 6 else closes[0]
-                c21 = closes[-22] if len(closes) >= 22 else closes[0]
-                c60 = closes[0]
-                chg_5d = ((curr - c5) / c5) * 100.0 if c5 > 0 else 0.0
-                chg_1m = ((curr - c21) / c21) * 100.0 if c21 > 0 else 0.0
-                chg_3m = ((curr - c60) / c60) * 100.0 if c60 > 0 else 0.0
-                sma_50 = sum(closes[-50:]) / 50.0
-                dist_sma50 = ((curr - sma_50) / sma_50) * 100.0 if sma_50 > 0 else 0.0
-                rsi = _compute_rsi(closes, 14)
-                if rsi is None:
-                    continue
-
-                rel_vol = 1.0
-                if "Volume" in sub:
-                    vols = [
-                        float(x)
-                        for x in sub["Volume"].dropna().tolist()
-                        if _safe_float(x) and float(x) > 0
-                    ]
-                    if len(vols) >= 20:
-                        avg_v20 = sum(vols[-20:]) / 20.0
-                        if avg_v20 > 0:
-                            rel_vol = vols[-1] / avg_v20
-
-                # Reject severely overbought chasing or deeply broken downtrends
-                if rsi > 74.0 or dist_sma50 < -14.0:
-                    continue
-
-                setup_type = ""
-                score = 0.0
-
-                # Setup A: Pullback in Healthy Uptrend (classic 1-3M swing entry)
-                if chg_3m > 2.0 and -7.0 <= dist_sma50 <= 3.5 and 30.0 <= rsi <= 52.0:
-                    setup_type = "PULLBACK TO 50D SMA"
-                    score = 70.0 + min(chg_3m, 30.0) * 0.6 + (52.0 - rsi) * 0.8
-                # Setup B: Momentum Continuation / Breakout above 50d SMA
-                elif chg_1m > 3.0 and 0.5 <= dist_sma50 <= 12.0 and 50.0 <= rsi <= 68.0:
-                    setup_type = "MOMENTUM BREAKOUT"
-                    score = 65.0 + min(chg_1m, 25.0) * 0.9 + min(rel_vol, 2.5) * 6.0
-                # Setup C: Oversold Quality Rebound Candidate
-                elif rsi <= 36.0 and dist_sma50 >= -12.0:
-                    setup_type = "OVERSOLD BOUNCE"
-                    score = 55.0 + (38.0 - rsi) * 1.4
-                else:
-                    continue
-
-                scored.append(
-                    {
-                        "ticker": sym,
-                        "setup_type": setup_type,
-                        "score": round(score, 1),
-                        "price": round(curr, 2),
-                        "change_5d_pct": round(chg_5d, 2),
-                        "change_1m_pct": round(chg_1m, 2),
-                        "change_3m_pct": round(chg_3m, 2),
-                        "dist_sma50_pct": round(dist_sma50, 2),
-                        "rsi_14": round(rsi, 1),
-                        "rel_volume": round(rel_vol, 2),
-                    }
-                )
-            except Exception:
-                continue
-    except Exception as exc:
-        logger.warning("Batch opportunity scan failed: %s", exc)
-
-    scored.sort(key=lambda x: x["score"], reverse=True)
-    return scored
-
-
 async def scan_trade_opportunities(
     exclude_tickers: List[str],
     max_candidates: int = 6,
     force_refresh: bool = False,
 ) -> List[Dict[str, Any]]:
-    """
-    Return top 1–3 month US trade candidates outside `exclude_tickers`, enriched with
-    live quant, fundamentals, earnings countdown, and deep catalysts.
-    """
-    now_ts = time.time()
-    excluded = {t.strip().upper() for t in exclude_tickers if t and t.strip()}
+    from app.services.market_discovery import scan_trade_opportunities as _scan_impl
 
-    if (
-        not force_refresh
-        and _scout_scan_cache["rows"]
-        and (now_ts - float(_scout_scan_cache["ts"])) < SCOUT_SCAN_TTL_SECONDS
-    ):
-        raw_scored = list(_scout_scan_cache["rows"])
-    else:
-        raw_scored = await asyncio.to_thread(_run_batch_opportunity_scan, SCOUT_SCAN_UNIVERSE)
-        if raw_scored:
-            _scout_scan_cache["rows"] = raw_scored
-            _scout_scan_cache["ts"] = now_ts
+    return await _scan_impl(
+        exclude_tickers=exclude_tickers,
+        max_candidates=max_candidates,
+        force_refresh=force_refresh,
+    )
 
-    picked = [r for r in raw_scored if r["ticker"] not in excluded][:max_candidates]
-    if not picked:
-        return []
 
-    pick_syms = [p["ticker"] for p in picked]
-    quotes = await get_quotes_for_tickers(tickers=pick_syms, force_refresh=False)
-    qtypes = {s: (quotes.get(s) or {}).get("quote_type") for s in pick_syms}
-    deep = await get_deep_catalysts_for_tickers(tickers=pick_syms, quote_types=qtypes)
+def __getattr__(name: str) -> Any:
+    if name == "SCOUT_SCAN_UNIVERSE":
+        from app.services.market_discovery import SCOUT_SCAN_UNIVERSE
 
-    enriched: List[Dict[str, Any]] = []
-    for p in picked:
-        sym = p["ticker"]
-        q = dict(quotes.get(sym) or {})
-        dc = deep.get(sym) or {}
-        q["earnings_surprises"] = dc.get("earnings_surprises") or []
-        q["recent_analyst_actions"] = dc.get("recent_analyst_actions") or []
-        enriched.append({**p, "quant": q})
-    return enriched
+        return SCOUT_SCAN_UNIVERSE
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 

@@ -16,6 +16,17 @@
     user-select: text;
     -webkit-user-select: text;
   }
+
+  /* Hide native white number input spin buttons in dark mode */
+  input[type='number']::-webkit-outer-spin-button,
+  input[type='number']::-webkit-inner-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+  }
+  input[type='number'] {
+    -moz-appearance: textfield;
+    appearance: textfield;
+  }
 }
 
 /* Subtle custom scrollbars for internal scrollable sections */

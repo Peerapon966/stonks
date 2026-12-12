@@ -1,16 +1,19 @@
 from datetime import datetime
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 from zoneinfo import ZoneInfo
 
 from app.database import (
     create_daily_session,
+    get_ledger_performance_stats,
     get_news_snapshots,
     get_previous_briefing_session,
     get_session_id_by_trading_date,
     get_settings,
+    list_equity_snapshots,
     list_holdings,
     list_watchlist,
     purge_old_sessions,
+    record_equity_snapshot,
     save_news_snapshots,
 )
 from app.plugins.registry import get_all_plugins
@@ -34,10 +37,16 @@ from app.services.market_data import (
     get_quotes_for_tickers,
     get_usd_thb_rate,
 )
+from app.services.market_discovery import build_briefing_discovery_context
+
+
+def get_current_us_trading_date() -> str:
+    """Return today's trading date string (YYYY-MM-DD) in America/New_York time."""
+    return datetime.now(ZoneInfo("America/New_York")).strftime("%Y-%m-%d")
 
 
 async def get_enriched_portfolio(force_refresh: bool = False) -> Dict[str, Any]:
-    """Return portfolio holdings enriched with 2-min cached quotes, P&L, weights, and USD/THB FX."""
+    """Return portfolio holdings enriched with 2-min cached quotes, All-Time P&L, Cash Ledger stats, and equity history."""
     settings = get_settings()
     finnhub_key = (settings.get("finnhub_api_key") or "").strip()
     fx_data = await get_usd_thb_rate(force_refresh=force_refresh)
@@ -47,7 +56,9 @@ async def get_enriched_portfolio(force_refresh: bool = False) -> Dict[str, Any]:
     watchlist_rows = list_watchlist()
     tickers = [h["ticker"] for h in holdings]
     watch_tickers = [w["ticker"] for w in watchlist_rows]
-    all_quote_tickers = list(dict.fromkeys(tickers + watch_tickers))
+    # Include VOO if we have holdings/cash so the S&P 500 benchmark point stays fresh
+    extra_bench = ["VOO"] if (tickers and "VOO" not in tickers) else []
+    all_quote_tickers = list(dict.fromkeys(tickers + watch_tickers + extra_bench))
     quotes = await get_quotes_for_tickers(
         tickers=all_quote_tickers, finnhub_api_key=finnhub_key, force_refresh=force_refresh
     )
@@ -56,6 +67,7 @@ async def get_enriched_portfolio(force_refresh: bool = False) -> Dict[str, Any]:
     total_market_value_usd = 0.0
     total_net_cost_usd = 0.0
     total_day_change_usd = 0.0
+    has_live_quote = False
 
     for h in holdings:
         sym = h["ticker"]
@@ -65,8 +77,10 @@ async def get_enriched_portfolio(force_refresh: bool = False) -> Dict[str, Any]:
 
         q = quotes.get(sym) or {}
         curr_price = float(q.get("price") or 0.0)
-        if curr_price <= 0:
-            curr_price = avg_cost  # Graceful fallback if ticker quote unavailable
+        if curr_price > 0:
+            has_live_quote = True
+        else:
+            curr_price = avg_cost
 
         day_chg_per_share = float(q.get("change_1d_usd") or 0.0)
         day_chg_pct = float(q.get("change_1d_pct") or 0.0)
@@ -101,18 +115,47 @@ async def get_enriched_portfolio(force_refresh: bool = False) -> Dict[str, Any]:
             else 0.0
         )
 
+    ledger_stats = get_ledger_performance_stats()
+    realized_by_bucket = ledger_stats["realized_by_bucket"]
+
     bucket_allocation: Dict[str, Dict[str, Any]] = {
-        "core": {"count": 0, "market_value_usd": 0.0, "weight_pct": 0.0},
-        "satellite": {"count": 0, "market_value_usd": 0.0, "weight_pct": 0.0},
-        "trade": {"count": 0, "market_value_usd": 0.0, "weight_pct": 0.0},
+        "core": {
+            "count": 0,
+            "market_value_usd": 0.0,
+            "weight_pct": 0.0,
+            "unrealized_pnl_usd": 0.0,
+            "realized_pnl_usd": realized_by_bucket.get("core", 0.0),
+            "total_pnl_usd": realized_by_bucket.get("core", 0.0),
+        },
+        "satellite": {
+            "count": 0,
+            "market_value_usd": 0.0,
+            "weight_pct": 0.0,
+            "unrealized_pnl_usd": 0.0,
+            "realized_pnl_usd": realized_by_bucket.get("satellite", 0.0),
+            "total_pnl_usd": realized_by_bucket.get("satellite", 0.0),
+        },
+        "trade": {
+            "count": 0,
+            "market_value_usd": 0.0,
+            "weight_pct": 0.0,
+            "unrealized_pnl_usd": 0.0,
+            "realized_pnl_usd": realized_by_bucket.get("trade", 0.0),
+            "total_pnl_usd": realized_by_bucket.get("trade", 0.0),
+        },
     }
     for item in enriched:
         tag = (item.get("strategy_tag") or "").strip().lower()
         if tag in bucket_allocation:
             bucket_allocation[tag]["count"] += 1
             bucket_allocation[tag]["market_value_usd"] += item["market_value_usd"]
+            bucket_allocation[tag]["unrealized_pnl_usd"] += item["unrealized_pnl_usd"]
     for b_cfg in bucket_allocation.values():
         b_cfg["market_value_usd"] = round(b_cfg["market_value_usd"], 2)
+        b_cfg["unrealized_pnl_usd"] = round(b_cfg["unrealized_pnl_usd"], 2)
+        b_cfg["total_pnl_usd"] = round(
+            b_cfg["unrealized_pnl_usd"] + b_cfg["realized_pnl_usd"], 2
+        )
         b_cfg["weight_pct"] = (
             round((b_cfg["market_value_usd"] / total_market_value_usd) * 100.0, 1)
             if total_market_value_usd > 0
@@ -132,16 +175,49 @@ async def get_enriched_portfolio(force_refresh: bool = False) -> Dict[str, Any]:
         else 0.0
     )
 
-    try:
-        available_cash_usd = max(0.0, round(float(settings.get("available_cash_usd") or 0.0), 2))
-    except Exception:
-        available_cash_usd = 0.0
+    available_cash_usd = float(ledger_stats["available_cash_usd"])
+    is_cash_negative = bool(ledger_stats["is_cash_negative"])
+    cash_deficit_usd = float(ledger_stats["cash_deficit_usd"])
+    net_contributed_usd = float(ledger_stats["net_contributed_capital_usd"])
+    realized_pnl_usd = float(ledger_stats["realized_pnl_usd"])
+    dividends_usd = float(ledger_stats["dividends_usd"])
+
     total_capital_usd = round(total_market_value_usd + available_cash_usd, 2)
     cash_pct_of_capital = (
         round((available_cash_usd / total_capital_usd) * 100.0, 1)
         if total_capital_usd > 0
         else 0.0
     )
+
+    all_time_pnl_usd = round(total_pnl_usd + realized_pnl_usd + dividends_usd, 2)
+    denom_capital = (
+        net_contributed_usd
+        if net_contributed_usd > 0
+        else (total_net_cost_usd if total_net_cost_usd > 0 else 0.0)
+    )
+    all_time_return_pct = (
+        round((all_time_pnl_usd / denom_capital) * 100.0, 2)
+        if denom_capital > 0
+        else 0.0
+    )
+
+    # Upsert today's daily snapshot when portfolio has real data
+    if (enriched and has_live_quote) or abs(available_cash_usd) > 0.01 or abs(realized_pnl_usd) > 0.01:
+        voo_q = quotes.get("VOO") or {}
+        voo_px: Optional[float] = float(voo_q.get("price") or 0.0) or None
+        record_equity_snapshot(
+            trading_date=get_current_us_trading_date(),
+            total_capital_usd=total_capital_usd,
+            market_value_usd=total_market_value_usd,
+            cash_usd=available_cash_usd,
+            net_contributed_usd=net_contributed_usd,
+            unrealized_pnl_usd=total_pnl_usd,
+            realized_pnl_usd=realized_pnl_usd,
+            dividends_usd=dividends_usd,
+            all_time_pnl_usd=all_time_pnl_usd,
+            all_time_return_pct=all_time_return_pct,
+            voo_price_usd=voo_px,
+        )
 
     enriched_watchlist: List[Dict[str, Any]] = []
     for w in watchlist_rows:
@@ -166,35 +242,39 @@ async def get_enriched_portfolio(force_refresh: bool = False) -> Dict[str, Any]:
             "total_unrealized_pnl_usd": round(total_pnl_usd, 2),
             "total_unrealized_pnl_thb": round(total_pnl_usd * fx_rate, 2),
             "total_unrealized_pnl_pct": total_pnl_pct,
+            "realized_pnl_usd": realized_pnl_usd,
+            "realized_pnl_thb": round(realized_pnl_usd * fx_rate, 2),
+            "dividends_usd": dividends_usd,
+            "dividends_thb": round(dividends_usd * fx_rate, 2),
+            "all_time_pnl_usd": all_time_pnl_usd,
+            "all_time_pnl_thb": round(all_time_pnl_usd * fx_rate, 2),
+            "all_time_return_pct": all_time_return_pct,
+            "net_contributed_capital_usd": net_contributed_usd,
+            "net_contributed_capital_thb": round(net_contributed_usd * fx_rate, 2),
             "total_day_change_usd": round(total_day_change_usd, 2),
             "total_day_change_thb": round(total_day_change_usd * fx_rate, 2),
             "total_day_change_pct": total_day_change_pct,
             "holding_count": len(enriched),
             "bucket_allocation": bucket_allocation,
+            "closed_trade_stats": ledger_stats["closed_trade_stats"],
             "available_cash_usd": available_cash_usd,
             "available_cash_thb": round(available_cash_usd * fx_rate, 2),
+            "is_cash_negative": is_cash_negative,
+            "cash_deficit_usd": cash_deficit_usd,
+            "cash_deficit_thb": round(cash_deficit_usd * fx_rate, 2),
             "total_capital_usd": total_capital_usd,
             "total_capital_thb": round(total_capital_usd * fx_rate, 2),
             "cash_pct_of_capital": cash_pct_of_capital,
+            "can_undo_last_transaction": ledger_stats["can_undo_last"],
         },
         "holdings": enriched,
         "watchlist": enriched_watchlist,
+        "equity_history": list_equity_snapshots(limit=365),
     }
 
 
-def get_current_us_trading_date() -> str:
-    """Return today's trading date string (YYYY-MM-DD) in America/New_York time."""
-    return datetime.now(ZoneInfo("America/New_York")).strftime("%Y-%m-%d")
-
-
 async def run_news_refresh_pipeline() -> Dict[str, Any]:
-    """
-    Independent News Refresh Pipeline (Option A):
-    1. Load current portfolio holdings
-    2. Scrape deduplicated 24–48h headlines per ticker (Finnhub + Yahoo Finance + Google News RSS)
-    3. Run focused AI summarizer (plain-language bullets, sentiment badge, takeaway, links)
-    4. Persist into ticker_news_snapshots (never modifies daily_sessions, chat, or LINE notifications)
-    """
+    """Independent News Refresh Pipeline: scrape deduplicated 24–48h headlines & summarize per ticker."""
     news_lock = get_news_lock()
     if news_lock.locked():
         raise NewsRefreshInProgressError(
@@ -249,12 +329,7 @@ async def run_daily_briefing_pipeline(
     reset_chat: bool = True,
     source: str = "manual",
 ) -> Dict[str, Any]:
-    """
-    Execute the daily briefing pipeline under a global mutex:
-    - Prevents overlapping cron + manual briefing runs (raises BriefingInProgressError -> HTTP 409)
-    - Tracks the active trading_date so chats on today's session are guarded while past sessions stay usable
-    - Cancels any in-flight/queued chats targeting an overwritten same-day session on reset_chat=True
-    """
+    """Execute the daily briefing pipeline under a global mutex."""
     briefing_lock = get_briefing_lock()
     if briefing_lock.locked():
         raise BriefingInProgressError(
@@ -286,8 +361,6 @@ async def run_daily_briefing_pipeline(
             trading_date=trading_date, refresh_news=refresh_news, source=source
         )
         try:
-            # If overwriting today's existing session with reset_chat=True, abort any in-flight
-            # or queued chats on that session immediately (saves OpenRouter tokens & prevents stale writes).
             if reset_chat:
                 existing_sid = get_session_id_by_trading_date(trading_date)
                 if existing_sid is not None:
@@ -297,10 +370,8 @@ async def run_daily_briefing_pipeline(
                 try:
                     await run_news_refresh_pipeline()
                 except NewsRefreshInProgressError:
-                    # Wait briefly for an in-flight manual news refresh rather than failing the briefing
                     async with get_news_lock():
                         pass
-                # Step 1 (news) is complete; transition live status to Step 2 (briefing generation)
                 set_active_briefing_state(
                     trading_date=trading_date, refresh_news=False, source=source
                 )
@@ -311,7 +382,6 @@ async def run_daily_briefing_pipeline(
             tickers = [h["ticker"] for h in enriched_holdings]
             macro_pulse = await fetch_macro_pulse()
 
-            # Enrich EQUITY holdings with 6-hour cached deep catalysts (earnings surprises + analyst revisions)
             quote_types = {
                 h["ticker"]: (h.get("quant") or {}).get("quote_type")
                 for h in enriched_holdings
@@ -350,10 +420,21 @@ async def run_daily_briefing_pipeline(
                         }
                     )
                 else:
-                    # Ticker has never had news fetched yet — fetch silently in memory so AI isn't blind
                     raw_news_by_ticker[sym] = await fetch_news_for_ticker(
                         symbol=sym, finnhub_api_key=finnhub_key, max_articles=8
                     )
+
+            available_cash_usd = float(port_data["summary"].get("available_cash_usd") or 0.0)
+            watch_syms = [w["ticker"] for w in (port_data.get("watchlist") or []) if w.get("ticker")]
+            discovery_context_md: Optional[str] = None
+            try:
+                discovery_context_md = await build_briefing_discovery_context(
+                    enriched_holdings=enriched_holdings,
+                    available_cash_usd=available_cash_usd,
+                    watchlist_tickers=watch_syms,
+                )
+            except Exception:
+                discovery_context_md = None
 
             ai_result = await generate_daily_briefing(
                 trading_date=trading_date,
@@ -363,7 +444,9 @@ async def run_daily_briefing_pipeline(
                 raw_news_by_ticker=raw_news_by_ticker,
                 stored_news_summaries=stored_summaries_clean if stored_summaries_clean else None,
                 previous_briefing=previous_briefing,
-                available_cash_usd=float(port_data["summary"].get("available_cash_usd") or 0.0),
+                available_cash_usd=available_cash_usd,
+                realized_pnl_usd=float(port_data["summary"].get("realized_pnl_usd") or 0.0),
+                discovery_context_markdown=discovery_context_md,
             )
 
             is_holiday = str(ai_result.get("market_status", "OPEN")).upper() == "HOLIDAY"

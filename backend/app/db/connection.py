@@ -1,0 +1,350 @@
+import hashlib
+import json
+import os
+import sqlite3
+import sys
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+
+from dotenv import dotenv_values
+
+from app.db.constants import DEFAULT_SETTINGS
+
+BASE_DIR = Path(__file__).resolve().parent.parent.parent
+ROOT_DIR = BASE_DIR.parent
+DATA_DIR = Path(os.environ.get("STONKS_DATA_DIR", str(BASE_DIR / "data")))
+DB_PATH = DATA_DIR / "stonks.db"
+
+
+def _resolve_db_path() -> Path:
+    db_mod = sys.modules.get("app.database")
+    if db_mod is not None and getattr(db_mod, "DB_PATH", None) is not None:
+        return Path(db_mod.DB_PATH)
+    return DB_PATH
+
+
+def _resolve_env_dirs() -> list[Path]:
+    db_mod = sys.modules.get("app.database")
+    r_dir = Path(getattr(db_mod, "ROOT_DIR", ROOT_DIR)) if db_mod else ROOT_DIR
+    b_dir = Path(getattr(db_mod, "BASE_DIR", BASE_DIR)) if db_mod else BASE_DIR
+    return [r_dir / ".env", b_dir / ".env"]
+
+
+@contextmanager
+def get_db():
+    db_path = _resolve_db_path()
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(db_path), check_same_thread=False, timeout=30.0)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON;")
+    conn.execute("PRAGMA busy_timeout = 30000;")
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _sha256(val: str) -> str:
+    return hashlib.sha256(val.encode("utf-8")).hexdigest()
+
+
+def get_env_var(name: str) -> str:
+    """
+    Read an environment variable dynamically from .env files on disk (for live hot-reload)
+    with fallback to os.environ.
+    """
+    if name in os.environ and os.environ[name] is not None:
+        env_val = str(os.environ[name]).strip()
+    else:
+        env_val = ""
+    for env_candidate in _resolve_env_dirs():
+        if env_candidate.exists():
+            try:
+                vals = dotenv_values(str(env_candidate))
+                if name in vals and vals[name] is not None:
+                    disk_val = str(vals[name]).strip()
+                    if disk_val:
+                        return disk_val
+            except Exception:
+                pass
+    return env_val
+
+
+def get_current_admin_password() -> str:
+    return get_env_var("STONKS_ADMIN_PASSWORD")
+
+
+def is_auth_enabled() -> bool:
+    return bool(get_current_admin_password())
+
+
+def sync_admin_password_from_env() -> bool:
+    """
+    Compare current STONKS_ADMIN_PASSWORD hash against stored hash in SQLite.
+    If the password changed in .env, automatically revoke all active auth_sessions.
+    """
+    curr_pwd = get_current_admin_password()
+    curr_hash = _sha256(curr_pwd) if curr_pwd else ""
+    rotated = False
+
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT value_json FROM settings WHERE key = '_admin_password_hash'"
+        ).fetchone()
+        stored_hash = json.loads(row["value_json"]) if row else None
+
+        if stored_hash is None:
+            conn.execute(
+                "INSERT OR REPLACE INTO settings (key, value_json) VALUES ('_admin_password_hash', ?)",
+                (json.dumps(curr_hash),),
+            )
+        elif stored_hash != curr_hash:
+            conn.execute("DELETE FROM auth_sessions")
+            conn.execute(
+                "INSERT OR REPLACE INTO settings (key, value_json) VALUES ('_admin_password_hash', ?)",
+                (json.dumps(curr_hash),),
+            )
+            rotated = True
+
+    return rotated
+
+
+def _migrate_transactions_table(conn: sqlite3.Connection) -> None:
+    """Upgrade legacy portfolio_transactions (which had CHECK(side IN ('BUY','SELL'))) to v2 ledger schema."""
+    tbl = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='portfolio_transactions'"
+    ).fetchone()
+    if not tbl:
+        return
+    ddl = tbl["sql"] or ""
+    cols = {
+        r["name"]
+        for r in conn.execute("PRAGMA table_info(portfolio_transactions)").fetchall()
+    }
+    needs_rebuild = "CHECK(side IN ('BUY', 'SELL'))" in ddl or "event_type" not in cols
+    if not needs_rebuild:
+        return
+
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS portfolio_transactions_v2 (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            event_type TEXT NOT NULL DEFAULT 'BUY',
+            ticker TEXT NOT NULL DEFAULT '',
+            side TEXT NOT NULL DEFAULT 'BUY',
+            shares REAL NOT NULL DEFAULT 0.0,
+            price_usd REAL NOT NULL DEFAULT 0.0,
+            amount_usd REAL NOT NULL DEFAULT 0.0,
+            fee_usd REAL NOT NULL DEFAULT 0.0,
+            cash_delta_usd REAL NOT NULL DEFAULT 0.0,
+            resulting_cash_usd REAL NOT NULL DEFAULT 0.0,
+            resulting_shares REAL NOT NULL DEFAULT 0.0,
+            resulting_avg_cost_usd REAL NOT NULL DEFAULT 0.0,
+            avg_cost_at_sale_usd REAL NOT NULL DEFAULT 0.0,
+            realized_pnl_usd REAL NOT NULL DEFAULT 0.0,
+            strategy_tag TEXT NOT NULL DEFAULT '',
+            notes TEXT NOT NULL DEFAULT '',
+            had_holding_before INTEGER NOT NULL DEFAULT 0,
+            prev_shares REAL NOT NULL DEFAULT 0.0,
+            prev_avg_cost_usd REAL NOT NULL DEFAULT 0.0,
+            prev_strategy_tag TEXT NOT NULL DEFAULT '',
+            prev_notes TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+        );
+
+        INSERT INTO portfolio_transactions_v2 (
+            id, event_type, ticker, side, shares, price_usd, amount_usd,
+            resulting_shares, resulting_avg_cost_usd, created_at
+        )
+        SELECT
+            id, side, ticker, side, shares, price_usd, ROUND(shares * price_usd, 4),
+            resulting_shares, resulting_avg_cost_usd, created_at
+        FROM portfolio_transactions;
+
+        DROP TABLE portfolio_transactions;
+        ALTER TABLE portfolio_transactions_v2 RENAME TO portfolio_transactions;
+        """
+    )
+
+
+def init_db() -> None:
+    from app.db.auth_repo import purge_expired_tokens
+    from app.db.ledger_repo import (
+        backfill_equity_snapshots_from_sessions,
+        ensure_ledger_baseline_seeded,
+    )
+    from app.db.sessions_repo import purge_old_sessions
+
+    with get_db() as conn:
+        conn.execute("PRAGMA journal_mode = WAL;")
+        conn.execute("PRAGMA synchronous = NORMAL;")
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS portfolio_holdings (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ticker TEXT NOT NULL UNIQUE,
+                shares REAL NOT NULL,
+                avg_cost_usd REAL NOT NULL,
+                strategy_tag TEXT NOT NULL DEFAULT '',
+                notes TEXT DEFAULT '',
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS portfolio_transactions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                event_type TEXT NOT NULL DEFAULT 'BUY',
+                ticker TEXT NOT NULL DEFAULT '',
+                side TEXT NOT NULL DEFAULT 'BUY',
+                shares REAL NOT NULL DEFAULT 0.0,
+                price_usd REAL NOT NULL DEFAULT 0.0,
+                amount_usd REAL NOT NULL DEFAULT 0.0,
+                fee_usd REAL NOT NULL DEFAULT 0.0,
+                cash_delta_usd REAL NOT NULL DEFAULT 0.0,
+                resulting_cash_usd REAL NOT NULL DEFAULT 0.0,
+                resulting_shares REAL NOT NULL DEFAULT 0.0,
+                resulting_avg_cost_usd REAL NOT NULL DEFAULT 0.0,
+                avg_cost_at_sale_usd REAL NOT NULL DEFAULT 0.0,
+                realized_pnl_usd REAL NOT NULL DEFAULT 0.0,
+                strategy_tag TEXT NOT NULL DEFAULT '',
+                notes TEXT NOT NULL DEFAULT '',
+                had_holding_before INTEGER NOT NULL DEFAULT 0,
+                prev_shares REAL NOT NULL DEFAULT 0.0,
+                prev_avg_cost_usd REAL NOT NULL DEFAULT 0.0,
+                prev_strategy_tag TEXT NOT NULL DEFAULT '',
+                prev_notes TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS portfolio_equity_snapshots (
+                trading_date TEXT PRIMARY KEY,
+                total_capital_usd REAL NOT NULL,
+                market_value_usd REAL NOT NULL,
+                cash_usd REAL NOT NULL,
+                net_contributed_usd REAL NOT NULL,
+                unrealized_pnl_usd REAL NOT NULL,
+                realized_pnl_usd REAL NOT NULL,
+                dividends_usd REAL NOT NULL,
+                all_time_pnl_usd REAL NOT NULL,
+                all_time_return_pct REAL NOT NULL,
+                voo_price_usd REAL DEFAULT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS settings (
+                key TEXT PRIMARY KEY,
+                value_json TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS daily_sessions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                trading_date TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                usd_thb_rate_at_gen REAL NOT NULL,
+                macro_snapshot_json TEXT NOT NULL DEFAULT '{}',
+                portfolio_snapshot_json TEXT NOT NULL DEFAULT '[]',
+                ticker_summaries_json TEXT NOT NULL DEFAULT '[]',
+                overall_advice_markdown TEXT NOT NULL DEFAULT '',
+                model_used TEXT NOT NULL DEFAULT ''
+            );
+
+            CREATE TABLE IF NOT EXISTS chat_messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id INTEGER NOT NULL,
+                role TEXT NOT NULL CHECK(role IN ('system', 'user', 'assistant')),
+                channel TEXT NOT NULL CHECK(channel IN ('web', 'line', 'system')),
+                content TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY(session_id) REFERENCES daily_sessions(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS auth_sessions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                token_hash TEXT NOT NULL UNIQUE,
+                device_name TEXT NOT NULL DEFAULT 'Browser',
+                ip_address TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                last_seen_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS line_magic_tickets (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ticket_hash TEXT NOT NULL UNIQUE,
+                created_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                used INTEGER NOT NULL DEFAULT 0
+            );
+
+            CREATE TABLE IF NOT EXISTS ticker_news_snapshots (
+                ticker TEXT PRIMARY KEY,
+                sentiment TEXT NOT NULL DEFAULT 'NEUTRAL',
+                summary_bullets_json TEXT NOT NULL DEFAULT '[]',
+                key_takeaway TEXT NOT NULL DEFAULT '',
+                references_json TEXT NOT NULL DEFAULT '[]',
+                raw_articles_json TEXT NOT NULL DEFAULT '[]',
+                model_used TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS watchlist_items (
+                ticker TEXT PRIMARY KEY,
+                notes TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_daily_sessions_created_at ON daily_sessions(created_at);
+            CREATE INDEX IF NOT EXISTS idx_chat_messages_session_id ON chat_messages(session_id);
+            CREATE INDEX IF NOT EXISTS idx_auth_sessions_expires_at ON auth_sessions(expires_at);
+            """
+        )
+        _migrate_transactions_table(conn)
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_portfolio_tx_event_type ON portfolio_transactions(event_type);"
+        )
+
+        holding_cols = {
+            r["name"]
+            for r in conn.execute("PRAGMA table_info(portfolio_holdings)").fetchall()
+        }
+        if "strategy_tag" not in holding_cols:
+            conn.execute(
+                "ALTER TABLE portfolio_holdings ADD COLUMN strategy_tag TEXT NOT NULL DEFAULT ''"
+            )
+
+        for k, v in DEFAULT_SETTINGS.items():
+            conn.execute(
+                "INSERT OR IGNORE INTO settings (key, value_json) VALUES (?, ?)",
+                (k, json.dumps(v)),
+            )
+
+        le_row = conn.execute(
+            "SELECT value_json FROM settings WHERE key = 'line_enabled'"
+        ).fetchone()
+        lu_row = conn.execute(
+            "SELECT value_json FROM settings WHERE key = 'line_user_id'"
+        ).fetchone()
+        try:
+            le_val = json.loads(le_row["value_json"]) if le_row else False
+            lu_val = str(json.loads(lu_row["value_json"]) if lu_row else "").strip()
+            if le_val is True and not lu_val:
+                conn.execute(
+                    "UPDATE settings SET value_json = ? WHERE key = 'line_enabled'",
+                    (json.dumps(False),),
+                )
+        except Exception:
+            pass
+
+    ensure_ledger_baseline_seeded()
+    backfill_equity_snapshots_from_sessions()
+    sync_admin_password_from_env()
+    purge_old_sessions(days=7)
+    purge_expired_tokens()

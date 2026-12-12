@@ -550,6 +550,17 @@ def test_independent_news_store_and_decoupled_parsers():
     assert parsed_news[0]["sentiment"] == "BULLISH"
     assert parsed_news[0]["summary_bullets"][0] == "Alphabet launched new AI cloud chips with strong customer demand."
 
+    # 1b. Also verify 1-to-1 paired `items` format aligns summary_bullets[i] with references[i]
+    paired_json = (
+        '{"ticker_summaries": [{"ticker": "GOOGL", "sentiment": "BULLISH", '
+        '"key_takeaway": "Cloud momentum.", '
+        '"items": [{"bullet": "Alphabet unveiled new AI chips.", '
+        '"reference": {"title": "Alphabet unveils next-gen cloud AI chips", "source": "Reuters", "url": "https://reuters.com/googl-ai"}}]}]}'
+    )
+    parsed_paired = parse_news_summaries_ai_response(paired_json, ["GOOGL"], raw_articles)
+    assert parsed_paired[0]["summary_bullets"] == ["Alphabet unveiled new AI chips."]
+    assert parsed_paired[0]["references"][0]["url"] == "https://reuters.com/googl-ai"
+
     # 2. Save independently into ticker_news_snapshots without affecting daily_sessions
     saved = save_news_snapshots(
         summaries=parsed_news,
@@ -934,16 +945,22 @@ def test_required_strategy_tag_enforcement_and_ai_context():
         assert r_reclass.status_code == 200
         assert r_reclass.json()["holding"]["strategy_tag"] == "satellite"
 
-        # 5b. Available Cash / Dry Powder endpoint validates strictly (>= 0) & returns capital ratio
-        r_bad_cash = client.put("/api/portfolio/cash", json={"available_cash_usd": -100})
-        assert r_bad_cash.status_code == 422
+        # 5b. Cash Ledger DEPOSIT reconciles negative cash from prior BUYs & updates capital ratio
+        r_zero_dep = client.post(
+            "/api/portfolio/transactions",
+            json={"side": "DEPOSIT", "amount_usd": 0},
+        )
+        assert r_zero_dep.status_code == 400
 
-        r_good_cash = client.put("/api/portfolio/cash", json={"available_cash_usd": 2500.5})
-        assert r_good_cash.status_code == 200
-        assert r_good_cash.json()["available_cash_usd"] == 2500.5
-        port_sum = r_good_cash.json()["portfolio"]["summary"]
-        assert port_sum["available_cash_usd"] == 2500.5
-        assert port_sum["total_capital_usd"] >= 2500.5
+        r_dep = client.post(
+            "/api/portfolio/transactions",
+            json={"side": "DEPOSIT", "amount_usd": 4500.0, "notes": "Initial funding"},
+        )
+        assert r_dep.status_code == 200
+        port_sum = r_dep.json()["portfolio"]["summary"]
+        assert port_sum["is_cash_negative"] is False
+        assert port_sum["available_cash_usd"] > 0
+        assert port_sum["total_capital_usd"] >= port_sum["available_cash_usd"]
         assert port_sum["cash_pct_of_capital"] > 0
 
     # 6. Verify AI financial context packet includes Available Cash, Strategy Bucket Mix & per-stock tags
@@ -1641,3 +1658,173 @@ def test_live_sse_events_snapshot_and_broadcast_sync():
             os.environ.pop("OPENROUTER_API_KEY", None)
 
     asyncio.run(_run_sse_chat_flow())
+
+
+def test_unified_cash_ledger_realized_pnl_negative_alert_and_undo():
+    """
+    Verify Unified Asset & Cash Ledger accounting identity:
+    Total Capital (Stocks + Cash) == Net Contributed Capital + Unrealized P&L + Realized P&L + Dividends,
+    plus negative-cash invalid portfolio flag and lossless Undo Last Transaction.
+    """
+    with get_db() as conn:
+        conn.execute("DELETE FROM portfolio_holdings")
+        conn.execute("DELETE FROM portfolio_transactions")
+        conn.execute("DELETE FROM portfolio_equity_snapshots")
+        conn.execute("DELETE FROM settings WHERE key LIKE '_%' OR key = 'available_cash_usd'")
+    init_db()
+
+    with TestClient(app) as client:
+        # 1. Buy 10 AAPL @ $200 (+ $2 fee) BEFORE depositing cash -> allowed, flags negative cash (-$2002)
+        r_buy = client.post(
+            "/api/portfolio/transactions",
+            json={
+                "side": "BUY",
+                "ticker": "AAPL",
+                "shares": 10,
+                "price_usd": 200.0,
+                "fee_usd": 2.0,
+                "strategy_tag": "trade",
+                "notes": "Breakout swing",
+            },
+        )
+        assert r_buy.status_code == 200
+        sum1 = r_buy.json()["portfolio"]["summary"]
+        assert sum1["available_cash_usd"] == -2002.0
+        assert sum1["is_cash_negative"] is True
+        assert sum1["cash_deficit_usd"] == 2002.0
+
+        # 2. Register missing DEPOSIT of $3,000 -> cash becomes +$998.00, negative alert clears
+        r_dep = client.post(
+            "/api/portfolio/transactions",
+            json={"side": "DEPOSIT", "amount_usd": 3000.0, "notes": "Wire deposit"},
+        )
+        assert r_dep.status_code == 200
+        sum2 = r_dep.json()["portfolio"]["summary"]
+        assert sum2["available_cash_usd"] == 998.0
+        assert sum2["is_cash_negative"] is False
+        assert sum2["net_contributed_capital_usd"] == 3000.0
+
+        # 3. Sell 4 AAPL @ $230 (+ $1 fee): avg_cost was $200.20 -> realized P&L = (230 - 200.20)*4 - 1 = +$118.20
+        r_sell = client.post(
+            "/api/portfolio/transactions",
+            json={
+                "side": "SELL",
+                "ticker": "AAPL",
+                "shares": 4,
+                "price_usd": 230.0,
+                "fee_usd": 1.0,
+                "notes": "Trimmed into strength",
+            },
+        )
+        assert r_sell.status_code == 200
+        tx_res = r_sell.json()["transaction_result"]
+        assert round(tx_res["realized_pnl_usd"], 2) == 118.20
+        sum3 = r_sell.json()["portfolio"]["summary"]
+        # Cash: 998 + (4*230 - 1) = 998 + 919 = $1917.00
+        assert sum3["available_cash_usd"] == 1917.0
+        assert sum3["realized_pnl_usd"] == 118.20
+        assert sum3["closed_trade_stats"]["closed_count"] == 1
+        assert sum3["closed_trade_stats"]["win_count"] == 1
+        assert sum3["closed_trade_stats"]["win_rate_pct"] == 100.0
+        assert sum3["bucket_allocation"]["trade"]["realized_pnl_usd"] == 118.20
+
+        # 4. Log a $15.50 DIVIDEND and a $200 WITHDRAWAL
+        r_div = client.post(
+            "/api/portfolio/transactions",
+            json={"side": "DIVIDEND", "ticker": "AAPL", "amount_usd": 15.50},
+        )
+        assert r_div.status_code == 200
+        r_wd = client.post(
+            "/api/portfolio/transactions",
+            json={"side": "WITHDRAW", "amount_usd": 200.0},
+        )
+        assert r_wd.status_code == 200
+        sum4 = r_wd.json()["portfolio"]["summary"]
+        assert sum4["available_cash_usd"] == 1732.50
+        assert sum4["dividends_usd"] == 15.50
+        assert sum4["net_contributed_capital_usd"] == 2800.0
+        # Exact Accounting Identity check!
+        lhs = round(sum4["total_capital_usd"], 2)
+        rhs = round(
+            sum4["net_contributed_capital_usd"]
+            + sum4["total_unrealized_pnl_usd"]
+            + sum4["realized_pnl_usd"]
+            + sum4["dividends_usd"],
+            2,
+        )
+        assert abs(lhs - rhs) <= 0.02
+
+        # 5. Undo Last (undoes WITHDRAW $200) + Undo Last (undoes DIVIDEND $15.50) + Undo Last (undoes SELL 4 AAPL!)
+        u1 = client.delete("/api/portfolio/transactions/last")
+        assert u1.status_code == 200
+        assert u1.json()["portfolio"]["summary"]["available_cash_usd"] == 1932.50
+
+        u2 = client.delete("/api/portfolio/transactions/last")
+        assert u2.status_code == 200
+        assert u2.json()["portfolio"]["summary"]["dividends_usd"] == 0.0
+
+        u3 = client.delete("/api/portfolio/transactions/last")
+        assert u3.status_code == 200
+        port_after_undo = u3.json()["portfolio"]
+        assert port_after_undo["summary"]["available_cash_usd"] == 998.0
+        assert port_after_undo["summary"]["realized_pnl_usd"] == 0.0
+        aapl_holding = next(h for h in port_after_undo["holdings"] if h["ticker"] == "AAPL")
+        assert aapl_holding["shares"] == 10.0
+        assert round(aapl_holding["avg_cost_usd"], 2) == 200.20
+
+
+def test_v1_database_upgrade_migration_to_v2_ledger():
+    """Ensure existing v1 SQLite DBs (without event_type column) upgrade cleanly on init_db()."""
+    import sqlite3
+
+    v1_db = Path(_tmp_dir) / "legacy_v1_upgrade.db"
+    conn = sqlite3.connect(str(v1_db))
+    conn.executescript(
+        """
+        CREATE TABLE portfolio_holdings (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ticker TEXT NOT NULL UNIQUE,
+            shares REAL NOT NULL,
+            avg_cost_usd REAL NOT NULL,
+            strategy_tag TEXT NOT NULL DEFAULT '',
+            notes TEXT DEFAULT '',
+            updated_at TEXT NOT NULL
+        );
+        CREATE TABLE portfolio_transactions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ticker TEXT NOT NULL,
+            side TEXT NOT NULL CHECK(side IN ('BUY', 'SELL')),
+            shares REAL NOT NULL,
+            price_usd REAL NOT NULL,
+            resulting_shares REAL NOT NULL,
+            resulting_avg_cost_usd REAL NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE TABLE settings (
+            key TEXT PRIMARY KEY,
+            value_json TEXT NOT NULL
+        );
+        INSERT INTO portfolio_holdings (ticker, shares, avg_cost_usd, strategy_tag, notes, updated_at)
+        VALUES ('VOO', 3.0, 644.847, 'core', '', '2026-12-01T00:00:00+00:00');
+        INSERT INTO settings (key, value_json) VALUES ('available_cash_usd', '1738.64');
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    old_path = _db_mod.DB_PATH
+    try:
+        _db_mod.DB_PATH = v1_db
+        init_db()
+        from app.database import get_ledger_performance_stats
+
+        stats = get_ledger_performance_stats()
+        assert stats["available_cash_usd"] == 1738.64
+        assert stats["is_cash_negative"] is False
+        assert round(stats["net_contributed_capital_usd"], 2) == round(3 * 644.847 + 1738.64, 2)
+        dep = apply_transaction(side="DEPOSIT", amount_usd=261.36)
+        assert round(dep["new_cash_usd"], 2) == 2000.0
+    finally:
+        _db_mod.DB_PATH = old_path
+
+
