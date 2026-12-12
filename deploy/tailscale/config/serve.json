@@ -9,6 +9,12 @@
       "Handlers": {
         "/": {
           "Proxy": "http://127.0.0.1:8000"
+        },
+        "/cadvisor": {
+          "Proxy": "http://cadvisor:8080"
+        },
+        "/node-exporter": {
+          "Proxy": "http://host.docker.internal:9100"
         }
       }
     }

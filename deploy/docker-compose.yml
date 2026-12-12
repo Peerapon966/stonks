@@ -3,7 +3,7 @@ name: stonks
 services:
   tailscale:
     image: tailscale/tailscale:stable
-    container_name: stonks-tailscale
+    container_name: tailscale
     hostname: stonks
     restart: unless-stopped
     environment:
@@ -14,10 +14,12 @@ services:
     volumes:
       - ./tailscale/state:/var/lib/tailscale
       - ./tailscale/config:/config:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
 
-  app:
+  stonks:
     image: ${STONKS_IMAGE}
-    container_name: stonks-app
+    container_name: stonks
     pull_policy: always
     restart: unless-stopped
     network_mode: service:tailscale
@@ -41,11 +43,15 @@ services:
       - "/:/host:ro,rslave"
 
   cadvisor:
-    image: gcr.io/cadvisor/cadvisor:v0.55.1
+    image: ghcr.io/google/cadvisor:0.55.1
     container_name: cadvisor
     restart: unless-stopped
+    privileged: true
     volumes:
       - /:/rootfs:ro
-      - /var/run:/var/run:rw
+      - /var/run:/var/run:ro
       - /sys:/sys:ro
       - /var/lib/docker/:/var/lib/docker:ro
+      - /dev/disk/:/dev/disk:ro
+    devices:
+      - /dev/kmsg

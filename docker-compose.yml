@@ -3,7 +3,7 @@ name: stonks
 services:
   tailscale:
     image: tailscale/tailscale:stable
-    container_name: stonks-tailscale
+    container_name: tailscale
     hostname: stonks-local
     restart: unless-stopped
     environment:
@@ -15,9 +15,9 @@ services:
       - ./tailscale-state:/var/lib/tailscale
       - ./deploy/tailscale/config:/config:ro
 
-  app:
+  stonks:
     build: .
-    container_name: stonks-app
+    container_name: stonks
     restart: unless-stopped
     network_mode: service:tailscale
     depends_on:
