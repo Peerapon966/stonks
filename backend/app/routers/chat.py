@@ -2,8 +2,7 @@ import asyncio
 from datetime import datetime, timezone
 import logging
 import re
-import time
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 from urllib.parse import parse_qs
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
@@ -18,19 +17,17 @@ from app.database import (
     get_session_by_id,
     get_settings,
     is_session_chat_ready,
-    list_watchlist,
     preview_transaction,
     update_settings,
 )
 from app.plugins.line_plugin import line_plugin
 from app.routers.auth import require_auth
 from app.services.ai_advisor import (
-    SCOUT_OPPORTUNITIES_DIRECTIVE,
     ChatCancelledError,
     SessionConflictError,
+    build_scout_directive,
     cancel_active_chat_request,
     chat_with_advisor,
-    format_scout_candidate_block,
 )
 from app.services.concurrency import (
     BriefingInProgressError,
@@ -41,14 +38,8 @@ from app.services.concurrency import (
     unregister_chat_entry,
 )
 from app.services.event_notifier import dispatch_event_notification
-from app.services.market_data import (
-    SCOUT_SCAN_UNIVERSE,
-    fetch_news_for_ticker,
-    get_deep_catalysts_for_tickers,
-    get_quotes_for_tickers,
-    get_usd_thb_rate,
-    scan_trade_opportunities,
-)
+from app.services.market_data import get_usd_thb_rate
+from app.services.market_discovery import build_full_scout_dossier
 from app.services.pipeline import get_enriched_portfolio, run_daily_briefing_pipeline
 
 logger = logging.getLogger(__name__)
@@ -57,6 +48,10 @@ router = APIRouter(prefix="/api", tags=["chat"])
 
 TRADE_CMD_REGEX = re.compile(
     r"^(BUY|SELL)\s+([A-Za-z0-9.\-]+)\s+(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)(?:\s+(CORE|SATELLITE|TRADE))?$",
+    re.IGNORECASE,
+)
+CASH_CMD_REGEX = re.compile(
+    r"^(DEPOSIT|WITHDRAW)\s+(\d+(?:\.\d+)?)(?:\s+(.+))?$",
     re.IGNORECASE,
 )
 LINK_CMD_REGEX = re.compile(r"^LINK[-\s:]+(\d{6})$", re.IGNORECASE)
@@ -79,6 +74,11 @@ class CancelChatRequest(BaseModel):
 class ScoutOpportunitiesRequest(BaseModel):
     session_id: Optional[int] = None
     request_id: Optional[str] = Field(None, max_length=128)
+    focus: Optional[str] = Field(
+        "all",
+        max_length=32,
+        description="Scout focus lens: 'all' | 'core' | 'etf' | 'trades'",
+    )
 
 
 @router.post("/chat/cancel", dependencies=[Depends(require_auth)])
@@ -122,7 +122,10 @@ async def scout_opportunities_endpoint(
             detail="Opportunity Scout is already running in another session — syncing live here.",
         )
 
-    t_start = time.monotonic()
+    scout_focus = (payload.focus or "all").strip().lower()
+    if scout_focus not in ("all", "core", "etf", "trades"):
+        scout_focus = "all"
+
     scout_entry = register_chat_entry(
         session_id=target_session_id,
         channel="web",
@@ -134,134 +137,21 @@ async def scout_opportunities_endpoint(
     async def _build_scout_dossier() -> tuple[list[str], str, int, int, Dict[str, Any]]:
         settings = get_settings()
         finnhub_key = (settings.get("finnhub_api_key") or "").strip()
-
         port = await get_enriched_portfolio(force_refresh=False)
-        holdings = port["holdings"]
-        summary = port["summary"]
-        held_syms = [h["ticker"] for h in holdings]
-        held_set = {s.upper() for s in held_syms}
-
-        watchlist = list_watchlist()
-        watch_syms = [w["ticker"] for w in watchlist]
-        watch_notes = {w["ticker"].upper(): w.get("notes", "") for w in watchlist}
-
-        # 1. Enrich Watchlist tickers
-        watch_blocks: list[str] = []
-        if watch_syms:
-            w_quotes = await get_quotes_for_tickers(
-                tickers=watch_syms, finnhub_api_key=finnhub_key, force_refresh=False
-            )
-            w_qtypes = {s: (w_quotes.get(s) or {}).get("quote_type") for s in watch_syms}
-            w_deep = await get_deep_catalysts_for_tickers(tickers=watch_syms, quote_types=w_qtypes)
-            for sym in watch_syms:
-                q = dict(w_quotes.get(sym) or {})
-                dc = w_deep.get(sym) or {}
-                q["earnings_surprises"] = dc.get("earnings_surprises") or []
-                q["recent_analyst_actions"] = dc.get("recent_analyst_actions") or []
-                arts = await fetch_news_for_ticker(
-                    symbol=sym, finnhub_api_key=finnhub_key, max_articles=2
-                )
-                tag_lbl = "Watchlist (Already Held)" if sym.upper() in held_set else "Watchlist"
-                watch_blocks.append(
-                    format_scout_candidate_block(
-                        label=tag_lbl,
-                        ticker=sym,
-                        q=q,
-                        user_note=watch_notes.get(sym.upper(), ""),
-                        headlines=arts,
-                    )
-                )
-
-        # 2. Run Auto-Scanner excluding already held & watchlisted tickers
-        scanned = await scan_trade_opportunities(
-            exclude_tickers=held_syms + watch_syms, max_candidates=6
+        dossier_parts, display_prompt, watch_cnt, scan_cnt, scout_meta = await build_full_scout_dossier(
+            focus=scout_focus,
+            finnhub_key=finnhub_key,
+            port_data=port,
         )
-        scan_blocks: list[str] = []
-        for cand in scanned:
-            sym = cand["ticker"]
-            arts = await fetch_news_for_ticker(
-                symbol=sym, finnhub_api_key=finnhub_key, max_articles=2
-            )
-            scan_blocks.append(
-                format_scout_candidate_block(
-                    label="Market Scan",
-                    ticker=sym,
-                    q=cand.get("quant") or {},
-                    setup_type=cand.get("setup_type", ""),
-                    headlines=arts,
-                )
-            )
-
-        # 3. Assemble compact grounded Scout Dossier
-        cash_usd = float(summary.get("available_cash_usd") or 0.0)
-        cash_pct = float(summary.get("cash_pct_of_capital") or 0.0)
-        total_eq = float(summary.get("total_market_value_usd") or 0.0)
-        sector_weights: Dict[str, float] = {}
-        holding_lines = []
-        for h in holdings:
-            sec = (h.get("quant") or {}).get("sector") or "ETF/Other"
-            sector_weights[sec] = sector_weights.get(sec, 0.0) + float(h.get("weight_pct") or 0.0)
-            holding_lines.append(
-                f"{h['ticker']} ({(h.get('strategy_tag') or 'core').upper()}, {h['weight_pct']:.1f}%, P&L {h['unrealized_pnl_pct']:+.1f}%)"
-            )
-        sec_summary = ", ".join(
-            f"{k} {v:.0f}%" for k, v in sorted(sector_weights.items(), key=lambda x: -x[1])
-        )
-
-        dossier_parts = [
-            "# ON-DEMAND 1–3 MONTH OPPORTUNITY SCOUT DOSSIER",
-            f"- **Available Cash (Dry Powder):** ${cash_usd:,.2f} ({cash_pct:.1f}% of total capital; Equities: ${total_eq:,.2f})",
-            f"- **Current Holdings:** {', '.join(holding_lines) if holding_lines else 'None'}",
-            f"- **Current Sector Weights:** {sec_summary or 'N/A'}",
-            "",
-            f"## A. USER WATCHLIST CANDIDATES ({len(watch_blocks)})",
-            "\n\n".join(watch_blocks) if watch_blocks else "No tickers in Watchlist yet.",
-            "",
-            f"## B. AUTO-SCANNED US MARKET SETUPS ({len(scan_blocks)})",
-            "\n\n".join(scan_blocks)
-            if scan_blocks
-            else "Market scanner returned no setups right now.",
-            "",
-            "Please recommend the top 1–3 concrete 1–3 month Trade/Satellite opportunities from these live candidates, tailored to my holdings and cash balance.",
-        ]
-
-        scan_duration_ms = int((time.monotonic() - t_start) * 1000)
-        scanned_syms = [c["ticker"] for c in scanned]
-        scout_parts = []
-        if watch_syms:
-            scout_parts.append(f"Watchlist: {', '.join(watch_syms)}")
-        if scanned_syms:
-            scout_parts.append(f"Scanned: {', '.join(scanned_syms)}")
-        display_prompt = (
-            f"Scout 1–3 month trade opportunities ({' | '.join(scout_parts)})"
-            if scout_parts
-            else "Scout 1–3 month trade opportunities"
-        )
-        scout_meta = {
-            "universe_size": len(SCOUT_SCAN_UNIVERSE),
-            "data_prep_ms": scan_duration_ms,
-            "available_cash_usd": cash_usd,
-            "cash_pct_of_capital": cash_pct,
-            "watchlist_tickers": watch_syms,
-            "scanned_candidates": [
-                {
-                    "ticker": c["ticker"],
-                    "setup_type": c.get("setup_type", ""),
-                    "price": c.get("price", 0.0),
-                    "rsi_14": c.get("rsi_14"),
-                    "score": c.get("score"),
-                }
-                for c in scanned
-            ],
-        }
         logger.info(
-            "Scout dossier built in %dms (watchlist=%s, scanned=%s, cash=$%.2f)",
-            scan_duration_ms,
-            watch_syms,
-            scanned_syms,
-            cash_usd,
+            "Scout dossier (%s) built in %dms (watchlist=%s, etfs=%s, core=%s)",
+            scout_focus,
+            scout_meta.get("data_prep_ms", 0),
+            scout_meta.get("watchlist_tickers"),
+            scout_meta.get("etf_candidates"),
+            scout_meta.get("core_candidates"),
         )
-        return dossier_parts, display_prompt, len(watch_blocks), len(scan_blocks), scout_meta
+        return dossier_parts, display_prompt, watch_cnt, scan_cnt, scout_meta
 
     async def _watch_prep_disconnect() -> bool:
         while True:
@@ -308,7 +198,7 @@ async def scout_opportunities_endpoint(
             session_id=target_session_id,
             user_message="\n".join(dossier_parts),
             display_user_message=display_prompt,
-            extra_system_instruction=SCOUT_OPPORTUNITIES_DIRECTIVE,
+            extra_system_instruction=build_scout_directive(scout_focus),
             channel="web",
             is_disconnected_cb=request.is_disconnected,
             request_id=payload.request_id,
@@ -415,17 +305,27 @@ async def _format_portfolio_for_line() -> str:
     fx = float(port["fx"]["rate"])
     s = port["summary"]
     holdings = port["holdings"]
+    cash_usd = float(s.get("available_cash_usd", 0.0))
 
     lines = [
         "📊 STONKS LIVE PORTFOLIO",
-        f"💰 Equities: ${s['total_market_value_usd']:,.2f} (฿{s['total_market_value_thb']:,.0f})",
-        f"🏦 Dry Powder (Cash): ${s.get('available_cash_usd', 0.0):,.2f} ({s.get('cash_pct_of_capital', 0.0):.1f}% of capital)",
-        f"💵 Net Cost: ${s['total_net_cost_usd']:,.2f} (฿{s['total_net_cost_thb']:,.0f})",
-        f"📈 Total P&L: ${s['total_unrealized_pnl_usd']:+,.2f} ({s['total_unrealized_pnl_pct']:+.2f}%)",
-        f"⚡ 1D Change: ${s['total_day_change_usd']:+,.2f} ({s['total_day_change_pct']:+.2f}%)",
-        f"💱 FX: 1 USD = {fx:.2f} THB",
-        "────────────────────",
+        f"💼 Total Capital: ${s.get('total_capital_usd', 0.0):,.2f} (฿{s.get('total_capital_thb', 0.0):,.0f})",
+        f"💰 Equities: ${s['total_market_value_usd']:,.2f}",
+        f"🏦 Cash: ${cash_usd:,.2f} ({s.get('cash_pct_of_capital', 0.0):.1f}% of capital)",
     ]
+    if s.get("is_cash_negative"):
+        lines.append(
+            f"⚠️ INVALID CASH (-${s.get('cash_deficit_usd', 0.0):,.2f}): Register a DEPOSIT to reconcile!"
+        )
+    lines.extend(
+        [
+            f"🏆 All-Time P&L: ${s.get('all_time_pnl_usd', 0.0):+,.2f} ({s.get('all_time_return_pct', 0.0):+.2f}%)",
+            f"   Open: ${s['total_unrealized_pnl_usd']:+,.2f} | Realized: ${s.get('realized_pnl_usd', 0.0):+,.2f}",
+            f"⚡ 1D Change: ${s['total_day_change_usd']:+,.2f} ({s['total_day_change_pct']:+.2f}%)",
+            f"💱 FX: 1 USD = {fx:.2f} THB",
+            "────────────────────",
+        ]
+    )
     if not holdings:
         lines.append("Your portfolio is empty. Tap 'Update Port' (!trade) to add holdings.")
     else:
@@ -516,6 +416,8 @@ async def line_webhook_endpoint(
                 action = "open_trade_form"
             elif low_txt in ("!run", "/run", "action=run_briefing"):
                 action = "run_briefing"
+            elif low_txt in ("!scout", "/scout", "!diversify", "/diversify", "action=scout"):
+                action = "scout_ideas"
 
         # 3. Handle Rich Menu & Postback Actions
         if action == "view_port":
@@ -570,12 +472,24 @@ async def line_webhook_endpoint(
                     if calc.get("strategy_tag")
                     else ""
                 )
+                pnl_line = (
+                    f"• Realized P&L: ${calc['realized_pnl_usd']:+,.2f}\n"
+                    if calc["event_type"] == "SELL"
+                    else ""
+                )
+                cash_warn = (
+                    "\n⚠️ Cash balance is negative — register a DEPOSIT to reconcile."
+                    if calc.get("is_cash_negative")
+                    else ""
+                )
                 await dispatch_event_notification(
                     event_id="portfolio_updated",
                     title=f"LINE Trade Confirmed: {calc['side']} {calc['ticker']}",
                     details=(
                         f"• Order: {calc['side']} {calc['transaction_shares']} {calc['ticker']} @ ${calc['transaction_price_usd']:,.2f}\n"
                         f"{tag_line}"
+                        f"{pnl_line}"
+                        f"• Cash Balance: ${calc['new_cash_usd']:,.2f}\n"
                         f"• New Net Holding: {calc['new_shares']} sh @ ${calc['new_avg_cost_usd']:,.4f} avg (${calc['new_net_cost_usd']:,.2f})"
                     ),
                 )
@@ -586,9 +500,10 @@ async def line_webhook_endpoint(
                         f"✅ PORTFOLIO UPDATED ({calc['ticker']})\n"
                         f"• Trade: {calc['side']} {calc['transaction_shares']} sh @ ${calc['transaction_price_usd']:,.2f}\n"
                         f"{tag_line}"
+                        f"{pnl_line}"
                         f"• New Net Shares: {calc['new_shares']}\n"
                         f"• New Avg Cost: ${calc['new_avg_cost_usd']:,.4f}/sh\n"
-                        f"• New Net Cost: ${calc['new_net_cost_usd']:,.2f}"
+                        f"• Resulting Cash: ${calc['new_cash_usd']:,.2f}{cash_warn}"
                     ),
                 )
             except Exception as exc:
@@ -604,6 +519,42 @@ async def line_webhook_endpoint(
                 sender_uid,
                 "❌ Trade cancelled. No changes were made to your portfolio.",
             )
+            processed += 1
+            continue
+
+        if action == "scout_ideas":
+            latest = get_latest_session(channel="line")
+            if not latest or not is_session_chat_ready(latest):
+                await line_plugin.send_chat_reply(
+                    reply_token=reply_token,
+                    user_id=sender_uid,
+                    text="Run a daily briefing first (!run) so Opportunity Scout has your full portfolio context.",
+                )
+            else:
+                try:
+                    finnhub_key = (settings.get("finnhub_api_key") or "").strip()
+                    dossier_parts, display_prompt, _, _, _ = await build_full_scout_dossier(
+                        focus="all", finnhub_key=finnhub_key
+                    )
+                    scout_res = await chat_with_advisor(
+                        session_id=latest["id"],
+                        user_message="\n".join(dossier_parts),
+                        display_user_message=display_prompt,
+                        extra_system_instruction=build_scout_directive("all"),
+                        channel="line",
+                        mode="scout",
+                    )
+                    await line_plugin.send_chat_reply(
+                        reply_token=reply_token,
+                        user_id=sender_uid,
+                        text=scout_res["assistant_message"]["content"],
+                    )
+                except Exception as exc:
+                    await line_plugin.send_chat_reply(
+                        reply_token=reply_token,
+                        user_id=sender_uid,
+                        text=f"⚠️ Could not run Market Scout right now: {exc}",
+                    )
             processed += 1
             continue
 
@@ -630,8 +581,34 @@ async def line_webhook_endpoint(
             processed += 1
             continue
 
-        # 4. Check Regex Trade Command ("BUY MELI 0.25 2010" or "BUY NVDA 2 140 CORE")
+        # 4. Check Regex Cash / Trade Commands ("DEPOSIT 500", "BUY MELI 0.25 2010", "BUY NVDA 2 140 CORE")
         if ev_type == "text":
+            cash_match = CASH_CMD_REGEX.match(text)
+            if cash_match:
+                ev_str, amt_str, note_str = cash_match.groups()
+                try:
+                    calc = apply_transaction(
+                        side=ev_str.upper(),
+                        amount_usd=float(amt_str),
+                        notes=(note_str or "").strip(),
+                    )
+                    broadcast_event("portfolio_updated", {"reason": "line_cash", "ticker": "CASH"})
+                    await line_plugin.send_chat_reply(
+                        reply_token,
+                        sender_uid,
+                        (
+                            f"✅ CASH LEDGER UPDATED\n"
+                            f"• Event: {calc['event_type']} ${calc['amount_usd']:,.2f}\n"
+                            f"• Resulting Cash: ${calc['new_cash_usd']:,.2f}"
+                        ),
+                    )
+                except ValueError as exc:
+                    await line_plugin.send_chat_reply(
+                        reply_token, sender_uid, f"⚠️ Cash Ledger Error: {exc}"
+                    )
+                processed += 1
+                continue
+
             trade_match = TRADE_CMD_REGEX.match(text)
             if trade_match:
                 side_str, ticker_str, shares_str, price_str, tag_str = trade_match.groups()

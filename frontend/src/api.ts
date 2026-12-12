@@ -1,337 +1,31 @@
-export type Currency = 'USD' | 'THB';
-export type StrategyTag = 'core' | 'satellite' | 'trade';
-
-export const STRATEGY_TAG_META: Record<
+import {
+  AppSettings,
+  AuthSessionItem,
+  ChatMessage,
+  DailySession,
+  EquitySnapshotPoint,
+  FxInfo,
+  HoldingItem,
+  LedgerEventType,
+  LiveServerEvent,
+  NewsFeedResponse,
+  OpenRouterModel,
+  PortfolioSummary,
+  RegisteredChannelItem,
+  SchedulerStatus,
+  ScoutFocus,
+  SearchResultItem,
+  SessionListItem,
   StrategyTag,
-  {
-    id: StrategyTag;
-    label: string;
-    shortLabel: string;
-    horizon: string;
-    badgeClass: string;
-    activeClass: string;
-    barClass: string;
-    dotClass: string;
-    textClass: string;
-  }
-> = {
-  core: {
-    id: 'core',
-    label: 'Core',
-    shortLabel: 'CORE',
-    horizon: 'Long-Term',
-    badgeClass: 'bg-sky-500/15 text-sky-300 border-sky-500/35',
-    activeClass: 'bg-sky-500/20 text-sky-200 border-sky-400/70 shadow-sm',
-    barClass: 'bg-sky-400',
-    dotClass: 'bg-sky-400',
-    textClass: 'text-sky-400/90',
-  },
-  satellite: {
-    id: 'satellite',
-    label: 'Satellite',
-    shortLabel: 'SATELLITE',
-    horizon: 'Medium-Term',
-    badgeClass: 'bg-violet-500/15 text-violet-300 border-violet-500/35',
-    activeClass: 'bg-violet-500/20 text-violet-200 border-violet-400/70 shadow-sm',
-    barClass: 'bg-violet-400',
-    dotClass: 'bg-violet-400',
-    textClass: 'text-violet-400/90',
-  },
-  trade: {
-    id: 'trade',
-    label: 'Trade',
-    shortLabel: 'TRADE',
-    horizon: 'Short-Term',
-    badgeClass: 'bg-amber-500/15 text-amber-300 border-amber-500/35',
-    activeClass: 'bg-amber-500/20 text-amber-200 border-amber-400/70 shadow-sm',
-    barClass: 'bg-amber-400',
-    dotClass: 'bg-amber-400',
-    textClass: 'text-amber-400/90',
-  },
-};
+  SupportedEventItem,
+  TickerSearchResult,
+  TransactionPreview,
+  TransactionRecord,
+  WatchlistItem,
+} from './types';
 
-export interface WatchlistItem {
-  ticker: string;
-  notes: string;
-  created_at: string;
-  current_price_usd?: number;
-  day_change_pct?: number;
-  rsi_14?: number | null;
-}
-
-export const STRATEGY_TAG_LIST: StrategyTag[] = ['core', 'satellite', 'trade'];
-
-export function isValidStrategyTag(val: string | null | undefined): val is StrategyTag {
-  return val === 'core' || val === 'satellite' || val === 'trade';
-}
-
-export interface FxInfo {
-  rate: number;
-  updated_at: string | null;
-  source: string;
-}
-
-export interface TickerSearchResult {
-  symbol: string;
-  name: string;
-  exchange: string;
-  type: string;
-}
-
-export interface TickerQuant {
-  ticker: string;
-  price: number;
-  prev_close: number;
-  change_1d_usd: number;
-  change_1d_pct: number;
-  change_5d_pct?: number | null;
-  change_1m_pct?: number | null;
-  high_52w?: number | null;
-  low_52w?: number | null;
-  pct_from_52w_high?: number | null;
-  sma_50?: number | null;
-  sma_200?: number | null;
-  rsi_14?: number | null;
-  rel_volume?: number | null;
-  next_earnings_date?: string | null;
-  days_until_earnings?: number | null;
-  forward_pe?: number | null;
-  target_mean_price?: number | null;
-  target_low_price?: number | null;
-  target_high_price?: number | null;
-  recommendation_key?: string | null;
-}
-
-export interface HoldingItem {
-  id: number;
-  ticker: string;
-  shares: number;
-  avg_cost_usd: number;
-  net_cost_usd: number;
-  strategy_tag: StrategyTag | '';
-  notes: string;
-  updated_at: string;
-  current_price_usd: number;
-  day_change_usd: number;
-  day_change_pct: number;
-  market_value_usd: number;
-  unrealized_pnl_usd: number;
-  unrealized_pnl_pct: number;
-  weight_pct: number;
-  quant?: TickerQuant;
-}
-
-export interface BucketAllocationEntry {
-  count: number;
-  market_value_usd: number;
-  weight_pct: number;
-}
-
-export interface PortfolioSummary {
-  total_market_value_usd: number;
-  total_market_value_thb: number;
-  total_net_cost_usd: number;
-  total_net_cost_thb: number;
-  total_unrealized_pnl_usd: number;
-  total_unrealized_pnl_thb: number;
-  total_unrealized_pnl_pct: number;
-  total_day_change_usd: number;
-  total_day_change_thb: number;
-  total_day_change_pct: number;
-  holding_count: number;
-  bucket_allocation?: Record<StrategyTag, BucketAllocationEntry>;
-  available_cash_usd?: number;
-  available_cash_thb?: number;
-  total_capital_usd?: number;
-  total_capital_thb?: number;
-  cash_pct_of_capital?: number;
-}
-
-export interface TransactionRecord {
-  id: number;
-  ticker: string;
-  side: 'BUY' | 'SELL';
-  shares: number;
-  price_usd: number;
-  resulting_shares: number;
-  resulting_avg_cost_usd: number;
-  created_at: string;
-}
-
-export interface TransactionPreview {
-  ticker: string;
-  side: 'BUY' | 'SELL';
-  transaction_shares: number;
-  transaction_price_usd: number;
-  old_shares: number;
-  old_avg_cost_usd: number;
-  old_net_cost_usd: number;
-  new_shares: number;
-  new_avg_cost_usd: number;
-  new_net_cost_usd: number;
-}
-
-export interface NewsReference {
-  title: string;
-  source: string;
-  url: string;
-}
-
-export interface TickerNewsSummary {
-  ticker: string;
-  sentiment: 'BULLISH' | 'BEARISH' | 'NEUTRAL' | 'MIXED' | string;
-  summary_bullets: string[];
-  key_takeaway?: string;
-  references: NewsReference[];
-  updated_at?: string | null;
-}
-
-export interface NewsFeedResponse {
-  updated_at: string | null;
-  model_used: string;
-  items: TickerNewsSummary[];
-}
-
-export interface ChatMessage {
-  id: number;
-  session_id: number;
-  role: 'user' | 'assistant';
-  channel: 'web' | 'line';
-  content: string;
-  created_at: string;
-}
-
-export interface DailySession {
-  id: number;
-  trading_date: string;
-  created_at: string;
-  usd_thb_rate_at_gen: number;
-  macro_snapshot: Record<string, { label: string; price: number; change_1d_pct: number }>;
-  portfolio_snapshot: HoldingItem[];
-  ticker_summaries: TickerNewsSummary[];
-  overall_advice_markdown: string;
-  model_used: string;
-  chat_ready?: boolean;
-  messages: ChatMessage[];
-}
-
-export interface SessionListItem {
-  id: number;
-  trading_date: string;
-  created_at: string;
-  model_used: string;
-  overall_advice_preview: string;
-  message_count: number;
-}
-
-export interface SearchResultItem {
-  session_id: number;
-  trading_date: string;
-  created_at: string;
-  model_used: string;
-  advice_snippet: string;
-  matching_messages: ChatMessage[];
-}
-
-export interface MarketScheduleConfig {
-  enabled: boolean;
-  offset_minutes: number;
-}
-
-export interface MarketSchedulerStatus {
-  id: string;
-  name: string;
-  market_timezone: string;
-  open_time_local: string;
-  enabled: boolean;
-  offset_minutes: number;
-  wraps_previous_day: boolean;
-  day_of_week: string;
-  trigger_market_time: string;
-  next_market_open_iso: string | null;
-  next_market_open_localized: string | null;
-  next_run_iso: string | null;
-  next_run_localized: string | null;
-  next_run_market_tz: string | null;
-}
-
-export interface SchedulerStatus {
-  enabled: boolean;
-  minutes_before_open: number;
-  user_timezone: string;
-  ny_cron_time: string;
-  next_run_ny: string | null;
-  next_run_localized: string | null;
-  next_run_iso: string | null;
-  markets?: MarketSchedulerStatus[];
-}
-
-export interface SupportedEventItem {
-  id: string;
-  label: string;
-  description: string;
-}
-
-export interface PluginConfigField {
-  key: keyof AppSettings | string;
-  label: string;
-  type: 'text' | 'password' | 'url';
-  placeholder?: string;
-}
-
-export interface RegisteredChannelItem {
-  id: string;
-  label: string;
-  description?: string;
-  configured: boolean;
-  server_ready?: boolean;
-  enabled_setting_key?: keyof AppSettings | string;
-  commands_hint?: string[];
-  supports_account_link_code?: boolean;
-  link_command_prefix?: string;
-  fields?: PluginConfigField[];
-}
-
-export interface AuthSessionItem {
-  id: number;
-  device_name: string;
-  ip_address: string;
-  created_at: string;
-  last_seen_at: string;
-  expires_at: string;
-  is_current?: boolean;
-}
-
-export type InvestorLevel = 'beginner' | 'intermediate' | 'pro';
-
-export interface AppSettings {
-  ai_flagship_model: string;
-  ai_news_model: string;
-  enable_reasoning: boolean;
-  investor_level: InvestorLevel;
-  custom_advisor_prompt: string;
-  line_user_id: string;
-  line_enabled: boolean;
-  display_currency: Currency;
-  user_timezone: string;
-  market_schedules: Record<string, MarketScheduleConfig>;
-  event_notifications_enabled: boolean;
-  event_channels: string[];
-  subscribed_events: string[];
-  ai_server_ready?: boolean;
-  line_link_code?: string;
-  line_link_code_expires_at?: string;
-}
-
-export interface OpenRouterModel {
-  id: string;
-  name: string;
-  context_length: number;
-  prompt_price_per_m: number;
-  completion_price_per_m: number;
-  supports_reasoning: boolean;
-  is_priority: boolean;
-}
+export * from './types';
+export * from './utils/format';
 
 const TOKEN_STORAGE_KEY = 'stonks_auth_token';
 
@@ -383,7 +77,11 @@ async function requestJson<T>(url: string, options?: RequestInit): Promise<T> {
     headers,
   });
 
-  if (res.status === 401 && !url.includes('/api/auth/login') && !url.includes('/api/auth/status')) {
+  if (
+    res.status === 401 &&
+    !url.includes('/api/auth/login') &&
+    !url.includes('/api/auth/status')
+  ) {
     setStoredAuthToken(null);
     window.dispatchEvent(new CustomEvent('stonks:unauthorized'));
   }
@@ -410,6 +108,26 @@ async function requestJson<T>(url: string, options?: RequestInit): Promise<T> {
     throw new ApiHttpError(errMsg, res.status);
   }
   return res.json();
+}
+
+export interface PortfolioPayloadResponse {
+  fx: FxInfo;
+  summary: PortfolioSummary;
+  holdings: HoldingItem[];
+  watchlist?: WatchlistItem[];
+  equity_history?: EquitySnapshotPoint[];
+  recent_transactions?: TransactionRecord[];
+}
+
+export interface LedgerTransactionInput {
+  side: Exclude<LedgerEventType, 'INIT'>;
+  ticker?: string;
+  shares?: number;
+  price_usd?: number;
+  amount_usd?: number;
+  fee_usd?: number;
+  strategy_tag?: StrategyTag;
+  notes?: string;
 }
 
 export const api = {
@@ -459,9 +177,10 @@ export const api = {
   },
 
   logoutAllDevices: async () => {
-    const res = await requestJson<{ ok: boolean; revoked_count: number }>('/api/auth/logout-all', {
-      method: 'POST',
-    });
+    const res = await requestJson<{ ok: boolean; revoked_count: number }>(
+      '/api/auth/logout-all',
+      { method: 'POST' }
+    );
     setStoredAuthToken(null);
     return res;
   },
@@ -475,51 +194,44 @@ export const api = {
       { method: 'DELETE' }
     ),
 
-  // Portfolio & Ticker Search
+  // Portfolio, Cash & Asset Ledger
   getPortfolio: (forceRefresh = false) =>
-    requestJson<{
-      fx: FxInfo;
-      summary: PortfolioSummary;
-      holdings: HoldingItem[];
-      watchlist?: WatchlistItem[];
-      recent_transactions: TransactionRecord[];
-    }>(`/api/portfolio?force_refresh=${forceRefresh}`),
-
-  getFxRate: (forceRefresh = false) =>
-    requestJson<FxInfo>(`/api/portfolio/fx?force_refresh=${forceRefresh}`),
+    requestJson<PortfolioPayloadResponse & { recent_transactions: TransactionRecord[] }>(
+      `/api/portfolio?force_refresh=${forceRefresh}`
+    ),
 
   searchTickers: (q: string) =>
     requestJson<{ query: string; results: TickerSearchResult[] }>(
       `/api/portfolio/tickers/search?q=${encodeURIComponent(q)}`
     ),
 
-  previewTransaction: (payload: {
-    ticker: string;
-    side: 'BUY' | 'SELL';
-    shares: number;
-    price_usd: number;
-    strategy_tag?: StrategyTag;
-  }) =>
+  previewTransaction: (payload: LedgerTransactionInput) =>
     requestJson<TransactionPreview>('/api/portfolio/transactions/preview', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
 
-  submitTransaction: (payload: {
-    ticker: string;
-    side: 'BUY' | 'SELL';
-    shares: number;
-    price_usd: number;
-    strategy_tag?: StrategyTag;
-    notes?: string;
-  }) =>
+  submitTransaction: (payload: LedgerTransactionInput) =>
     requestJson<{
       transaction_result: TransactionPreview;
-      portfolio: { fx: FxInfo; summary: PortfolioSummary; holdings: HoldingItem[] };
+      portfolio: PortfolioPayloadResponse;
       recent_transactions: TransactionRecord[];
     }>('/api/portfolio/transactions', {
       method: 'POST',
       body: JSON.stringify(payload),
+    }),
+
+  undoLastTransaction: () =>
+    requestJson<{
+      undone_result: {
+        undone_transaction: TransactionRecord;
+        restored_cash_usd: number;
+        is_cash_negative: boolean;
+      };
+      portfolio: PortfolioPayloadResponse;
+      recent_transactions: TransactionRecord[];
+    }>('/api/portfolio/transactions/last', {
+      method: 'DELETE',
     }),
 
   overrideHolding: (
@@ -534,7 +246,7 @@ export const api = {
   ) =>
     requestJson<{
       holding: HoldingItem;
-      portfolio: { fx: FxInfo; summary: PortfolioSummary; holdings: HoldingItem[] };
+      portfolio: PortfolioPayloadResponse;
     }>(`/api/portfolio/holdings/${encodeURIComponent(ticker)}`, {
       method: 'PUT',
       body: JSON.stringify(payload),
@@ -543,18 +255,9 @@ export const api = {
   deleteHolding: (ticker: string) =>
     requestJson<{
       deleted: boolean;
-      portfolio: { fx: FxInfo; summary: PortfolioSummary; holdings: HoldingItem[] };
+      portfolio: PortfolioPayloadResponse;
     }>(`/api/portfolio/holdings/${encodeURIComponent(ticker)}`, {
       method: 'DELETE',
-    }),
-
-  updateAvailableCash: (available_cash_usd: number) =>
-    requestJson<{
-      available_cash_usd: number;
-      portfolio: { fx: FxInfo; summary: PortfolioSummary; holdings: HoldingItem[] };
-    }>('/api/portfolio/cash', {
-      method: 'PUT',
-      body: JSON.stringify({ available_cash_usd }),
     }),
 
   // Watchlist ("Radar")
@@ -605,12 +308,9 @@ export const api = {
       recent_sessions: SessionListItem[];
       current_trading_date?: string;
       scheduler: SchedulerStatus;
-    }>(
-      `/api/briefing/run?send_notification=${sendNotification}&refresh_news=${refreshNews}`,
-      {
-        method: 'POST',
-      }
-    ),
+    }>(`/api/briefing/run?send_notification=${sendNotification}&refresh_news=${refreshNews}`, {
+      method: 'POST',
+    }),
 
   // Web Chat
   sendChatMessage: (
@@ -643,7 +343,8 @@ export const api = {
   scoutOpportunities: (
     sessionId?: number,
     signal?: AbortSignal,
-    requestId?: string
+    requestId?: string,
+    focus: ScoutFocus = 'all'
   ) =>
     requestJson<{
       session_id: number;
@@ -657,6 +358,7 @@ export const api = {
       body: JSON.stringify({
         session_id: sessionId,
         request_id: requestId,
+        focus,
       }),
       signal,
     }),
@@ -669,7 +371,7 @@ export const api = {
       method: 'DELETE',
     }),
 
-  // Settings, Models, LINE Plugin & Link Code
+  // Settings, Models & Notification Plugins
   getSettings: () =>
     requestJson<{
       settings: AppSettings;
@@ -707,123 +409,7 @@ export const api = {
       `/api/settings/plugins/${encodeURIComponent(pluginId)}/link-code`,
       { method: 'POST' }
     ),
-
-  testLineNotification: () =>
-    requestJson<{ ok: boolean; error?: string }>('/api/settings/line/test', {
-      method: 'POST',
-    }),
-
-  generateLineLinkCode: () =>
-    requestJson<{ code: string; expires_at: string }>('/api/settings/line/link-code', {
-      method: 'POST',
-    }),
 };
-
-export function formatMoney(amountUsd: number, currency: Currency, fxRate: number): string {
-  const val = currency === 'THB' ? amountUsd * fxRate : amountUsd;
-  const symbol = currency === 'THB' ? '฿' : '$';
-  return `${symbol}${val.toLocaleString(undefined, {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })}`;
-}
-
-export function formatTimeInTz(
-  isoString: string | null | undefined,
-  timeZone: string = 'UTC'
-): string {
-  if (!isoString) return '';
-  try {
-    return new Intl.DateTimeFormat('en-GB', {
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-      timeZone: timeZone || 'UTC',
-    }).format(new Date(isoString));
-  } catch {
-    return new Date(isoString).toISOString().slice(11, 16);
-  }
-}
-
-export function formatDateTimeInTz(
-  isoString: string | null | undefined,
-  timeZone: string = 'UTC'
-): string {
-  if (!isoString) return '';
-  const tz = timeZone || 'UTC';
-  try {
-    const formatted = new Intl.DateTimeFormat('en-CA', {
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-      timeZone: tz,
-    }).format(new Date(isoString));
-    return `${formatted} (${tz})`;
-  } catch {
-    return `${new Date(isoString).toISOString().slice(0, 16).replace('T', ' ')} (UTC)`;
-  }
-}
-
-export interface WebSessionChatState {
-  session_id: number;
-  active_request_id: string | null;
-  active_mode?: 'chat' | 'scout' | string | null;
-  queued_request_ids: string[];
-  scouting_prep?: boolean;
-  scouting_active?: boolean;
-}
-
-export interface LiveBriefingState {
-  running: boolean;
-  trading_date: string | null;
-  refresh_news: boolean;
-  source: string | null;
-}
-
-export type LiveServerEvent =
-  | {
-      type: 'snapshot';
-      briefing: LiveBriefingState;
-      news_refreshing: boolean;
-      web_chats: Record<string, WebSessionChatState>;
-    }
-  | ({ type: 'briefing_status' } & LiveBriefingState)
-  | {
-      type: 'briefing_completed';
-      trading_date: string;
-      source: string;
-      refreshed_news: boolean;
-      session_id: number | null;
-    }
-  | { type: 'news_status'; running: boolean }
-  | { type: 'news_completed'; count?: number }
-  | ({ type: 'chat_state' } & WebSessionChatState)
-  | {
-      type: 'chat_session_updated';
-      session_id: number;
-      reason: 'turn_committed' | 'turn_deleted' | string;
-      completed_request_id: string | null;
-      session: DailySession;
-    }
-  | {
-      type: 'portfolio_updated';
-      reason?: string;
-      ticker?: string;
-    }
-  | {
-      type: 'settings_updated';
-      settings: AppSettings;
-      scheduler: SchedulerStatus;
-    }
-  | {
-      type: 'auth_sessions_changed';
-      reason?: string;
-      revoked_session_id?: number | null;
-      revoked_all?: boolean;
-    };
 
 export function connectLiveEvents(
   onEvent: (evt: LiveServerEvent, isReconnect: boolean) => void
@@ -946,16 +532,4 @@ export function connectLiveEvents(
       ws = null;
     }
   };
-}
-
-export function isSessionChatReady(session: DailySession | null | undefined): boolean {
-  if (!session) return false;
-  if (typeof session.chat_ready === 'boolean') return session.chat_ready;
-  const advice = (session.overall_advice_markdown || '').trim();
-  const model = (session.model_used || '').trim().toLowerCase();
-  if (!advice || !model) return false;
-  if (model.includes('no api key') || model.includes('quantitative-fallback') || model.endsWith('(error)')) {
-    return false;
-  }
-  return true;
 }

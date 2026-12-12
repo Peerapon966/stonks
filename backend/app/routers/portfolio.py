@@ -1,4 +1,3 @@
-import math
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -14,7 +13,7 @@ from app.database import (
     list_watchlist,
     override_holding,
     preview_transaction,
-    update_settings,
+    undo_last_transaction,
     upsert_watchlist_item,
 )
 from app.routers.auth import require_auth
@@ -31,12 +30,14 @@ router = APIRouter(
 
 
 class TransactionPayload(BaseModel):
-    ticker: str = Field(..., min_length=1, max_length=15)
-    side: str = Field(..., pattern="^(?i)(BUY|SELL)$")
-    shares: float = Field(..., gt=0)
-    price_usd: float = Field(..., ge=0)
+    side: str = Field(..., pattern="^(?i)(BUY|SELL|DEPOSIT|WITHDRAW|DIVIDEND)$")
+    ticker: str = Field("", max_length=15)
+    shares: float = Field(0.0, ge=0)
+    price_usd: float = Field(0.0, ge=0)
+    amount_usd: Optional[float] = Field(None, ge=0)
+    fee_usd: float = Field(0.0, ge=0)
     strategy_tag: Optional[str] = None
-    notes: Optional[str] = None
+    notes: Optional[str] = Field(None, max_length=300)
 
 
 class HoldingOverridePayload(BaseModel):
@@ -45,10 +46,6 @@ class HoldingOverridePayload(BaseModel):
     net_cost_usd: Optional[float] = Field(None, ge=0)
     strategy_tag: Optional[str] = None
     notes: Optional[str] = None
-
-
-class CashBalancePayload(BaseModel):
-    available_cash_usd: float = Field(..., ge=0, le=1_000_000_000)
 
 
 class WatchlistItemPayload(BaseModel):
@@ -61,7 +58,7 @@ async def get_portfolio_endpoint(
     force_refresh: bool = Query(False, description="Force refresh 2-min FX & quote cache"),
 ) -> Dict[str, Any]:
     port = await get_enriched_portfolio(force_refresh=force_refresh)
-    port["recent_transactions"] = list_transactions(limit=25)
+    port["recent_transactions"] = list_transactions(limit=40)
     return port
 
 
@@ -91,6 +88,8 @@ async def preview_transaction_endpoint(payload: TransactionPayload) -> Dict[str,
             shares=payload.shares,
             price_usd=payload.price_usd,
             strategy_tag=payload.strategy_tag,
+            fee_usd=payload.fee_usd,
+            amount_usd=payload.amount_usd,
         )
     except ValueError as exc:
         msg = str(exc)
@@ -108,19 +107,44 @@ async def create_transaction_endpoint(payload: TransactionPayload) -> Dict[str, 
             price_usd=payload.price_usd,
             strategy_tag=payload.strategy_tag,
             notes=payload.notes,
+            fee_usd=payload.fee_usd,
+            amount_usd=payload.amount_usd,
         )
         port = await get_enriched_portfolio(force_refresh=False)
-        recent_tx = list_transactions(limit=25)
-        broadcast_event("portfolio_updated", {"reason": "transaction", "ticker": calc["ticker"]})
-        tag_label = STRATEGY_TAG_LABELS.get(calc.get("strategy_tag") or "", "Untagged")
+        recent_tx = list_transactions(limit=40)
+        broadcast_event(
+            "portfolio_updated",
+            {"reason": "transaction", "event_type": calc["event_type"], "ticker": calc["ticker"]},
+        )
+
+        ev = calc["event_type"]
+        if ev in ("BUY", "SELL"):
+            tag_label = STRATEGY_TAG_LABELS.get(calc.get("strategy_tag") or "", "Untagged")
+            pnl_line = (
+                f"• Realized P&L: ${calc['realized_pnl_usd']:+,.2f}\n"
+                if ev == "SELL"
+                else ""
+            )
+            title = f"Trade Logged: {ev} {calc['ticker']}"
+            details = (
+                f"• Trade: {ev} {calc['transaction_shares']} {calc['ticker']} @ ${calc['transaction_price_usd']:,.2f}\n"
+                f"• Strategy: {tag_label}\n"
+                f"{pnl_line}"
+                f"• Cash Balance: ${calc['new_cash_usd']:,.2f}\n"
+                f"• New Net Holding: {calc['new_shares']} sh @ ${calc['new_avg_cost_usd']:,.2f} avg"
+            )
+        else:
+            title = f"Cash Ledger: {ev}"
+            sym_note = f" ({calc['ticker']})" if ev == "DIVIDEND" and calc["ticker"] != "CASH" else ""
+            details = (
+                f"• Event: {ev}{sym_note} ${calc['amount_usd']:,.2f}\n"
+                f"• Resulting Cash: ${calc['new_cash_usd']:,.2f}"
+            )
+
         await dispatch_event_notification(
             event_id="portfolio_updated",
-            title=f"Trade Logged: {calc['side']} {calc['ticker']}",
-            details=(
-                f"• Trade: {calc['side']} {calc['transaction_shares']} {calc['ticker']} @ ${calc['transaction_price_usd']:,.2f}\n"
-                f"• Strategy: {tag_label}\n"
-                f"• New Net Holding: {calc['new_shares']} sh @ ${calc['new_avg_cost_usd']:,.2f} avg (${calc['new_net_cost_usd']:,.2f})"
-            ),
+            title=title,
+            details=details,
         )
         return {
             "transaction_result": calc,
@@ -135,6 +159,31 @@ async def create_transaction_endpoint(payload: TransactionPayload) -> Dict[str, 
                 detail={"message": msg, "field_errors": {"strategy_tag": msg}},
             ) from exc
         raise HTTPException(status_code=400, detail=msg) from exc
+
+
+@router.delete("/transactions/last")
+async def undo_last_transaction_endpoint() -> Dict[str, Any]:
+    try:
+        undone = undo_last_transaction()
+        port = await get_enriched_portfolio(force_refresh=False)
+        recent_tx = list_transactions(limit=40)
+        tx = undone["undone_transaction"]
+        broadcast_event(
+            "portfolio_updated",
+            {"reason": "undo_transaction", "ticker": tx.get("ticker") or "CASH"},
+        )
+        await dispatch_event_notification(
+            event_id="portfolio_updated",
+            title=f"Undid Ledger Entry: {tx['event_type']} {tx.get('ticker') or ''}".strip(),
+            details=f"• Restored Cash Balance: ${undone['restored_cash_usd']:,.2f}",
+        )
+        return {
+            "undone_result": undone,
+            "portfolio": port,
+            "recent_transactions": recent_tx,
+        }
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.put("/holdings/{ticker}")
@@ -189,37 +238,6 @@ async def delete_holding_endpoint(ticker: str) -> Dict[str, Any]:
             details=f"• Removed {ticker.upper()} from portfolio holdings.",
         )
     return {"deleted": deleted, "portfolio": port}
-
-
-@router.put("/cash")
-async def update_cash_balance_endpoint(payload: CashBalancePayload) -> Dict[str, Any]:
-    val = float(payload.available_cash_usd)
-    if not math.isfinite(val) or val < 0 or val > 1_000_000_000:
-        raise HTTPException(
-            status_code=422,
-            detail={
-                "message": "Available cash must be between $0 and $1,000,000,000.",
-                "field_errors": {
-                    "available_cash_usd": "Available cash must be between $0 and $1,000,000,000."
-                },
-            },
-        )
-    clean_cash = round(val, 2)
-    update_settings({"available_cash_usd": clean_cash})
-    port = await get_enriched_portfolio(force_refresh=False)
-    broadcast_event("portfolio_updated", {"reason": "cash_updated"})
-    await dispatch_event_notification(
-        event_id="portfolio_updated",
-        title="Dry Powder (Cash) Updated",
-        details=(
-            f"• Available Cash: ${clean_cash:,.2f} "
-            f"({port['summary']['cash_pct_of_capital']:.1f}% of total capital)"
-        ),
-    )
-    return {
-        "available_cash_usd": clean_cash,
-        "portfolio": port,
-    }
 
 
 @router.get("/watchlist")
