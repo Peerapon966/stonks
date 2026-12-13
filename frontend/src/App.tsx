@@ -28,6 +28,7 @@ import { LoadingSpinner } from './components/LoadingSpinner';
 import { RunBriefingModal } from './components/RunBriefingModal';
 import { TopNavHeader } from './components/TopNavHeader';
 import { TransactionModal } from './components/TransactionModal';
+import { MoneyPlanPage } from './pages/MoneyPlanPage';
 import { NewsPage } from './pages/NewsPage';
 import { OverviewPage } from './pages/OverviewPage';
 import { SettingsPage, SettingsSectionId } from './pages/SettingsPage';
@@ -84,8 +85,9 @@ export const App: React.FC = () => {
   const [txModalLineMode, setTxModalLineMode] = useState(false);
   const [txModalPreset, setTxModalPreset] = useState<TransactionModalPreset | null>(null);
 
-  // 3-Tab Navigation & Unsaved Settings guard
-  const [activeTab, setActiveTab] = useState<AppTabId>('overview');
+  // 4-Tab Navigation & Unsaved Settings guard (Money Plan default landing tab)
+  const [activeTab, setActiveTab] = useState<AppTabId>('money_plan');
+  const [moneyPlanVersion, setMoneyPlanVersion] = useState(0);
   const [pendingTabAfterDiscard, setPendingTabAfterDiscard] = useState<AppTabId | null>(null);
   const [hasUnsavedSettings, setHasUnsavedSettings] = useState(false);
 
@@ -438,6 +440,11 @@ export const App: React.FC = () => {
         case 'portfolio_updated': {
           void fetchPortfolioData(false, false);
           void fetchNewsFeed(false);
+          setMoneyPlanVersion((v) => v + 1);
+          break;
+        }
+        case 'money_plan_updated': {
+          setMoneyPlanVersion((v) => v + 1);
           break;
         }
         case 'settings_updated': {
@@ -615,6 +622,7 @@ export const App: React.FC = () => {
 
   const refreshPortfolioAndNews = async () => {
     await Promise.all([fetchPortfolioData(false, false), fetchNewsFeed(false)]);
+    setMoneyPlanVersion((v) => v + 1);
   };
 
   return (
@@ -681,6 +689,18 @@ export const App: React.FC = () => {
             : 'flex-1'
         }
       >
+        {activeTab === 'money_plan' && (
+          <div className="mx-auto max-w-[1600px] px-4 py-5 sm:px-6">
+            <MoneyPlanPage
+              currency={currency}
+              refreshVersion={moneyPlanVersion}
+              isAuthenticated={isAuthenticated}
+              onGoToUsPortfolio={() => handleRequestSelectTab('overview')}
+              onNotify={showAppNotice}
+            />
+          </div>
+        )}
+
         <div
           className={
             activeTab === 'overview'

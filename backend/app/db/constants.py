@@ -10,6 +10,70 @@ STRATEGY_TAG_LABELS: Dict[str, str] = {
 
 VALID_LEDGER_EVENTS = ("INIT", "BUY", "SELL", "DEPOSIT", "WITHDRAW", "DIVIDEND")
 
+VALID_WEALTH_BUCKETS = (
+    "us_portfolio",
+    "cash_emergency",
+    "thai_retirement",
+    "gold_crypto",
+)
+MANUAL_WEALTH_BUCKETS = (
+    "cash_emergency",
+    "thai_retirement",
+    "gold_crypto",
+)
+VALID_ACCOUNT_CURRENCIES = ("THB", "USD")
+
+DEFAULT_MONEY_PLAN_BUCKET_CONFIG: Dict[str, Dict[str, Any]] = {
+    "us_portfolio": {
+        "label": "US Portfolio",
+        "expected_return_pct": 10.0,
+        "monthly_dca_thb": 15000.0,
+        "target_allocation_pct": None,
+        "is_liquid": True,
+    },
+    "cash_emergency": {
+        "label": "Cash & Emergency Fund",
+        "expected_return_pct": 2.0,
+        "monthly_dca_thb": 3000.0,
+        "target_allocation_pct": None,
+        "is_liquid": True,
+    },
+    "thai_retirement": {
+        "label": "Thai Tax-Advantaged & Retirement",
+        "expected_return_pct": 6.0,
+        "monthly_dca_thb": 0.0,
+        "target_allocation_pct": None,
+        "is_liquid": False,
+    },
+    "gold_crypto": {
+        "label": "Gold & Crypto / Alternatives",
+        "expected_return_pct": 8.0,
+        "monthly_dca_thb": 2000.0,
+        "target_allocation_pct": None,
+        "is_liquid": True,
+    },
+}
+
+DEFAULT_MONEY_PLAN_PROFILE: Dict[str, Any] = {
+    "current_age": 28,
+    "target_age": 40,
+    "target_net_worth_thb": 40_000_000.0,
+    "emergency_target_months": 6.0,
+    "monthly_gross_salary_thb": 57_000.0,
+    "annual_bonus_thb": 0.0,
+    "monthly_living_burn_thb": 25_000.0,
+    "pvd_employee_pct": 15.0,
+    "pvd_employer_pct": 7.0,
+    "annual_rmf_thb": 0.0,
+    "annual_thai_esg_thb": 0.0,
+    "other_tax_deductions_thb": 0.0,
+    "sso_annual_thb": 9_000.0,
+    "annual_income_growth_pct": 5.0,
+    "inflation_rate_pct": 2.5,
+    "bucket_config": copy.deepcopy(DEFAULT_MONEY_PLAN_BUCKET_CONFIG),
+    "setup_completed": False,
+}
+
 
 def normalize_strategy_tag(raw: Optional[str], required: bool = False) -> str:
     """Validate and normalize a holding strategy tag ('core' | 'satellite' | 'trade')."""
@@ -56,6 +120,11 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     ],
     "line_link_code": "",
     "line_link_code_expires_at": "",
+    "money_plan_weekly_digest_enabled": True,
+    "money_plan_weekly_day": "sun",
+    "money_plan_weekly_hour": 19,
+    "money_plan_weekly_minute": 0,
+    "money_plan_timezone": "Asia/Bangkok",
 }
 
 
