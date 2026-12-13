@@ -70,6 +70,11 @@ const DEFAULT_SETTINGS: AppSettings = {
     'portfolio_updated',
     'settings_updated',
   ],
+  money_plan_weekly_digest_enabled: true,
+  money_plan_weekly_day: 'sun',
+  money_plan_weekly_hour: 19,
+  money_plan_weekly_minute: 0,
+  money_plan_timezone: 'Asia/Bangkok',
 };
 
 export const App: React.FC = () => {
@@ -135,6 +140,7 @@ export const App: React.FC = () => {
     source: null,
   });
   const [serverNewsRefreshing, setServerNewsRefreshing] = useState(false);
+  const [serverCfoRunning, setServerCfoRunning] = useState(false);
   const [liveWebChats, setLiveWebChats] = useState<Record<number, WebSessionChatState>>({});
   const [liveSyncedSessionEvent, setLiveSyncedSessionEvent] = useState<{
     seq: number;
@@ -333,6 +339,7 @@ export const App: React.FC = () => {
         case 'snapshot': {
           setServerBriefing(evt.briefing);
           setServerNewsRefreshing(Boolean(evt.news_refreshing));
+          setServerCfoRunning(Boolean(evt.cfo_review_running));
           const mappedChats: Record<number, WebSessionChatState> = {};
           for (const st of Object.values(evt.web_chats || {})) {
             if (
@@ -352,6 +359,7 @@ export const App: React.FC = () => {
             void fetchPortfolioData(false, false);
             void fetchBriefingAndSettings(false);
             void fetchNewsFeed(false);
+            setMoneyPlanVersion((v) => v + 1);
           }
           break;
         }
@@ -445,6 +453,10 @@ export const App: React.FC = () => {
         }
         case 'money_plan_updated': {
           setMoneyPlanVersion((v) => v + 1);
+          break;
+        }
+        case 'money_plan_digest_status': {
+          setServerCfoRunning(Boolean(evt.running));
           break;
         }
         case 'settings_updated': {
@@ -693,9 +705,20 @@ export const App: React.FC = () => {
           <div className="mx-auto max-w-[1600px] px-4 py-5 sm:px-6">
             <MoneyPlanPage
               currency={currency}
+              userTimezone={userTz}
+              lineConfigured={Boolean(
+                settings.line_enabled &&
+                  registeredChannels.find((c) => c.id === 'line')?.configured
+              )}
+              weeklySchedule={scheduler?.money_plan_digest}
+              serverCfoRunning={serverCfoRunning}
               refreshVersion={moneyPlanVersion}
               isAuthenticated={isAuthenticated}
               onGoToUsPortfolio={() => handleRequestSelectTab('overview')}
+              onOpenScheduleSettings={() => {
+                setSettingsSection('general');
+                handleRequestSelectTab('settings');
+              }}
               onNotify={showAppNotice}
             />
           </div>

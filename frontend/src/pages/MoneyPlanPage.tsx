@@ -1,8 +1,15 @@
 import React, { useState } from 'react';
 import { AlertTriangle, History } from 'lucide-react';
-import { Currency, formatCompactThbMoney, formatThbMoney } from '../api';
+import {
+  ApiHttpError,
+  Currency,
+  formatCompactThbMoney,
+  formatThbMoney,
+  MoneyPlanDigestScheduleStatus,
+} from '../api';
 import { LoadingSpinner } from '../components/LoadingSpinner';
 import { AllocationDcaCard } from '../components/money_plan/AllocationDcaCard';
+import { CfoDigestCard } from '../components/money_plan/CfoDigestCard';
 import { MoneyPlanSetupDrawer } from '../components/money_plan/MoneyPlanSetupDrawer';
 import { MonthlyCheckInModal } from '../components/money_plan/MonthlyCheckInModal';
 import { NorthStarHeroCard } from '../components/money_plan/NorthStarHeroCard';
@@ -13,17 +20,27 @@ import { useMoneyPlan } from '../hooks/useMoneyPlan';
 
 interface MoneyPlanPageProps {
   currency: Currency;
+  userTimezone: string;
+  lineConfigured: boolean;
+  weeklySchedule?: MoneyPlanDigestScheduleStatus;
+  serverCfoRunning: boolean;
   refreshVersion: number;
   isAuthenticated: boolean;
   onGoToUsPortfolio: () => void;
+  onOpenScheduleSettings: () => void;
   onNotify: (tone: 'amber' | 'rose' | 'emerald', message: string) => void;
 }
 
 export const MoneyPlanPage: React.FC<MoneyPlanPageProps> = ({
   currency,
+  userTimezone,
+  lineConfigured,
+  weeklySchedule,
+  serverCfoRunning,
   refreshVersion,
   isAuthenticated,
   onGoToUsPortfolio,
+  onOpenScheduleSettings,
   onNotify,
 }) => {
   const {
@@ -31,6 +48,7 @@ export const MoneyPlanPage: React.FC<MoneyPlanPageProps> = ({
     isLoading,
     isRefreshing,
     isSaving,
+    isRunningCfo,
     error,
     refresh,
     saveProfile,
@@ -38,6 +56,7 @@ export const MoneyPlanPage: React.FC<MoneyPlanPageProps> = ({
     updateAccount,
     deleteAccount,
     submitCheckIn,
+    runCfoReview,
   } = useMoneyPlan(refreshVersion, isAuthenticated);
 
   const [checkInOpen, setCheckInOpen] = useState(false);
@@ -82,7 +101,38 @@ export const MoneyPlanPage: React.FC<MoneyPlanPageProps> = ({
         onOpenSetup={() => setSetupOpen(true)}
       />
 
-      {/* 2. Trajectory Simulator (Bear / Base / Bull + Today's Baht + Interactive What-If) */}
+      {/* 2. AI Personal CFO & Calm Weekly Pulse */}
+      <CfoDigestCard
+        digests={data.digests || []}
+        currency={currency}
+        fxRate={fxRate}
+        userTimezone={userTimezone}
+        lineConfigured={lineConfigured}
+        weeklySchedule={weeklySchedule}
+        isRunning={isRunningCfo || serverCfoRunning}
+        onOpenScheduleSettings={onOpenScheduleSettings}
+        onRunReview={async (sendLine) => {
+          try {
+            const res = await runCfoReview(sendLine);
+            if (sendLine && res.line_notification?.ok) {
+              onNotify('emerald', 'CFO Plan Review generated & pushed to LINE.');
+            } else {
+              onNotify('emerald', 'Personal CFO Plan Review updated.');
+            }
+          } catch (err) {
+            if (err instanceof ApiHttpError && err.status === 409) {
+              onNotify('amber', 'A CFO Plan Review is already running — syncing live here.');
+            } else {
+              onNotify(
+                'rose',
+                err instanceof Error ? err.message : 'Failed to run CFO Plan Review.'
+              );
+            }
+          }
+        }}
+      />
+
+      {/* 3. Trajectory Simulator (Bear / Base / Bull + Today's Baht + Interactive What-If) */}
       <TrajectorySimulatorCard data={data} currency={currency} />
 
       {/* 3. 4 Wealth Buckets (Live US Portfolio + Manual Accounts) */}

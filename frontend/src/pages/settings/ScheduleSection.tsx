@@ -1,5 +1,5 @@
 import React from 'react';
-import { ChevronDown, Clock, Globe } from 'lucide-react';
+import { CalendarClock, ChevronDown, Clock, Globe } from 'lucide-react';
 import {
   AppSettings,
   formatDateTimeInTz,
@@ -20,6 +20,16 @@ const COMMON_TIMEZONES = [
   { value: 'Europe/London', label: 'Europe/London (GMT / BST)' },
   { value: 'Europe/Berlin', label: 'Europe/Berlin (CET / CEST)' },
   { value: 'Australia/Sydney', label: 'Australia/Sydney (AEST / AEDT)' },
+];
+
+const WEEKLY_DAYS = [
+  { value: 'sun', label: 'Sunday' },
+  { value: 'mon', label: 'Monday' },
+  { value: 'tue', label: 'Tuesday' },
+  { value: 'wed', label: 'Wednesday' },
+  { value: 'thu', label: 'Thursday' },
+  { value: 'fri', label: 'Friday' },
+  { value: 'sat', label: 'Saturday' },
 ];
 
 interface ScheduleSectionProps {
@@ -285,6 +295,177 @@ export const ScheduleSection: React.FC<ScheduleSectionProps> = ({
             </div>
           );
         })}
+      </div>
+
+      {/* Calm Weekly Money Plan Digest Schedule */}
+      <div className="rounded-xl border border-slate-800 bg-slate-950/75 p-4 space-y-4">
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <div className="flex items-center gap-2 text-sm font-bold text-white">
+              <CalendarClock className="h-4 w-4 text-emerald-400" />
+              <span>Calm Weekly Money Plan Digest</span>
+            </div>
+            <p className="mt-0.5 text-xs text-slate-400">
+              A low-stress once-a-week 5–6 bullet wealth pulse saved to your Money Plan tab and pushed to LINE OA (plus a gentle reminder when non-US balances are 30+ days old).
+            </p>
+          </div>
+
+          <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-300 cursor-pointer shrink-0">
+            <input
+              type="checkbox"
+              checked={formSettings.money_plan_weekly_digest_enabled ?? true}
+              onChange={(e) =>
+                onChangeSettings({
+                  ...formSettings,
+                  money_plan_weekly_digest_enabled: e.target.checked,
+                })
+              }
+              className="h-4 w-4 accent-emerald-500"
+            />
+            <span>Auto-Run</span>
+          </label>
+        </div>
+
+        <div
+          className={`grid grid-cols-1 gap-3 sm:grid-cols-3 rounded-xl border border-slate-800/90 bg-slate-900/60 p-3.5 transition ${
+            !(formSettings.money_plan_weekly_digest_enabled ?? true)
+              ? 'opacity-45 pointer-events-none'
+              : ''
+          }`}
+        >
+          <div>
+            <label className="block text-[11px] font-semibold text-slate-400 mb-1">
+              Day of Week
+            </label>
+            <div className="relative">
+              <select
+                aria-label="Weekly digest day"
+                value={formSettings.money_plan_weekly_day || 'sun'}
+                onChange={(e) =>
+                  onChangeSettings({
+                    ...formSettings,
+                    money_plan_weekly_day: e.target.value,
+                  })
+                }
+                className="appearance-none cursor-pointer h-9 w-full rounded-lg border border-slate-700 bg-slate-950 pl-3 pr-8 text-xs sm:text-sm text-white focus:border-emerald-500 focus:outline-none"
+              >
+                {WEEKLY_DAYS.map((d) => (
+                  <option key={d.value} value={d.value} className="bg-slate-950 text-white">
+                    {d.label}
+                  </option>
+                ))}
+              </select>
+              <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-[11px] font-semibold text-slate-400 mb-1">
+              Time (24h)
+            </label>
+            <div className="flex items-center gap-2">
+              <div className="relative flex-1">
+                <select
+                  aria-label="Weekly digest hour"
+                  value={formSettings.money_plan_weekly_hour ?? 19}
+                  onChange={(e) =>
+                    onChangeSettings({
+                      ...formSettings,
+                      money_plan_weekly_hour: Number(e.target.value),
+                    })
+                  }
+                  className="appearance-none cursor-pointer h-9 w-full rounded-lg border border-slate-700 bg-slate-950 pl-3 pr-7 font-mono text-xs sm:text-sm text-white focus:border-emerald-500 focus:outline-none"
+                >
+                  {Array.from({ length: 24 }, (_, h) => (
+                    <option key={h} value={h} className="bg-slate-950 text-white">
+                      {String(h).padStart(2, '0')}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown className="pointer-events-none absolute right-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+              </div>
+              <span className="font-mono text-slate-400">:</span>
+              <div className="relative flex-1">
+                <select
+                  aria-label="Weekly digest minute"
+                  value={
+                    Math.round(((formSettings.money_plan_weekly_minute ?? 0) as number) / 5) * 5
+                  }
+                  onChange={(e) =>
+                    onChangeSettings({
+                      ...formSettings,
+                      money_plan_weekly_minute: Number(e.target.value),
+                    })
+                  }
+                  className="appearance-none cursor-pointer h-9 w-full rounded-lg border border-slate-700 bg-slate-950 pl-3 pr-7 font-mono text-xs sm:text-sm text-white focus:border-emerald-500 focus:outline-none"
+                >
+                  {Array.from({ length: 12 }, (_, idx) => {
+                    const m = idx * 5;
+                    return (
+                      <option key={m} value={m} className="bg-slate-950 text-white">
+                        {String(m).padStart(2, '0')}
+                      </option>
+                    );
+                  })}
+                </select>
+                <ChevronDown className="pointer-events-none absolute right-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+              </div>
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-[11px] font-semibold text-slate-400 mb-1">
+              Schedule Timezone
+            </label>
+            <div className="relative">
+              <select
+                aria-label="Weekly digest timezone"
+                value={formSettings.money_plan_timezone || 'Asia/Bangkok'}
+                onChange={(e) =>
+                  onChangeSettings({
+                    ...formSettings,
+                    money_plan_timezone: e.target.value,
+                  })
+                }
+                className="appearance-none cursor-pointer h-9 w-full rounded-lg border border-slate-700 bg-slate-950 pl-3 pr-8 text-xs sm:text-sm text-white focus:border-emerald-500 focus:outline-none"
+              >
+                {COMMON_TIMEZONES.map((tz) => (
+                  <option key={tz.value} value={tz.value} className="bg-slate-950 text-white">
+                    {tz.value}
+                  </option>
+                ))}
+              </select>
+              <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+            </div>
+          </div>
+        </div>
+
+        {(validationErrors.money_plan_weekly_day ||
+          validationErrors.money_plan_weekly_hour ||
+          validationErrors.money_plan_weekly_minute ||
+          validationErrors.money_plan_timezone) && (
+          <p className="text-[11px] font-medium text-rose-400">
+            {validationErrors.money_plan_weekly_day ||
+              validationErrors.money_plan_weekly_hour ||
+              validationErrors.money_plan_weekly_minute ||
+              validationErrors.money_plan_timezone}
+          </p>
+        )}
+
+        {(formSettings.money_plan_weekly_digest_enabled ?? true) &&
+          scheduler?.money_plan_digest?.next_run_digest_tz && (
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+              <span>
+                Next saved weekly pulse:{' '}
+                <strong className="font-mono text-slate-200">
+                  {scheduler.money_plan_digest.next_run_digest_tz}
+                </strong>
+              </span>
+              <span className="text-slate-500">
+                Pushes to LINE OA (when enabled) + saves on Money Plan tab
+              </span>
+            </div>
+          )}
       </div>
     </form>
   );

@@ -110,7 +110,7 @@ class LineNotificationPlugin(NotificationPlugin):
             "configured": self.is_configured_and_enabled(),
             "server_ready": server_ready,
             "enabled_setting_key": "line_enabled",
-            "commands_hint": ["!port", "!advice", "!trade", "!run"],
+            "commands_hint": ["!port", "!plan", "!advice", "!trade", "!run"],
             "supports_account_link_code": True,
             "link_command_prefix": "LINK",
             "fields": [
@@ -254,6 +254,60 @@ class LineNotificationPlugin(NotificationPlugin):
         )
         return _chunk_text_for_line(msg1) + _chunk_text_for_line(msg2)
 
+    def format_cfo_digest_chunks(
+        self,
+        markdown_content: str,
+        total_net_worth_thb: float,
+        goal_progress_pct: float,
+        runway_months: float,
+        digest_type: str = "weekly",
+    ) -> List[str]:
+        header_title = (
+            "🧭 STONKS WEEKLY MONEY PLAN"
+            if digest_type == "weekly"
+            else "🧠 PERSONAL CFO PLAN REVIEW"
+        )
+        clean_body = _clean_markdown_for_line(markdown_content)
+        full_text = (
+            f"{header_title}\n"
+            f"💰 Net Worth: ฿{total_net_worth_thb:,.0f} ({goal_progress_pct:.1f}% of goal)\n"
+            f"🛡️ Emergency Runway: {runway_months:.1f} mo\n"
+            f"────────────────────\n"
+            f"{clean_body}\n\n"
+            f"💬 Send !plan anytime for an updated CFO review, or reply to chat."
+        )
+        return _chunk_text_for_line(full_text)
+
+    async def send_cfo_digest(
+        self,
+        markdown_content: str,
+        total_net_worth_thb: float,
+        goal_progress_pct: float,
+        runway_months: float,
+        digest_type: str = "weekly",
+    ) -> Dict[str, Any]:
+        creds = self._get_credentials()
+        if not creds["enabled"]:
+            return {"ok": False, "skipped": True, "reason": "LINE plugin disabled in settings"}
+        if not creds["access_token"] or not creds["user_id"]:
+            return {
+                "ok": False,
+                "skipped": True,
+                "reason": "LINE access_token or user_id not configured",
+            }
+        chunks = self.format_cfo_digest_chunks(
+            markdown_content=markdown_content,
+            total_net_worth_thb=total_net_worth_thb,
+            goal_progress_pct=goal_progress_pct,
+            runway_months=runway_months,
+            digest_type=digest_type,
+        )
+        return await self._push_messages(
+            user_id=creds["user_id"],
+            access_token=creds["access_token"],
+            texts=chunks[:5],
+        )
+
     async def send_test_message(self) -> Dict[str, Any]:
         creds = self._get_credentials()
         if not creds["access_token"]:
@@ -268,8 +322,8 @@ class LineNotificationPlugin(NotificationPlugin):
             }
         test_text = (
             "✅ Stonks LINE Notification Connected!\n\n"
-            "• Daily pre-market briefings will be pushed here.\n"
-            "• Rich Menu commands: !port, !advice, !trade, !run\n"
+            "• Daily pre-market briefings & calm weekly Money Plan pulses will be pushed here.\n"
+            "• Rich Menu / chat commands: !port, !plan, !advice, !trade, !run\n"
             "• Any other message chats directly with your AI Advisor."
         )
         return await self._push_messages(

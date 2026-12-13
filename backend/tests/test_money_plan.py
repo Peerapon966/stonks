@@ -286,3 +286,179 @@ def test_money_plan_api_crud_and_checkin(isolated_db):
         r_del = client.delete(f"/api/money-plan/accounts/{acc1_id}")
         assert r_del.status_code == 200
         assert r_del.json()["money_plan"]["summary"]["total_net_worth_thb"] == 700_000.0
+
+
+def test_cfo_review_endpoint_and_context_dossier(isolated_db):
+    from app.services.ai_cfo import build_cfo_context_packet, build_chat_money_plan_context
+
+    mock_port = {
+        "fx": {"rate": 35.0, "updated_at": "2026-12-14T00:00:00Z", "source": "mock"},
+        "summary": {"total_capital_usd": 20_000.0, "holding_count": 2},
+        "holdings": [
+            {"ticker": "VOO", "weight_pct": 60.0},
+            {"ticker": "MSFT", "weight_pct": 40.0},
+        ],
+    }
+    client = TestClient(app)
+
+    with patch(
+        "app.services.ai_cfo.get_enriched_portfolio",
+        new=AsyncMock(return_value=mock_port),
+    ), patch(
+        "app.routers.money_plan.get_enriched_portfolio",
+        new=AsyncMock(return_value=mock_port),
+    ):
+        db_mod.upsert_money_plan_profile(
+            {
+                "current_age": 28,
+                "target_age": 40,
+                "target_net_worth_thb": 40_000_000.0,
+                "monthly_gross_salary_thb": 57_000.0,
+                "annual_bonus_thb": 57_000.0,
+                "pvd_employee_pct": 15.0,
+                "pvd_employer_pct": 7.0,
+            }
+        )
+        db_mod.create_wealth_account(
+            bucket="cash_emergency", name="KBank Emergency", currency="THB", balance=200_000.0
+        )
+
+        # 1. Fallback CFO review (when OPENROUTER_API_KEY is unset)
+        res = client.post("/api/money-plan/cfo-review")
+        assert res.status_code == 200
+        payload = res.json()
+        assert payload["digest"]["digest_type"] == "on_demand"
+        assert payload["digest"]["total_net_worth_thb"] == 900_000.0
+        assert "North-Star Trajectory Verdict" in payload["digest"]["markdown_content"]
+
+        # 2. Mocked LLM CFO review
+        with patch.dict(os.environ, {"OPENROUTER_API_KEY": "sk-or-test"}), patch(
+            "app.services.ai_cfo._call_openrouter_cfo",
+            new=AsyncMock(return_value="### 🎯 North-Star Trajectory Verdict\n- **LLM Call:** Keep 7% match and add Thai ESG."),
+        ):
+            res2 = client.post("/api/money-plan/cfo-review")
+            assert res2.status_code == 200
+            assert "Keep 7% match" in res2.json()["digest"]["markdown_content"]
+
+        # 3. Digests listing & context builders
+        list_res = client.get("/api/money-plan/digests")
+        assert list_res.status_code == 200
+        assert len(list_res.json()["digests"]) == 2
+
+        dossier = build_cfo_context_packet(res2.json()["money_plan"], mock_port["holdings"])
+        assert "Pre-Computed What-If (15.0% Employee PVD vs 3.0% Employee PVD" in dossier
+        assert "VOO (60.0%)" in dossier
+
+        chat_ctx = build_chat_money_plan_context()
+        assert "BACKGROUND PERSONAL CFO & MONEY PLAN CONTEXT" in chat_ctx
+        assert "Employee PVD 15.0% + Employer Match 7.0%" in chat_ctx
+
+
+def test_weekly_digest_scheduler_settings_and_stale_nudge(isolated_db):
+    import asyncio
+    from datetime import datetime, timedelta, timezone
+    from app.scheduler import get_scheduler_status
+    from app.services.ai_cfo import run_money_plan_cfo_review
+
+    client = TestClient(app)
+
+    # 1. Default schedule is Sunday 19:00 Asia/Bangkok
+    sched = get_scheduler_status()
+    mp_sched = sched["money_plan_digest"]
+    assert mp_sched["enabled"] is True
+    assert mp_sched["day_of_week"] == "sun"
+    assert mp_sched["hour"] == 19
+    assert mp_sched["minute"] == 0
+    assert mp_sched["timezone"] == "Asia/Bangkok"
+    assert mp_sched["next_run_iso"] is not None
+
+    # 2. Server-side settings validation rejects invalid day/hour and accepts valid change
+    bad_res = client.put("/api/settings", json={"money_plan_weekly_day": "funday"})
+    assert bad_res.status_code == 422
+
+    with patch(
+        "app.routers.settings.fetch_openrouter_models",
+        new=AsyncMock(return_value=[]),
+    ):
+        ok_res = client.put(
+            "/api/settings",
+            json={
+                "money_plan_weekly_day": "mon",
+                "money_plan_weekly_hour": 8,
+                "money_plan_weekly_minute": 30,
+                "money_plan_timezone": "Asia/Bangkok",
+            },
+        )
+        assert ok_res.status_code == 200
+        updated_mp = ok_res.json()["scheduler"]["money_plan_digest"]
+        assert updated_mp["day_of_week"] == "mon"
+        assert updated_mp["hour"] == 8
+        assert updated_mp["minute"] == 30
+
+    # 3. Stale >30d account triggers Monthly Check-In Nudge & snapshot in weekly digest
+    acc = db_mod.create_wealth_account(
+        bucket="cash_emergency", name="Old Account", currency="THB", balance=100_000.0
+    )
+    stale_iso = (datetime.now(timezone.utc) - timedelta(days=35)).isoformat()
+    with db_mod.get_db() as conn:
+        conn.execute(
+            "UPDATE wealth_accounts SET last_checked_at = ? WHERE id = ?",
+            (stale_iso, acc["id"]),
+        )
+
+    mock_port = {
+        "fx": {"rate": 35.0, "updated_at": "2026-12-14T00:00:00Z", "source": "mock"},
+        "summary": {"total_capital_usd": 10_000.0, "holding_count": 1},
+        "holdings": [],
+    }
+    with patch(
+        "app.services.ai_cfo.get_enriched_portfolio",
+        new=AsyncMock(return_value=mock_port),
+    ):
+        weekly_out = asyncio.run(
+            run_money_plan_cfo_review(digest_type="weekly", send_line=False)
+        )
+        assert "Monthly Check-In Nudge" in weekly_out["digest"]["markdown_content"]
+        assert len(weekly_out["money_plan"]["snapshots"]) == 1
+        assert weekly_out["money_plan"]["snapshots"][0]["source"] == "weekly_digest"
+
+
+def test_line_plan_command_webhook(isolated_db):
+    from app.plugins.line_plugin import line_plugin
+
+    valid_uid = "U" + ("a" * 32)
+    db_mod.update_settings({"line_user_id": valid_uid, "line_enabled": True})
+
+    mock_port = {
+        "fx": {"rate": 35.0, "updated_at": "2026-12-14T00:00:00Z", "source": "mock"},
+        "summary": {"total_capital_usd": 10_000.0, "holding_count": 1},
+        "holdings": [],
+    }
+    fake_events = [
+        {
+            "user_id": valid_uid,
+            "reply_token": "tok_plan_123",
+            "event_type": "text",
+            "text": "!plan",
+        }
+    ]
+    client = TestClient(app)
+
+    with patch.object(
+        line_plugin, "verify_and_parse_webhook", return_value=fake_events
+    ), patch.object(
+        line_plugin, "send_message_objects", new=AsyncMock(return_value=True)
+    ) as mock_send, patch(
+        "app.services.ai_cfo.get_enriched_portfolio",
+        new=AsyncMock(return_value=mock_port),
+    ):
+        resp = client.post(
+            "/api/webhooks/line",
+            content=b"{}",
+            headers={"X-Line-Signature": "sig"},
+        )
+        assert resp.status_code == 200
+        assert resp.json()["processed"] == 1
+        mock_send.assert_called_once()
+        sent_msgs = mock_send.call_args[0][2]
+        assert "PERSONAL CFO PLAN REVIEW" in sent_msgs[0]["text"]

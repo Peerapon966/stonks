@@ -12,6 +12,7 @@ export function useMoneyPlan(refreshVersion: number, isAuthenticated: boolean) {
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const [isRunningCfo, setIsRunningCfo] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const loadMoneyPlan = useCallback(
@@ -131,11 +132,24 @@ export function useMoneyPlan(refreshVersion: number, isAuthenticated: boolean) {
     []
   );
 
+  const runCfoReview = useCallback(async (sendLine = false) => {
+    setIsRunningCfo(true);
+    try {
+      const res = await api.runCfoReview(sendLine);
+      setData(res.money_plan);
+      setError(null);
+      return res;
+    } finally {
+      setIsRunningCfo(false);
+    }
+  }, []);
+
   return {
     data,
     isLoading,
     isRefreshing,
     isSaving,
+    isRunningCfo,
     error,
     refresh: () => loadMoneyPlan(true, false),
     saveProfile,
@@ -143,5 +157,6 @@ export function useMoneyPlan(refreshVersion: number, isAuthenticated: boolean) {
     updateAccount,
     deleteAccount,
     submitCheckIn,
+    runCfoReview,
   };
 }

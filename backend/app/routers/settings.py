@@ -12,7 +12,7 @@ from app.database import (
 )
 from app.plugins.registry import get_all_plugins, get_plugin
 from app.routers.auth import require_auth
-from app.scheduler import get_scheduler_status, reschedule_briefing_job
+from app.scheduler import VALID_WEEKLY_DAYS, get_scheduler_status, reschedule_briefing_job
 from app.services.ai_advisor import fetch_openrouter_models, get_core_system_prompt
 from app.services.concurrency import broadcast_event
 from app.services.event_notifier import (
@@ -144,6 +144,45 @@ async def validate_settings_payload(payload: Dict[str, Any]) -> Dict[str, str]:
                         )
                         break
 
+    # 3b. Weekly Money Plan Digest Schedule
+    if "money_plan_weekly_digest_enabled" in payload and not isinstance(
+        payload["money_plan_weekly_digest_enabled"], bool
+    ):
+        errors["money_plan_weekly_digest_enabled"] = (
+            "Weekly Money Plan digest toggle must be true or false."
+        )
+
+    if "money_plan_weekly_day" in payload:
+        raw_day = payload["money_plan_weekly_day"]
+        if not isinstance(raw_day, str) or raw_day.strip().lower() not in VALID_WEEKLY_DAYS:
+            errors["money_plan_weekly_day"] = (
+                "Weekly digest day must be one of: mon, tue, wed, thu, fri, sat, sun."
+            )
+
+    if "money_plan_weekly_hour" in payload:
+        raw_hr = payload["money_plan_weekly_hour"]
+        if isinstance(raw_hr, bool) or not isinstance(raw_hr, int) or raw_hr < 0 or raw_hr > 23:
+            errors["money_plan_weekly_hour"] = (
+                "Weekly digest hour must be a whole number between 0 and 23."
+            )
+
+    if "money_plan_weekly_minute" in payload:
+        raw_min = payload["money_plan_weekly_minute"]
+        if isinstance(raw_min, bool) or not isinstance(raw_min, int) or raw_min < 0 or raw_min > 59:
+            errors["money_plan_weekly_minute"] = (
+                "Weekly digest minute must be a whole number between 0 and 59."
+            )
+
+    if "money_plan_timezone" in payload:
+        raw_mptz = payload["money_plan_timezone"]
+        if not isinstance(raw_mptz, str) or not raw_mptz.strip():
+            errors["money_plan_timezone"] = "Weekly digest timezone is required."
+        else:
+            try:
+                ZoneInfo(raw_mptz.strip())
+            except Exception:
+                errors["money_plan_timezone"] = f"Unknown IANA timezone '{raw_mptz.strip()}'."
+
     # 4. Generic Notification Plugin Validations (e.g. LINE User ID required when enabled)
     for plugin in get_all_plugins():
         plugin_errors = plugin.validate_user_config(merged, payload)
@@ -217,6 +256,10 @@ async def update_settings_endpoint(payload: Dict[str, Any]) -> Dict[str, Any]:
         sanitized["user_timezone"] = sanitized["user_timezone"].strip()
     if "display_currency" in sanitized and isinstance(sanitized["display_currency"], str):
         sanitized["display_currency"] = sanitized["display_currency"].strip().upper()
+    if "money_plan_weekly_day" in sanitized and isinstance(sanitized["money_plan_weekly_day"], str):
+        sanitized["money_plan_weekly_day"] = sanitized["money_plan_weekly_day"].strip().lower()
+    if "money_plan_timezone" in sanitized and isinstance(sanitized["money_plan_timezone"], str):
+        sanitized["money_plan_timezone"] = sanitized["money_plan_timezone"].strip()
 
     updated = update_settings(sanitized)
     sched = reschedule_briefing_job()

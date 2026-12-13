@@ -10,6 +10,7 @@ import {
   LiveServerEvent,
   ManualWealthBucketId,
   MoneyPlanDashboard,
+  MoneyPlanDigest,
   MoneyPlanProfile,
   NetWorthSnapshot,
   NewsFeedResponse,
@@ -490,6 +491,18 @@ export const api = {
     requestJson<TaxWhatIfResult>('/api/money-plan/tax-whatif', {
       method: 'POST',
       body: JSON.stringify(payload),
+    }),
+
+  getMoneyPlanDigests: (limit = 15) =>
+    requestJson<{ digests: MoneyPlanDigest[] }>(`/api/money-plan/digests?limit=${limit}`),
+
+  runCfoReview: (sendLine = false) =>
+    requestJson<{
+      digest: MoneyPlanDigest;
+      line_notification: { ok: boolean; skipped?: boolean; error?: string };
+      money_plan: MoneyPlanDashboard;
+    }>(`/api/money-plan/cfo-review?send_line=${sendLine}`, {
+      method: 'POST',
     }),
 };
 
