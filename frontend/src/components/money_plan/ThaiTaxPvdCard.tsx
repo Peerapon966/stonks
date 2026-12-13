@@ -246,7 +246,7 @@ export const ThaiTaxPvdCard: React.FC<ThaiTaxPvdCardProps> = ({ data, currency }
               type="number"
               min={0}
               max={15}
-              step={1}
+              step="any"
               value={candPvdPct}
               onChange={(e) => setCandPvdPct(Number(e.target.value))}
               className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono text-white focus:border-sky-500 focus:outline-none"
@@ -257,7 +257,7 @@ export const ThaiTaxPvdCard: React.FC<ThaiTaxPvdCardProps> = ({ data, currency }
             <input
               type="number"
               min={0}
-              step={5000}
+              step="any"
               value={candRmfThb}
               onChange={(e) => setCandRmfThb(Number(e.target.value))}
               className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono text-white focus:border-sky-500 focus:outline-none"
@@ -268,7 +268,7 @@ export const ThaiTaxPvdCard: React.FC<ThaiTaxPvdCardProps> = ({ data, currency }
             <input
               type="number"
               min={0}
-              step={5000}
+              step="any"
               value={candThaiEsgThb}
               onChange={(e) => setCandThaiEsgThb(Number(e.target.value))}
               className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono text-white focus:border-sky-500 focus:outline-none"
@@ -278,7 +278,7 @@ export const ThaiTaxPvdCard: React.FC<ThaiTaxPvdCardProps> = ({ data, currency }
             <span className="text-[11px] text-slate-400">PVD/ESG CAGR %</span>
             <input
               type="number"
-              step={0.5}
+              step="any"
               value={pvdReturnPct}
               onChange={(e) => setPvdReturnPct(Number(e.target.value))}
               className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono text-white focus:border-sky-500 focus:outline-none"
@@ -288,7 +288,7 @@ export const ThaiTaxPvdCard: React.FC<ThaiTaxPvdCardProps> = ({ data, currency }
             <span className="text-[11px] text-slate-400">Redirect CAGR %</span>
             <input
               type="number"
-              step={0.5}
+              step="any"
               value={redirectReturnPct}
               onChange={(e) => setRedirectReturnPct(Number(e.target.value))}
               className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono text-white focus:border-sky-500 focus:outline-none"
