@@ -330,6 +330,19 @@ export interface MarketSchedulerStatus {
   next_run_market_tz: string | null;
 }
 
+export interface MoneyPlanDigestScheduleStatus {
+  enabled: boolean;
+  day_of_week: string;
+  day_label: string;
+  hour: number;
+  minute: number;
+  timezone: string;
+  schedule_label: string;
+  next_run_iso: string | null;
+  next_run_localized: string | null;
+  next_run_digest_tz: string | null;
+}
+
 export interface SchedulerStatus {
   enabled: boolean;
   minutes_before_open: number;
@@ -339,6 +352,7 @@ export interface SchedulerStatus {
   next_run_localized: string | null;
   next_run_iso: string | null;
   markets?: MarketSchedulerStatus[];
+  money_plan_digest?: MoneyPlanDigestScheduleStatus;
 }
 
 export interface SupportedEventItem {
@@ -396,6 +410,11 @@ export interface AppSettings {
   ai_server_ready?: boolean;
   line_link_code?: string;
   line_link_code_expires_at?: string;
+  money_plan_weekly_digest_enabled?: boolean;
+  money_plan_weekly_day?: string;
+  money_plan_weekly_hour?: number;
+  money_plan_weekly_minute?: number;
+  money_plan_timezone?: string;
 }
 
 export interface OpenRouterModel {
@@ -429,6 +448,7 @@ export type LiveServerEvent =
       type: 'snapshot';
       briefing: LiveBriefingState;
       news_refreshing: boolean;
+      cfo_review_running?: boolean;
       web_chats: Record<string, WebSessionChatState>;
     }
   | ({ type: 'briefing_status' } & LiveBriefingState)
@@ -459,6 +479,13 @@ export type LiveServerEvent =
       reason?: string;
       account_id?: number;
       snapshot_date?: string;
+      digest_id?: number;
+      digest_type?: string;
+    }
+  | {
+      type: 'money_plan_digest_status';
+      running: boolean;
+      source?: string | null;
     }
   | {
       type: 'settings_updated';

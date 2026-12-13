@@ -29,8 +29,10 @@ from app.services.ai_advisor import (
     cancel_active_chat_request,
     chat_with_advisor,
 )
+from app.services.ai_cfo import run_money_plan_cfo_review
 from app.services.concurrency import (
     BriefingInProgressError,
+    CfoReviewInProgressError,
     broadcast_event,
     is_briefing_running,
     is_web_scout_running,
@@ -418,8 +420,43 @@ async def line_webhook_endpoint(
                 action = "run_briefing"
             elif low_txt in ("!scout", "/scout", "!diversify", "/diversify", "action=scout"):
                 action = "scout_ideas"
+            elif low_txt in ("!plan", "/plan", "!cfo", "/cfo", "action=view_plan"):
+                action = "view_plan"
 
         # 3. Handle Rich Menu & Postback Actions
+        if action == "view_plan":
+            try:
+                cfo_res = await run_money_plan_cfo_review(
+                    digest_type="line_plan",
+                    send_line=False,
+                )
+                digest = cfo_res["digest"]
+                chunks = line_plugin.format_cfo_digest_chunks(
+                    markdown_content=digest["markdown_content"],
+                    total_net_worth_thb=float(digest["total_net_worth_thb"]),
+                    goal_progress_pct=float(digest["goal_progress_pct"]),
+                    runway_months=float(digest["runway_months"]),
+                    digest_type="line_plan",
+                )
+                await line_plugin.send_message_objects(
+                    reply_token,
+                    sender_uid,
+                    [{"type": "text", "text": c} for c in chunks[:5]],
+                )
+            except CfoReviewInProgressError:
+                await line_plugin.send_chat_reply(
+                    reply_token,
+                    sender_uid,
+                    "⏳ Your Personal CFO review is already running. Please wait a moment and try again.",
+                )
+            except Exception as exc:
+                await line_plugin.send_chat_reply(
+                    reply_token,
+                    sender_uid,
+                    f"⚠️ Could not run Personal CFO review right now: {exc}",
+                )
+            processed += 1
+            continue
         if action == "view_port":
             port_text = await _format_portfolio_for_line()
             await line_plugin.send_chat_reply(reply_token, sender_uid, port_text)

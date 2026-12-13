@@ -22,6 +22,10 @@ class NewsRefreshInProgressError(RuntimeError):
     """Raised when a news refresh is already running and a duplicate run is requested."""
 
 
+class CfoReviewInProgressError(RuntimeError):
+    """Raised when a Money Plan AI CFO review / weekly digest is already running."""
+
+
 _ENTRY_SEQ = itertools.count(1)
 
 
@@ -49,6 +53,9 @@ _LOOP_BRIEFING_LOCKS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyn
 _LOOP_NEWS_LOCKS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock]" = (
     weakref.WeakKeyDictionary()
 )
+_LOOP_CFO_LOCKS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock]" = (
+    weakref.WeakKeyDictionary()
+)
 _LOOP_SSE_SUBSCRIBERS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, Set[asyncio.Queue[Dict[str, Any]]]]" = (
     weakref.WeakKeyDictionary()
 )
@@ -61,10 +68,12 @@ _CHAT_ENTRIES_BY_REQ_ID: Dict[str, ChatExecutionEntry] = {}
 _CHAT_ENTRIES_BY_SESSION: Dict[int, Set[ChatExecutionEntry]] = {}
 _SCOUTING_COUNTS_BY_SESSION: Dict[int, int] = {}
 
-# Live runtime state for Briefing & News pipelines
+# Live runtime state for Briefing, News & Money Plan CFO pipelines
 _ACTIVE_BRIEFING_TRADING_DATE: Optional[str] = None
 _ACTIVE_BRIEFING_META: Optional[Dict[str, Any]] = None
 _ACTIVE_NEWS_REFRESH: bool = False
+_ACTIVE_CFO_REVIEW: bool = False
+_ACTIVE_CFO_SOURCE: Optional[str] = None
 
 
 def get_session_chat_lock(session_id: int, channel: str) -> asyncio.Lock:
@@ -93,6 +102,15 @@ def get_news_lock() -> asyncio.Lock:
     if lock is None:
         lock = asyncio.Lock()
         _LOOP_NEWS_LOCKS[loop] = lock
+    return lock
+
+
+def get_cfo_lock() -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    lock = _LOOP_CFO_LOCKS.get(loop)
+    if lock is None:
+        lock = asyncio.Lock()
+        _LOOP_CFO_LOCKS[loop] = lock
     return lock
 
 
@@ -249,6 +267,24 @@ def is_news_refresh_running() -> bool:
     return locked or _ACTIVE_NEWS_REFRESH
 
 
+def set_active_cfo_review(running: bool, source: Optional[str] = None) -> None:
+    global _ACTIVE_CFO_REVIEW, _ACTIVE_CFO_SOURCE
+    _ACTIVE_CFO_REVIEW = bool(running)
+    _ACTIVE_CFO_SOURCE = source if running else None
+    broadcast_event(
+        "money_plan_digest_status",
+        {"running": bool(running), "source": _ACTIVE_CFO_SOURCE},
+    )
+
+
+def is_cfo_review_running() -> bool:
+    try:
+        locked = get_cfo_lock().locked()
+    except RuntimeError:
+        locked = False
+    return locked or _ACTIVE_CFO_REVIEW
+
+
 def get_web_session_chat_state(session_id: int) -> Dict[str, Any]:
     sid = int(session_id)
     entries = [
@@ -307,6 +343,7 @@ def get_live_runtime_snapshot() -> Dict[str, Any]:
     return {
         "briefing": get_active_briefing_state(),
         "news_refreshing": is_news_refresh_running(),
+        "cfo_review_running": is_cfo_review_running(),
         "web_chats": web_chats,
     }
 

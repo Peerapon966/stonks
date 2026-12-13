@@ -18,7 +18,8 @@ from app.database import (
     upsert_money_plan_profile,
 )
 from app.routers.auth import require_auth
-from app.services.concurrency import broadcast_event
+from app.services.ai_cfo import run_money_plan_cfo_review
+from app.services.concurrency import CfoReviewInProgressError, broadcast_event
 from app.services.money_plan_engine import build_money_plan_dashboard
 from app.services.pipeline import get_enriched_portfolio
 from app.services.thai_tax_engine import simulate_pvd_tax_tradeoff
@@ -232,3 +233,20 @@ async def tax_whatif_endpoint(payload: TaxWhatIfPayload) -> Dict[str, Any]:
         redirect_return_pct=payload.redirect_return_pct,
         pvd_return_pct=payload.pvd_return_pct,
     )
+
+
+@router.get("/digests")
+async def list_money_plan_digests_endpoint(
+    limit: int = Query(15, ge=1, le=100),
+) -> Dict[str, Any]:
+    return {"digests": list_money_plan_digests(limit=limit)}
+
+
+@router.post("/cfo-review")
+async def trigger_cfo_review_endpoint(
+    send_line: bool = Query(False, description="Also push the CFO review to linked LINE OA"),
+) -> Dict[str, Any]:
+    try:
+        return await run_money_plan_cfo_review(digest_type="on_demand", send_line=send_line)
+    except CfoReviewInProgressError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc

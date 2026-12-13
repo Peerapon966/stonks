@@ -47,6 +47,11 @@ const FIELD_TO_SECTION: Record<string, SettingsSectionId> = {
   line_user_id: 'channels',
   user_timezone: 'general',
   market_schedules: 'general',
+  money_plan_weekly_digest_enabled: 'general',
+  money_plan_weekly_day: 'general',
+  money_plan_weekly_hour: 'general',
+  money_plan_weekly_minute: 'general',
+  money_plan_timezone: 'general',
   event_notifications_enabled: 'security',
   event_channels: 'security',
   subscribed_events: 'security',
@@ -196,6 +201,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       'line_enabled',
       'user_timezone',
       'event_notifications_enabled',
+      'money_plan_weekly_digest_enabled',
+      'money_plan_weekly_day',
+      'money_plan_weekly_hour',
+      'money_plan_weekly_minute',
+      'money_plan_timezone',
     ];
     const scalarChanged = scalarKeys.some((k) => formSettings[k] !== settings[k]);
     const evChanged =

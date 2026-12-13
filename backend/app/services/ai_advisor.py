@@ -399,6 +399,12 @@ async def chat_with_advisor(
             user_custom_prompt=custom_prompt,
             channel=channel,
         )
+        if mode == "chat":
+            from app.services.ai_cfo import build_chat_money_plan_context
+
+            mp_ctx = build_chat_money_plan_context()
+            if mp_ctx:
+                runtime_directive = f"{runtime_directive}\n\n{mp_ctx}"
         if extra_system_instruction:
             runtime_directive = f"{runtime_directive}\n\n{extra_system_instruction.strip()}"
 
