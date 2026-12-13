@@ -180,8 +180,8 @@ export const MoneyPlanSetupDrawer: React.FC<MoneyPlanSetupDrawerProps> = ({
                 <span className="text-slate-400">Target Net Worth (฿)</span>
                 <input
                   type="number"
-                  min={100000}
-                  step={500000}
+                  min={1}
+                  step="any"
                   value={targetNetWorth}
                   onChange={(e) => setTargetNetWorth(Number(e.target.value))}
                   className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-white"
@@ -193,7 +193,7 @@ export const MoneyPlanSetupDrawer: React.FC<MoneyPlanSetupDrawerProps> = ({
                   type="number"
                   min={1}
                   max={36}
-                  step={1}
+                  step="any"
                   value={emergencyMonths}
                   onChange={(e) => setEmergencyMonths(Number(e.target.value))}
                   className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-white"
@@ -213,7 +213,7 @@ export const MoneyPlanSetupDrawer: React.FC<MoneyPlanSetupDrawerProps> = ({
                 <input
                   type="number"
                   min={0}
-                  step={1000}
+                  step="any"
                   value={grossSalary}
                   onChange={(e) => setGrossSalary(Number(e.target.value))}
                   className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-white"
@@ -224,7 +224,7 @@ export const MoneyPlanSetupDrawer: React.FC<MoneyPlanSetupDrawerProps> = ({
                 <input
                   type="number"
                   min={0}
-                  step={5000}
+                  step="any"
                   value={annualBonus}
                   onChange={(e) => setAnnualBonus(Number(e.target.value))}
                   className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-white"
@@ -235,7 +235,7 @@ export const MoneyPlanSetupDrawer: React.FC<MoneyPlanSetupDrawerProps> = ({
                 <input
                   type="number"
                   min={0}
-                  step={1000}
+                  step="any"
                   value={livingBurn}
                   onChange={(e) => setLivingBurn(Number(e.target.value))}
                   className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-white"
@@ -247,7 +247,7 @@ export const MoneyPlanSetupDrawer: React.FC<MoneyPlanSetupDrawerProps> = ({
                   type="number"
                   min={0}
                   max={15}
-                  step={0.5}
+                  step="any"
                   value={pvdEmpPct}
                   onChange={(e) => setPvdEmpPct(Number(e.target.value))}
                   className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-white"
@@ -259,7 +259,7 @@ export const MoneyPlanSetupDrawer: React.FC<MoneyPlanSetupDrawerProps> = ({
                   type="number"
                   min={0}
                   max={15}
-                  step={0.5}
+                  step="any"
                   value={pvdErPct}
                   onChange={(e) => setPvdErPct(Number(e.target.value))}
                   className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-white"
@@ -270,7 +270,7 @@ export const MoneyPlanSetupDrawer: React.FC<MoneyPlanSetupDrawerProps> = ({
                 <input
                   type="number"
                   min={0}
-                  step={5000}
+                  step="any"
                   value={annualRmf}
                   onChange={(e) => setAnnualRmf(Number(e.target.value))}
                   className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-white"
@@ -281,7 +281,7 @@ export const MoneyPlanSetupDrawer: React.FC<MoneyPlanSetupDrawerProps> = ({
                 <input
                   type="number"
                   min={0}
-                  step={5000}
+                  step="any"
                   value={annualThaiEsg}
                   onChange={(e) => setAnnualThaiEsg(Number(e.target.value))}
                   className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-white"
@@ -292,7 +292,7 @@ export const MoneyPlanSetupDrawer: React.FC<MoneyPlanSetupDrawerProps> = ({
                 <input
                   type="number"
                   min={0}
-                  step={5000}
+                  step="any"
                   value={otherDeductions}
                   onChange={(e) => setOtherDeductions(Number(e.target.value))}
                   className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-white"
@@ -303,7 +303,7 @@ export const MoneyPlanSetupDrawer: React.FC<MoneyPlanSetupDrawerProps> = ({
                   <span className="text-slate-400">DCA Growth %/yr</span>
                   <input
                     type="number"
-                    step={0.5}
+                    step="any"
                     value={incomeGrowthPct}
                     onChange={(e) => setIncomeGrowthPct(Number(e.target.value))}
                     className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 font-mono text-white"
@@ -315,7 +315,7 @@ export const MoneyPlanSetupDrawer: React.FC<MoneyPlanSetupDrawerProps> = ({
                     type="number"
                     min={0}
                     max={15}
-                    step={0.5}
+                    step="any"
                     value={inflationPct}
                     onChange={(e) => setInflationPct(Number(e.target.value))}
                     className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 font-mono text-white"
@@ -356,7 +356,7 @@ export const MoneyPlanSetupDrawer: React.FC<MoneyPlanSetupDrawerProps> = ({
                       <span className="text-[10px] text-slate-400">Exp. Return %/yr</span>
                       <input
                         type="number"
-                        step={0.5}
+                        step="any"
                         value={cfg?.expected_return_pct ?? 6}
                         onChange={(e) =>
                           updateBucket(row.id, 'expected_return_pct', Number(e.target.value))
@@ -369,7 +369,7 @@ export const MoneyPlanSetupDrawer: React.FC<MoneyPlanSetupDrawerProps> = ({
                       <input
                         type="number"
                         min={0}
-                        step={1000}
+                        step="any"
                         value={cfg?.monthly_dca_thb ?? 0}
                         onChange={(e) =>
                           updateBucket(row.id, 'monthly_dca_thb', Number(e.target.value))
@@ -383,7 +383,7 @@ export const MoneyPlanSetupDrawer: React.FC<MoneyPlanSetupDrawerProps> = ({
                         type="number"
                         min={0}
                         max={100}
-                        step={1}
+                        step="any"
                         placeholder="—"
                         value={cfg?.target_allocation_pct ?? ''}
                         onChange={(e) =>
