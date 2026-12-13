@@ -4,8 +4,10 @@ from pathlib import Path
 from dotenv import load_dotenv
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.database import init_db
 from app.routers import auth, briefing, chat, events, money_plan, news, portfolio, settings
@@ -25,12 +27,37 @@ async def lifespan(app: FastAPI):
     stop_scheduler()
 
 
+class _SafeGZipMiddleware:
+    """Apply GZip compression to HTTP responses while bypassing SSE streams."""
+
+    def __init__(self, app: ASGIApp, minimum_size: int = 500) -> None:
+        self.app = app
+        self.gzip = GZipMiddleware(app, minimum_size=minimum_size)
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and scope.get("path", "").startswith("/api/events/stream"):
+            await self.app(scope, receive, send)
+            return
+        await self.gzip(scope, receive, send)
+
+
+class _ImmutableStaticFiles(StaticFiles):
+    """Serve Vite content-hashed /assets/* with long-lived immutable browser caching."""
+
+    async def get_response(self, path: str, scope: Scope):
+        resp = await super().get_response(path, scope)
+        if resp.status_code == 200:
+            resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        return resp
+
+
 app = FastAPI(
     title="Stonks — AI Portfolio & News Advisor",
     version="1.0.0",
     lifespan=lifespan,
 )
 
+app.add_middleware(_SafeGZipMiddleware, minimum_size=500)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -62,11 +89,18 @@ FRONTEND_DIST = Path(__file__).resolve().parent.parent.parent / "frontend" / "di
 if FRONTEND_DIST.exists() and (FRONTEND_DIST / "index.html").exists():
     assets_dir = FRONTEND_DIST / "assets"
     if assets_dir.exists():
-        app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
+        app.mount(
+            "/assets",
+            _ImmutableStaticFiles(directory=str(assets_dir)),
+            name="assets",
+        )
 
     @app.get("/{full_path:path}")
     async def serve_spa(full_path: str):
         candidate = FRONTEND_DIST / full_path
         if full_path and candidate.exists() and candidate.is_file():
             return FileResponse(str(candidate))
-        return FileResponse(str(FRONTEND_DIST / "index.html"))
+        return FileResponse(
+            str(FRONTEND_DIST / "index.html"),
+            headers={"Cache-Control": "no-cache"},
+        )

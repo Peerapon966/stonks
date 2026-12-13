@@ -109,11 +109,3 @@ def is_nyse_trading_day(target_date: date) -> bool:
     if target_date.weekday() >= 5:  # Saturday or Sunday
         return False
     return get_nyse_holiday_name(target_date) is None
-
-
-def get_next_nyse_trading_date(from_date: date, include_same_day: bool = True) -> date:
-    """Return the nearest NYSE trading date on or after `from_date`."""
-    d = from_date if include_same_day else from_date + timedelta(days=1)
-    while not is_nyse_trading_day(d):
-        d += timedelta(days=1)
-    return d
