@@ -1,0 +1,147 @@
+import { useCallback, useEffect, useState } from 'react';
+import {
+  api,
+  Currency,
+  ManualWealthBucketId,
+  MoneyPlanDashboard,
+  MoneyPlanProfile,
+} from '../api';
+
+export function useMoneyPlan(refreshVersion: number, isAuthenticated: boolean) {
+  const [data, setData] = useState<MoneyPlanDashboard | null>(null);
+  const [isLoading, setIsLoading] = useState(true);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const loadMoneyPlan = useCallback(
+    async (forceRefresh = false, showInitialSpinner = false) => {
+      if (!isAuthenticated) return;
+      if (showInitialSpinner) setIsLoading(true);
+      if (forceRefresh) setIsRefreshing(true);
+      try {
+        const res = await api.getMoneyPlan(forceRefresh);
+        setData(res);
+        setError(null);
+      } catch (err) {
+        console.error('Error loading Money Plan:', err);
+        setError(err instanceof Error ? err.message : 'Failed to load Money Plan');
+      } finally {
+        setIsLoading(false);
+        setIsRefreshing(false);
+      }
+    },
+    [isAuthenticated]
+  );
+
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    loadMoneyPlan(false, data === null);
+  }, [isAuthenticated, refreshVersion, loadMoneyPlan]);
+
+  const saveProfile = useCallback(async (payload: Partial<MoneyPlanProfile>) => {
+    setIsSaving(true);
+    try {
+      const updated = await api.updateMoneyPlanProfile(payload);
+      setData(updated);
+      setError(null);
+      return updated;
+    } finally {
+      setIsSaving(false);
+    }
+  }, []);
+
+  const createAccount = useCallback(
+    async (payload: {
+      bucket: ManualWealthBucketId;
+      name: string;
+      currency: Currency;
+      balance: number;
+      is_liquid?: boolean;
+      notes?: string;
+    }) => {
+      setIsSaving(true);
+      try {
+        const res = await api.createWealthAccount(payload);
+        setData(res.money_plan);
+        setError(null);
+        return res;
+      } finally {
+        setIsSaving(false);
+      }
+    },
+    []
+  );
+
+  const updateAccount = useCallback(
+    async (
+      accountId: number,
+      payload: Partial<{
+        bucket: ManualWealthBucketId;
+        name: string;
+        currency: Currency;
+        balance: number;
+        is_liquid: boolean;
+        notes: string;
+      }>
+    ) => {
+      setIsSaving(true);
+      try {
+        const res = await api.updateWealthAccount(accountId, payload);
+        setData(res.money_plan);
+        setError(null);
+        return res;
+      } finally {
+        setIsSaving(false);
+      }
+    },
+    []
+  );
+
+  const deleteAccount = useCallback(async (accountId: number) => {
+    setIsSaving(true);
+    try {
+      const res = await api.deleteWealthAccount(accountId);
+      setData(res.money_plan);
+      setError(null);
+      return res;
+    } finally {
+      setIsSaving(false);
+    }
+  }, []);
+
+  const submitCheckIn = useCallback(
+    async (
+      accounts: Array<{ account_id: number; balance: number; notes?: string }>,
+      snapshotDate?: string
+    ) => {
+      setIsSaving(true);
+      try {
+        const res = await api.submitMonthlyCheckIn({
+          accounts,
+          snapshot_date: snapshotDate,
+        });
+        setData(res.money_plan);
+        setError(null);
+        return res;
+      } finally {
+        setIsSaving(false);
+      }
+    },
+    []
+  );
+
+  return {
+    data,
+    isLoading,
+    isRefreshing,
+    isSaving,
+    error,
+    refresh: () => loadMoneyPlan(true, false),
+    saveProfile,
+    createAccount,
+    updateAccount,
+    deleteAccount,
+    submitCheckIn,
+  };
+}

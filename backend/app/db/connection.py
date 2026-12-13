@@ -301,9 +301,72 @@ def init_db() -> None:
                 created_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS money_plan_profile (
+                id INTEGER PRIMARY KEY CHECK(id = 1),
+                current_age INTEGER NOT NULL DEFAULT 28,
+                target_age INTEGER NOT NULL DEFAULT 40,
+                target_net_worth_thb REAL NOT NULL DEFAULT 40000000.0,
+                emergency_target_months REAL NOT NULL DEFAULT 6.0,
+                monthly_gross_salary_thb REAL NOT NULL DEFAULT 57000.0,
+                annual_bonus_thb REAL NOT NULL DEFAULT 0.0,
+                monthly_living_burn_thb REAL NOT NULL DEFAULT 25000.0,
+                pvd_employee_pct REAL NOT NULL DEFAULT 15.0,
+                pvd_employer_pct REAL NOT NULL DEFAULT 7.0,
+                annual_rmf_thb REAL NOT NULL DEFAULT 0.0,
+                annual_thai_esg_thb REAL NOT NULL DEFAULT 0.0,
+                other_tax_deductions_thb REAL NOT NULL DEFAULT 0.0,
+                sso_annual_thb REAL NOT NULL DEFAULT 9000.0,
+                annual_income_growth_pct REAL NOT NULL DEFAULT 5.0,
+                inflation_rate_pct REAL NOT NULL DEFAULT 2.5,
+                bucket_config_json TEXT NOT NULL DEFAULT '{}',
+                setup_completed INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS wealth_accounts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                bucket TEXT NOT NULL CHECK(bucket IN ('cash_emergency', 'thai_retirement', 'gold_crypto')),
+                name TEXT NOT NULL,
+                currency TEXT NOT NULL DEFAULT 'THB' CHECK(currency IN ('THB', 'USD')),
+                balance REAL NOT NULL DEFAULT 0.0,
+                is_liquid INTEGER NOT NULL DEFAULT 1,
+                notes TEXT NOT NULL DEFAULT '',
+                last_checked_at TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS net_worth_snapshots (
+                snapshot_date TEXT PRIMARY KEY,
+                usd_thb_rate REAL NOT NULL,
+                us_portfolio_thb REAL NOT NULL DEFAULT 0.0,
+                cash_emergency_thb REAL NOT NULL DEFAULT 0.0,
+                thai_retirement_thb REAL NOT NULL DEFAULT 0.0,
+                gold_crypto_thb REAL NOT NULL DEFAULT 0.0,
+                total_net_worth_thb REAL NOT NULL DEFAULT 0.0,
+                liquid_net_worth_thb REAL NOT NULL DEFAULT 0.0,
+                retirement_locked_thb REAL NOT NULL DEFAULT 0.0,
+                source TEXT NOT NULL DEFAULT 'checkin',
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS money_plan_digests (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                digest_type TEXT NOT NULL DEFAULT 'on_demand',
+                created_at TEXT NOT NULL,
+                total_net_worth_thb REAL NOT NULL DEFAULT 0.0,
+                goal_progress_pct REAL NOT NULL DEFAULT 0.0,
+                runway_months REAL NOT NULL DEFAULT 0.0,
+                markdown_content TEXT NOT NULL DEFAULT '',
+                model_used TEXT NOT NULL DEFAULT '',
+                sent_to_line INTEGER NOT NULL DEFAULT 0
+            );
+
             CREATE INDEX IF NOT EXISTS idx_daily_sessions_created_at ON daily_sessions(created_at);
             CREATE INDEX IF NOT EXISTS idx_chat_messages_session_id ON chat_messages(session_id);
             CREATE INDEX IF NOT EXISTS idx_auth_sessions_expires_at ON auth_sessions(expires_at);
+            CREATE INDEX IF NOT EXISTS idx_wealth_accounts_bucket ON wealth_accounts(bucket);
+            CREATE INDEX IF NOT EXISTS idx_money_plan_digests_created_at ON money_plan_digests(created_at);
             """
         )
         _migrate_transactions_table(conn)

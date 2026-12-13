@@ -8,7 +8,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.database import init_db
-from app.routers import auth, briefing, chat, events, news, portfolio, settings
+from app.routers import auth, briefing, chat, events, money_plan, news, portfolio, settings
 from app.scheduler import get_scheduler_status, start_scheduler, stop_scheduler
 from app.services.concurrency import reset_sse_shutdown, signal_sse_shutdown
 
@@ -41,6 +41,7 @@ app.add_middleware(
 
 app.include_router(auth.router)
 app.include_router(events.router)
+app.include_router(money_plan.router)
 app.include_router(portfolio.router)
 app.include_router(news.router)
 app.include_router(briefing.router)

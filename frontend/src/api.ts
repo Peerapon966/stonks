@@ -8,6 +8,10 @@ import {
   HoldingItem,
   LedgerEventType,
   LiveServerEvent,
+  ManualWealthBucketId,
+  MoneyPlanDashboard,
+  MoneyPlanProfile,
+  NetWorthSnapshot,
   NewsFeedResponse,
   OpenRouterModel,
   PortfolioSummary,
@@ -18,10 +22,12 @@ import {
   SessionListItem,
   StrategyTag,
   SupportedEventItem,
+  TaxWhatIfResult,
   TickerSearchResult,
   TransactionPreview,
   TransactionRecord,
   WatchlistItem,
+  WealthAccount,
 } from './types';
 
 export * from './types';
@@ -409,6 +415,82 @@ export const api = {
       `/api/settings/plugins/${encodeURIComponent(pluginId)}/link-code`,
       { method: 'POST' }
     ),
+
+  // Money Plan & Personal CFO
+  getMoneyPlan: (forceRefresh = false) =>
+    requestJson<MoneyPlanDashboard>(`/api/money-plan?force_refresh=${forceRefresh}`),
+
+  updateMoneyPlanProfile: (payload: Partial<MoneyPlanProfile>) =>
+    requestJson<MoneyPlanDashboard>('/api/money-plan/profile', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  createWealthAccount: (payload: {
+    bucket: ManualWealthBucketId;
+    name: string;
+    currency: 'THB' | 'USD';
+    balance: number;
+    is_liquid?: boolean;
+    notes?: string;
+  }) =>
+    requestJson<{ account: WealthAccount; money_plan: MoneyPlanDashboard }>(
+      '/api/money-plan/accounts',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  updateWealthAccount: (
+    accountId: number,
+    payload: Partial<{
+      bucket: ManualWealthBucketId;
+      name: string;
+      currency: 'THB' | 'USD';
+      balance: number;
+      is_liquid: boolean;
+      notes: string;
+    }>
+  ) =>
+    requestJson<{ account: WealthAccount; money_plan: MoneyPlanDashboard }>(
+      `/api/money-plan/accounts/${accountId}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  deleteWealthAccount: (accountId: number) =>
+    requestJson<{ deleted: boolean; money_plan: MoneyPlanDashboard }>(
+      `/api/money-plan/accounts/${accountId}`,
+      { method: 'DELETE' }
+    ),
+
+  submitMonthlyCheckIn: (payload: {
+    accounts: Array<{ account_id: number; balance: number; notes?: string }>;
+    snapshot_date?: string;
+  }) =>
+    requestJson<{ snapshot: NetWorthSnapshot; money_plan: MoneyPlanDashboard }>(
+      '/api/money-plan/checkin',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  simulateTaxWhatIf: (payload: {
+    candidate_pvd_employee_pct: number;
+    candidate_pvd_employer_pct?: number;
+    candidate_annual_rmf_thb?: number;
+    candidate_annual_thai_esg_thb?: number;
+    redirect_return_pct?: number;
+    pvd_return_pct?: number;
+  }) =>
+    requestJson<TaxWhatIfResult>('/api/money-plan/tax-whatif', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 };
 
 export function connectLiveEvents(

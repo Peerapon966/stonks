@@ -19,6 +19,60 @@ export function formatSignedMoney(
   return `${prefix}${formatMoney(amountUsd, currency, fxRate)}`;
 }
 
+export function formatThbMoney(
+  amountThb: number,
+  currency: Currency,
+  fxRate: number,
+  decimals: number = 0
+): string {
+  const safeFx = fxRate > 0 ? fxRate : 34.5;
+  const val = currency === 'USD' ? amountThb / safeFx : amountThb;
+  const symbol = currency === 'USD' ? '$' : '฿';
+  const sign = val < 0 ? '-' : '';
+  return `${sign}${symbol}${Math.abs(val).toLocaleString(undefined, {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  })}`;
+}
+
+export function formatSignedThbMoney(
+  amountThb: number,
+  currency: Currency,
+  fxRate: number,
+  decimals: number = 0
+): string {
+  const prefix = amountThb > 0 ? '+' : '';
+  return `${prefix}${formatThbMoney(amountThb, currency, fxRate, decimals)}`;
+}
+
+export function formatCompactThbMoney(
+  amountThb: number,
+  currency: Currency,
+  fxRate: number
+): string {
+  const safeFx = fxRate > 0 ? fxRate : 34.5;
+  const val = currency === 'USD' ? amountThb / safeFx : amountThb;
+  const symbol = currency === 'USD' ? '$' : '฿';
+  const sign = val < 0 ? '-' : '';
+  const abs = Math.abs(val);
+  if (abs >= 1_000_000) {
+    return `${sign}${symbol}${(abs / 1_000_000).toFixed(2)}M`;
+  }
+  if (abs >= 1_000) {
+    return `${sign}${symbol}${(abs / 1_000).toFixed(0)}k`;
+  }
+  return `${sign}${symbol}${abs.toFixed(0)}`;
+}
+
+export function formatNativeCurrency(amount: number, nativeCurrency: Currency): string {
+  const symbol = nativeCurrency === 'USD' ? '$' : '฿';
+  const sign = amount < 0 ? '-' : '';
+  return `${sign}${symbol}${Math.abs(amount).toLocaleString(undefined, {
+    minimumFractionDigits: nativeCurrency === 'USD' ? 2 : 0,
+    maximumFractionDigits: nativeCurrency === 'USD' ? 2 : 0,
+  })}`;
+}
+
 export function formatTimeInTz(
   isoString: string | null | undefined,
   timeZone: string = 'UTC'

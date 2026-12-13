@@ -7,6 +7,7 @@ import {
   Newspaper,
   Plus,
   Settings as SettingsIcon,
+  Target,
   TrendingUp,
   X,
   Zap,
@@ -29,7 +30,8 @@ interface TopNavHeaderProps {
 }
 
 const TAB_LABELS: Record<AppTabId, string> = {
-  overview: 'Overview',
+  money_plan: 'Money Plan',
+  overview: 'US Portfolio',
   news: 'News',
   settings: 'Settings',
 };
@@ -84,7 +86,7 @@ export const TopNavHeader: React.FC<TopNavHeaderProps> = ({
         <div className="flex items-center gap-3 md:gap-5 min-w-0">
           <button
             type="button"
-            onClick={() => handleMobileNav('overview')}
+            onClick={() => handleMobileNav('money_plan')}
             className="flex items-center gap-2.5 text-left group shrink-0"
           >
             <div className="flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-xl bg-emerald-500 text-slate-950 shadow-md shadow-emerald-500/15 group-hover:bg-emerald-400 transition">
@@ -104,16 +106,29 @@ export const TopNavHeader: React.FC<TopNavHeaderProps> = ({
                 </span>
               </div>
               <div className="mt-0.5 text-[10px] text-slate-400 hidden lg:block">
-                Portfolio Ledger &amp; AI Pre-Market Advisor
+                Personal Money Plan &amp; US Portfolio Advisor
               </div>
             </div>
           </button>
 
-          {/* Desktop 3-Tab Switcher (>= 768px) */}
+          {/* Desktop 4-Tab Switcher (>= 768px) */}
           <nav
             aria-label="Primary navigation"
             className="hidden md:flex items-center rounded-xl border border-slate-800 bg-slate-900/90 p-1"
           >
+            <button
+              type="button"
+              onClick={() => onSelectTab('money_plan')}
+              className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+                activeTab === 'money_plan'
+                  ? 'bg-slate-800 text-white shadow'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Target className="h-3.5 w-3.5 text-emerald-400" />
+              <span>Money Plan</span>
+            </button>
+
             <button
               type="button"
               onClick={() => onSelectTab('overview')}
@@ -124,7 +139,7 @@ export const TopNavHeader: React.FC<TopNavHeaderProps> = ({
               }`}
             >
               <LayoutDashboard className="h-3.5 w-3.5" />
-              <span>Overview</span>
+              <span>US Portfolio</span>
               {isCashNegative && (
                 <span
                   title="Invalid portfolio: negative cash balance"
@@ -266,7 +281,20 @@ export const TopNavHeader: React.FC<TopNavHeaderProps> = ({
       {mobileMenuOpen && (
         <div className="border-t border-slate-800/90 bg-slate-950/98 px-4 py-3.5 shadow-2xl md:hidden space-y-3">
           {/* Page Links */}
-          <div className="grid grid-cols-3 gap-2">
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => handleMobileNav('money_plan')}
+              className={`flex flex-col items-center justify-center gap-1 rounded-xl border py-2.5 text-xs font-bold transition ${
+                activeTab === 'money_plan'
+                  ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
+                  : 'border-slate-800 bg-slate-900/80 text-slate-300'
+              }`}
+            >
+              <Target className="h-4 w-4" />
+              <span>Money Plan</span>
+            </button>
+
             <button
               type="button"
               onClick={() => handleMobileNav('overview')}
@@ -278,7 +306,7 @@ export const TopNavHeader: React.FC<TopNavHeaderProps> = ({
             >
               <LayoutDashboard className="h-4 w-4" />
               <span className="flex items-center gap-1">
-                Overview
+                US Portfolio
                 {isCashNegative && (
                   <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
                 )}

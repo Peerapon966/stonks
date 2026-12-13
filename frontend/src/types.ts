@@ -1,7 +1,9 @@
 export type Currency = 'USD' | 'THB';
 export type StrategyTag = 'core' | 'satellite' | 'trade';
 export type LedgerEventType = 'INIT' | 'BUY' | 'SELL' | 'DEPOSIT' | 'WITHDRAW' | 'DIVIDEND';
-export type AppTabId = 'overview' | 'news' | 'settings';
+export type AppTabId = 'money_plan' | 'overview' | 'news' | 'settings';
+
+export * from './moneyPlanTypes';
 
 export const STRATEGY_TAG_META: Record<
   StrategyTag,
@@ -451,6 +453,12 @@ export type LiveServerEvent =
       type: 'portfolio_updated';
       reason?: string;
       ticker?: string;
+    }
+  | {
+      type: 'money_plan_updated';
+      reason?: string;
+      account_id?: number;
+      snapshot_date?: string;
     }
   | {
       type: 'settings_updated';
