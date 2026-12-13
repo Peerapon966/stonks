@@ -66,7 +66,6 @@ _LOOP_SHUTDOWN_EVENTS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asy
 # Active & queued chat tracking (keyed by client request_id and by session_id)
 _CHAT_ENTRIES_BY_REQ_ID: Dict[str, ChatExecutionEntry] = {}
 _CHAT_ENTRIES_BY_SESSION: Dict[int, Set[ChatExecutionEntry]] = {}
-_SCOUTING_COUNTS_BY_SESSION: Dict[int, int] = {}
 
 # Live runtime state for Briefing, News & Money Plan CFO pipelines
 _ACTIVE_BRIEFING_TRADING_DATE: Optional[str] = None
@@ -302,7 +301,7 @@ def get_web_session_chat_state(session_id: int) -> Dict[str, Any]:
             active_mode = e.mode
         elif e.status == "queued":
             queued_ids.append(e.public_id)
-    scouting_prep = (_SCOUTING_COUNTS_BY_SESSION.get(sid, 0) > 0) or any(
+    scouting_prep = any(
         e.mode == "scout" and e.status == "prep" for e in entries
     )
     scouting_active = scouting_prep or any(e.mode == "scout" for e in entries)
@@ -320,8 +319,6 @@ def get_web_session_chat_state(session_id: int) -> Dict[str, Any]:
 
 def is_web_scout_running(session_id: int) -> bool:
     sid = int(session_id)
-    if _SCOUTING_COUNTS_BY_SESSION.get(sid, 0) > 0:
-        return True
     return any(
         e.channel == "web" and e.mode == "scout" and not e.cancel_event.is_set()
         for e in _CHAT_ENTRIES_BY_SESSION.get(sid, set())
@@ -330,8 +327,7 @@ def is_web_scout_running(session_id: int) -> bool:
 
 def get_live_runtime_snapshot() -> Dict[str, Any]:
     web_chats: Dict[str, Dict[str, Any]] = {}
-    session_ids = set(_CHAT_ENTRIES_BY_SESSION.keys()) | set(_SCOUTING_COUNTS_BY_SESSION.keys())
-    for sid in session_ids:
+    for sid in set(_CHAT_ENTRIES_BY_SESSION.keys()):
         st = get_web_session_chat_state(sid)
         if (
             st["active_request_id"]
@@ -346,22 +342,6 @@ def get_live_runtime_snapshot() -> Dict[str, Any]:
         "cfo_review_running": is_cfo_review_running(),
         "web_chats": web_chats,
     }
-
-
-def begin_web_scout_prep(session_id: int) -> None:
-    sid = int(session_id)
-    _SCOUTING_COUNTS_BY_SESSION[sid] = _SCOUTING_COUNTS_BY_SESSION.get(sid, 0) + 1
-    _broadcast_web_chat_state(sid)
-
-
-def end_web_scout_prep(session_id: int) -> None:
-    sid = int(session_id)
-    rem = _SCOUTING_COUNTS_BY_SESSION.get(sid, 0) - 1
-    if rem <= 0:
-        _SCOUTING_COUNTS_BY_SESSION.pop(sid, None)
-    else:
-        _SCOUTING_COUNTS_BY_SESSION[sid] = rem
-    _broadcast_web_chat_state(sid)
 
 
 def _broadcast_web_chat_state(session_id: int) -> None:

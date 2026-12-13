@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, X } from 'lucide-react';
 import {
   api,
@@ -27,11 +27,23 @@ import { AuthGateView } from './components/AuthGateView';
 import { LoadingSpinner } from './components/LoadingSpinner';
 import { RunBriefingModal } from './components/RunBriefingModal';
 import { TopNavHeader } from './components/TopNavHeader';
-import { TransactionModal } from './components/TransactionModal';
-import { MoneyPlanPage } from './pages/MoneyPlanPage';
-import { NewsPage } from './pages/NewsPage';
-import { OverviewPage } from './pages/OverviewPage';
-import { SettingsPage, SettingsSectionId } from './pages/SettingsPage';
+import type { SettingsSectionId } from './pages/SettingsPage';
+
+const MoneyPlanPage = lazy(() =>
+  import('./pages/MoneyPlanPage').then((m) => ({ default: m.MoneyPlanPage }))
+);
+const OverviewPage = lazy(() =>
+  import('./pages/OverviewPage').then((m) => ({ default: m.OverviewPage }))
+);
+const NewsPage = lazy(() =>
+  import('./pages/NewsPage').then((m) => ({ default: m.NewsPage }))
+);
+const SettingsPage = lazy(() =>
+  import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage }))
+);
+const TransactionModal = lazy(() =>
+  import('./components/TransactionModal').then((m) => ({ default: m.TransactionModal }))
+);
 
 const CURRENCY_STORAGE_KEY = 'stonks_ui_currency';
 
@@ -92,6 +104,7 @@ export const App: React.FC = () => {
 
   // 4-Tab Navigation & Unsaved Settings guard (Money Plan default landing tab)
   const [activeTab, setActiveTab] = useState<AppTabId>('money_plan');
+  const [hasVisitedOverview, setHasVisitedOverview] = useState(false);
   const [moneyPlanVersion, setMoneyPlanVersion] = useState(0);
   const [pendingTabAfterDiscard, setPendingTabAfterDiscard] = useState<AppTabId | null>(null);
   const [hasUnsavedSettings, setHasUnsavedSettings] = useState(false);
@@ -499,6 +512,10 @@ export const App: React.FC = () => {
     }
   };
 
+  useEffect(() => {
+    if (activeTab === 'overview') setHasVisitedOverview(true);
+  }, [activeTab]);
+
   const handleRequestSelectTab = (nextTab: AppTabId) => {
     if (nextTab === activeTab) return;
     if (activeTab === 'settings' && hasUnsavedSettings) {
@@ -701,6 +718,13 @@ export const App: React.FC = () => {
             : 'flex-1'
         }
       >
+        <Suspense
+          fallback={
+            <div className="flex min-h-[50vh] items-center justify-center">
+              <LoadingSpinner label="Loading view..." />
+            </div>
+          }
+        >
         {activeTab === 'money_plan' && (
           <div className="mx-auto max-w-[1600px] px-4 py-5 sm:px-6">
             <MoneyPlanPage
@@ -724,6 +748,7 @@ export const App: React.FC = () => {
           </div>
         )}
 
+        {(hasVisitedOverview || activeTab === 'overview') && (
         <div
           className={
             activeTab === 'overview'
@@ -769,6 +794,7 @@ export const App: React.FC = () => {
             onShowNotice={showAppNotice}
           />
         </div>
+        )}
 
         {activeTab === 'news' && (
           <NewsPage
@@ -819,22 +845,27 @@ export const App: React.FC = () => {
             }}
           />
         )}
+        </Suspense>
       </main>
 
-      <TransactionModal
-        isOpen={txModalOpen}
-        isLineQuickMode={txModalLineMode}
-        preset={txModalPreset}
-        currency={currency}
-        fxRate={fx.rate || 34.5}
-        userTimezone={userTz}
-        holdings={holdings}
-        recentTransactions={recentTransactions}
-        canUndoLast={summary?.can_undo_last_transaction}
-        onClose={() => setTxModalOpen(false)}
-        onPortfolioChanged={refreshPortfolioAndNews}
-        onError={(msg) => showAppNotice('rose', msg)}
-      />
+      {txModalOpen && (
+        <Suspense fallback={null}>
+          <TransactionModal
+            isOpen={txModalOpen}
+            isLineQuickMode={txModalLineMode}
+            preset={txModalPreset}
+            currency={currency}
+            fxRate={fx.rate || 34.5}
+            userTimezone={userTz}
+            holdings={holdings}
+            recentTransactions={recentTransactions}
+            canUndoLast={summary?.can_undo_last_transaction}
+            onClose={() => setTxModalOpen(false)}
+            onPortfolioChanged={refreshPortfolioAndNews}
+            onError={(msg) => showAppNotice('rose', msg)}
+          />
+        </Suspense>
+      )}
 
       <RunBriefingModal
         isOpen={showRunBriefingModal}
