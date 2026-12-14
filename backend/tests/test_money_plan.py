@@ -347,7 +347,7 @@ def test_cfo_review_endpoint_and_context_dossier(isolated_db):
 
         dossier = build_cfo_context_packet(res2.json()["money_plan"], mock_port["holdings"])
         assert "Pre-Computed What-If (15.0% Employee PVD vs 3.0% Employee PVD" in dossier
-        assert "VOO (60.0%)" in dossier
+        assert "VOO [UNTAGGED] 60.0%" in dossier
 
         chat_ctx = build_chat_money_plan_context()
         assert "BACKGROUND PERSONAL CFO & MONEY PLAN CONTEXT" in chat_ctx
@@ -462,3 +462,152 @@ def test_line_plan_command_webhook(isolated_db):
         mock_send.assert_called_once()
         sent_msgs = mock_send.call_args[0][2]
         assert "PERSONAL CFO PLAN REVIEW" in sent_msgs[0]["text"]
+
+
+def test_life_phases_milestones_and_trading_profile(isolated_db):
+    mock_port = {
+        "fx": {"rate": 35.0, "updated_at": "2026-12-14T00:00:00Z", "source": "mock"},
+        "summary": {
+            "total_capital_usd": 20_000.0,
+            "available_cash_usd": 500.0,  # 2.5% cash -> below 10% target => build_cash
+            "holding_count": 5,
+            "bucket_allocation": {
+                "core": {"market_value_usd": 17_500.0},
+                "satellite": {"market_value_usd": 0.0},
+                "trade": {"market_value_usd": 2_000.0},  # 10% actual vs 25% target
+            },
+        },
+        "holdings": [],
+    }
+    client = TestClient(app)
+
+    with patch(
+        "app.routers.money_plan.get_enriched_portfolio",
+        new=AsyncMock(return_value=mock_port),
+    ):
+        res = client.put(
+            "/api/money-plan/profile",
+            json={
+                "current_age": 27,
+                "target_age": 40,
+                "target_net_worth_thb": 40_000_000,
+                "trading_sleeve_pct": 25.0,
+                "max_single_swing_pct": 10.0,
+                "swing_horizon": "1-4w",
+                "target_dry_powder_pct": 10.0,
+                "life_phases": [
+                    {
+                        "id": "p1",
+                        "label": "Base",
+                        "start_age": 27,
+                        "end_age": 29,
+                        "monthly_dca_thb": 25_000,
+                        "annual_bonus_thb": 0,
+                    },
+                    {
+                        "id": "p2",
+                        "label": "Scale",
+                        "start_age": 30,
+                        "end_age": 40,
+                        "monthly_dca_thb": 250_000,
+                        "annual_bonus_thb": 500_000,
+                    },
+                ],
+            },
+        )
+        assert res.status_code == 200
+        d = res.json()
+        assert d["trajectory"]["uses_life_phases"] is True
+        assert d["trajectory"]["projected_base_at_target_thb"] > 40_000_000.0
+        assert d["summary"]["on_track"] is True
+        assert any(m["is_next"] for m in d["milestones"])
+        tp = d["trading_profile"]
+        assert tp["max_single_swing_usd"] == 2_000.0
+        assert tp["actual_trading_sleeve_pct"] == 10.0
+        assert tp["dry_powder_status"] == "build_cash"
+
+
+def test_cfo_copilot_chat_and_line_plan_question(isolated_db):
+    from app.plugins.line_plugin import line_plugin
+
+    valid_uid = "U" + ("b" * 32)
+    db_mod.update_settings({"line_user_id": valid_uid, "line_enabled": True})
+
+    mock_port = {
+        "fx": {"rate": 35.0, "updated_at": "2026-12-14T00:00:00Z", "source": "mock"},
+        "summary": {"total_capital_usd": 15_000.0, "available_cash_usd": 2_000.0, "holding_count": 1},
+        "holdings": [{"ticker": "GOOGL", "weight_pct": 100.0, "strategy_tag": "core", "unrealized_pnl_pct": 12.0}],
+        "watchlist": [],
+    }
+    client = TestClient(app)
+
+    with patch(
+        "app.services.ai_cfo.get_enriched_portfolio",
+        new=AsyncMock(return_value=mock_port),
+    ):
+        # 1. Web Co-Pilot chat works even with 0 daily briefings
+        r_post = client.post(
+            "/api/money-plan/chat",
+            json={"message": "How do I plan my path to 40M?"},
+        )
+        assert r_post.status_code == 200
+        assert len(r_post.json()["messages"]) == 2
+
+        r_get = client.get("/api/money-plan/chat")
+        assert r_get.status_code == 200
+        assert len(r_get.json()["messages"]) == 2
+
+        # 2. LINE "!plan <question>" routes to Co-Pilot strategist
+        fake_events = [
+            {
+                "user_id": valid_uid,
+                "reply_token": "tok_q_123",
+                "event_type": "text",
+                "text": "!plan should I drop PVD to 3%?",
+            }
+        ]
+        with patch.object(
+            line_plugin, "verify_and_parse_webhook", return_value=fake_events
+        ), patch.object(
+            line_plugin, "send_chat_reply", new=AsyncMock(return_value=True)
+        ) as mock_reply:
+            resp = client.post(
+                "/api/webhooks/line",
+                content=b"{}",
+                headers={"X-Line-Signature": "sig"},
+            )
+            assert resp.status_code == 200
+            mock_reply.assert_called_once()
+
+        # 3. Clear chat resets history cleanly
+        r_del = client.delete("/api/money-plan/chat")
+        assert r_del.status_code == 200
+        assert r_del.json()["messages"] == []
+
+
+def test_daily_line_digest_drops_news_dump_and_sends_advice_only():
+    from app.plugins.line_plugin import line_plugin
+
+    chunks = line_plugin.format_session_digest_chunks(
+        {
+            "trading_date": "2026-12-14",
+            "usd_thb_rate_at_gen": 35.0,
+            "portfolio_snapshot": [
+                {"ticker": "GOOGL", "market_value_usd": 5000.0, "net_cost_usd": 4500.0}
+            ],
+            "ticker_summaries": [
+                {
+                    "ticker": "GOOGL",
+                    "sentiment": "BEARISH",
+                    "summary_bullets": ["NOISY NEWS HEADLINE SHOULD NOT APPEAR ON LINE"],
+                    "references": [{"source": "Reuters", "url": "https://example.com/news"}],
+                }
+            ],
+            "overall_advice_markdown": "### 👀 Portfolio Alerts\n- **GOOGL:** Dipping hard — clean add zone.",
+        }
+    )
+    joined = "\n".join(chunks)
+    assert "STONKS DAILY GAME PLAN" in joined
+    assert "GOOGL: Dipping hard" in joined
+    assert "NOISY NEWS HEADLINE SHOULD NOT APPEAR ON LINE" not in joined
+    assert "https://example.com/news" not in joined

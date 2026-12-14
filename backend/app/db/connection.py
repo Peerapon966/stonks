@@ -318,6 +318,11 @@ def init_db() -> None:
                 sso_annual_thb REAL NOT NULL DEFAULT 9000.0,
                 annual_income_growth_pct REAL NOT NULL DEFAULT 5.0,
                 inflation_rate_pct REAL NOT NULL DEFAULT 2.5,
+                trading_sleeve_pct REAL NOT NULL DEFAULT 25.0,
+                max_single_swing_pct REAL NOT NULL DEFAULT 10.0,
+                swing_horizon TEXT NOT NULL DEFAULT '1-4w',
+                target_dry_powder_pct REAL NOT NULL DEFAULT 10.0,
+                life_phases_json TEXT NOT NULL DEFAULT '[]',
                 bucket_config_json TEXT NOT NULL DEFAULT '{}',
                 setup_completed INTEGER NOT NULL DEFAULT 0,
                 updated_at TEXT NOT NULL
@@ -362,11 +367,20 @@ def init_db() -> None:
                 sent_to_line INTEGER NOT NULL DEFAULT 0
             );
 
+            CREATE TABLE IF NOT EXISTS cfo_chat_messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                role TEXT NOT NULL CHECK(role IN ('user', 'assistant')),
+                channel TEXT NOT NULL DEFAULT 'web' CHECK(channel IN ('web', 'line')),
+                content TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+
             CREATE INDEX IF NOT EXISTS idx_daily_sessions_created_at ON daily_sessions(created_at);
             CREATE INDEX IF NOT EXISTS idx_chat_messages_session_id ON chat_messages(session_id);
             CREATE INDEX IF NOT EXISTS idx_auth_sessions_expires_at ON auth_sessions(expires_at);
             CREATE INDEX IF NOT EXISTS idx_wealth_accounts_bucket ON wealth_accounts(bucket);
             CREATE INDEX IF NOT EXISTS idx_money_plan_digests_created_at ON money_plan_digests(created_at);
+            CREATE INDEX IF NOT EXISTS idx_cfo_chat_messages_id ON cfo_chat_messages(id);
             """
         )
         _migrate_transactions_table(conn)
@@ -382,6 +396,23 @@ def init_db() -> None:
             conn.execute(
                 "ALTER TABLE portfolio_holdings ADD COLUMN strategy_tag TEXT NOT NULL DEFAULT ''"
             )
+
+        mp_cols = {
+            r["name"]
+            for r in conn.execute("PRAGMA table_info(money_plan_profile)").fetchall()
+        }
+        mp_migrations = [
+            ("trading_sleeve_pct", "REAL NOT NULL DEFAULT 25.0"),
+            ("max_single_swing_pct", "REAL NOT NULL DEFAULT 10.0"),
+            ("swing_horizon", "TEXT NOT NULL DEFAULT '1-4w'"),
+            ("target_dry_powder_pct", "REAL NOT NULL DEFAULT 10.0"),
+            ("life_phases_json", "TEXT NOT NULL DEFAULT '[]'"),
+        ]
+        for col_name, col_ddl in mp_migrations:
+            if col_name not in mp_cols:
+                conn.execute(
+                    f"ALTER TABLE money_plan_profile ADD COLUMN {col_name} {col_ddl}"
+                )
 
         for k, v in DEFAULT_SETTINGS.items():
             conn.execute(

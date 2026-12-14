@@ -55,6 +55,17 @@ def _parse_iso_days_ago(iso_str: Optional[str], now_dt: datetime) -> Optional[in
         return None
 
 
+def _find_active_phase(
+    age: int, life_phases: Optional[List[Dict[str, Any]]]
+) -> Optional[Dict[str, Any]]:
+    if not life_phases:
+        return None
+    for ph in life_phases:
+        if int(ph.get("start_age", 0)) <= age <= int(ph.get("end_age", 0)):
+            return ph
+    return None
+
+
 def _simulate_multi_bucket_path(
     start_balances: Dict[str, float],
     monthly_inflows: Dict[str, float],
@@ -65,12 +76,14 @@ def _simulate_multi_bucket_path(
     years: int,
     inflation_pct: float = 0.0,
     rate_shift_pct: float = 0.0,
+    current_age: int = 28,
+    life_phases: Optional[List[Dict[str, Any]]] = None,
+    auto_retirement_monthly_thb: float = 0.0,
 ) -> List[Dict[str, float]]:
     """
     Simulate month-by-month compounding across the 4 wealth buckets.
-    Returns annual points [year 0 .. years], each with total + per-bucket THB balances.
-    When inflation_pct > 0, applies Fisher real return ((1+r)/(1+i) - 1) so values are
-    expressed in Today's Baht purchasing power.
+    When `life_phases` covers a given age, uses that phase's monthly_dca_thb & annual_bonus_thb
+    (distributed across buckets via bonus_weights + automatic PVD/tax inflows).
     """
     balances = {b: max(0.0, float(start_balances.get(b, 0.0))) for b in VALID_WEALTH_BUCKETS}
     monthly_rates: Dict[str, float] = {}
@@ -96,24 +109,42 @@ def _simulate_multi_bucket_path(
     ]
 
     for yr in range(1, years + 1):
-        # In inflation-adjusted mode, contributions grow at nominal growth minus inflation
+        age_for_yr = current_age + yr - 1
+        phase = _find_active_phase(age_for_yr, life_phases)
+
         if infl > 0:
             step_factor = ((1.0 + g_y) / (1.0 + infl)) ** (yr - 1)
+            real_deflator = (1.0 + infl) ** (yr - 1)
         else:
             step_factor = (1.0 + g_y) ** (yr - 1)
+            real_deflator = 1.0
+
+        if phase is not None:
+            phase_dca = max(0.0, float(phase.get("monthly_dca_thb", 0.0))) / real_deflator
+            phase_bonus = max(0.0, float(phase.get("annual_bonus_thb", 0.0))) / real_deflator
+            auto_ret_adj = max(0.0, float(auto_retirement_monthly_thb)) * step_factor
+            yr_monthly_by_bucket = {
+                b: phase_dca * float(bonus_weights.get(b, 0.0))
+                + (auto_ret_adj if b == "thai_retirement" else 0.0)
+                for b in VALID_WEALTH_BUCKETS
+            }
+            yr_bonus = phase_bonus
+        else:
+            yr_monthly_by_bucket = {
+                b: max(0.0, float(monthly_inflows.get(b, 0.0))) * step_factor
+                for b in VALID_WEALTH_BUCKETS
+            }
+            yr_bonus = annual_bonus_net_thb * step_factor
 
         for _m in range(12):
             for b in VALID_WEALTH_BUCKETS:
-                contrib = max(0.0, float(monthly_inflows.get(b, 0.0))) * step_factor
-                balances[b] = balances[b] * (1.0 + monthly_rates[b]) + contrib
+                balances[b] = balances[b] * (1.0 + monthly_rates[b]) + yr_monthly_by_bucket[b]
 
-        # Annual bonus lump sum invested at year-end
-        if annual_bonus_net_thb > 0:
-            bonus_yr = annual_bonus_net_thb * step_factor
+        if yr_bonus > 0:
             for b in VALID_WEALTH_BUCKETS:
                 w = float(bonus_weights.get(b, 0.0))
                 if w > 0:
-                    balances[b] += bonus_yr * w
+                    balances[b] += yr_bonus * w
 
         points.append(
             {
@@ -179,6 +210,167 @@ def _solve_required_extra_monthly_dca(
             lo = mid
 
     return round(hi, 2)
+
+
+def _solve_required_annual_ramp_pct(
+    target_net_worth_thb: float,
+    start_balances: Dict[str, float],
+    monthly_inflows: Dict[str, float],
+    annual_returns_pct: Dict[str, float],
+    annual_bonus_net_thb: float,
+    bonus_weights: Dict[str, float],
+    years: int,
+) -> Optional[float]:
+    """Solve for the annual DCA growth % needed (from current DCA) to hit target_net_worth_thb."""
+    if years <= 1 or sum(monthly_inflows.values()) <= 0:
+        return None
+
+    def final_for_ramp(ramp_pct: float) -> float:
+        pts = _simulate_multi_bucket_path(
+            start_balances=start_balances,
+            monthly_inflows=monthly_inflows,
+            annual_returns_pct=annual_returns_pct,
+            annual_bonus_net_thb=annual_bonus_net_thb,
+            bonus_weights=bonus_weights,
+            annual_growth_pct=ramp_pct,
+            years=years,
+        )
+        return pts[-1]["total_thb"]
+
+    if final_for_ramp(0.0) >= target_net_worth_thb:
+        return 0.0
+    if final_for_ramp(80.0) < target_net_worth_thb:
+        return None
+
+    lo, hi = 0.0, 80.0
+    for _ in range(35):
+        mid = (lo + hi) / 2.0
+        if final_for_ramp(mid) >= target_net_worth_thb:
+            hi = mid
+        else:
+            lo = mid
+    return round(hi, 1)
+
+
+def _compute_eta_and_milestones(
+    target_net_worth_thb: float,
+    current_net_worth_thb: float,
+    start_balances: Dict[str, float],
+    monthly_inflows: Dict[str, float],
+    annual_returns_pct: Dict[str, float],
+    annual_bonus_net_thb: float,
+    bonus_weights: Dict[str, float],
+    annual_growth_pct: float,
+    current_age: int,
+    current_year: int,
+    life_phases: Optional[List[Dict[str, Any]]],
+    auto_retirement_monthly_thb: float,
+) -> Tuple[Optional[int], List[Dict[str, Any]]]:
+    """Simulate up to age 80 to compute exact Goal ETA Age and Milestone Staircase."""
+    horizon = max(1, 80 - current_age)
+    long_path = _simulate_multi_bucket_path(
+        start_balances=start_balances,
+        monthly_inflows=monthly_inflows,
+        annual_returns_pct=annual_returns_pct,
+        annual_bonus_net_thb=annual_bonus_net_thb,
+        bonus_weights=bonus_weights,
+        annual_growth_pct=annual_growth_pct,
+        years=horizon,
+        current_age=current_age,
+        life_phases=life_phases,
+        auto_retirement_monthly_thb=auto_retirement_monthly_thb,
+    )
+
+    eta_age: Optional[int] = None
+    for pt in long_path:
+        if pt["total_thb"] >= target_net_worth_thb:
+            eta_age = current_age + int(pt["year_offset"])
+            break
+
+    base_steps = [1_000_000.0, 3_000_000.0, 5_000_000.0, 10_000_000.0, 20_000_000.0, 40_000_000.0]
+    steps = sorted({s for s in base_steps if s < target_net_worth_thb} | {float(target_net_worth_thb)})
+
+    milestones: List[Dict[str, Any]] = []
+    next_assigned = False
+    for amt in steps:
+        achieved = current_net_worth_thb >= amt
+        is_next = (not achieved) and (not next_assigned)
+        if is_next:
+            next_assigned = True
+        proj_age: Optional[int] = None
+        proj_year: Optional[int] = None
+        for pt in long_path:
+            if pt["total_thb"] >= amt:
+                offset = int(pt["year_offset"])
+                proj_age = current_age + offset
+                proj_year = current_year + offset
+                break
+        milestones.append(
+            {
+                "amount_thb": amt,
+                "label": f"฿{amt / 1_000_000:.0f}M" if amt >= 1_000_000 else f"฿{amt:,.0f}",
+                "achieved": achieved,
+                "is_next": is_next,
+                "progress_pct": round(min(100.0, (current_net_worth_thb / amt) * 100.0), 1)
+                if amt > 0
+                else 0.0,
+                "projected_age": proj_age,
+                "projected_year": proj_year,
+            }
+        )
+    return eta_age, milestones
+
+
+def _compute_trading_profile_summary(
+    profile: Dict[str, Any],
+    us_portfolio_summary: Dict[str, Any],
+    us_total_usd: float,
+    fx_rate: float,
+) -> Dict[str, Any]:
+    """Compute actionable Run'n Gun swing sizing & dry-powder reserve status."""
+    sleeve_pct = float(profile.get("trading_sleeve_pct", 25.0))
+    max_swing_pct = float(profile.get("max_single_swing_pct", 10.0))
+    swing_horizon = str(profile.get("swing_horizon") or "1-4w")
+    target_dp_pct = float(profile.get("target_dry_powder_pct", 10.0))
+
+    actual_cash_usd = float(us_portfolio_summary.get("available_cash_usd") or 0.0)
+    actual_dp_pct = round((actual_cash_usd / us_total_usd) * 100.0, 1) if us_total_usd > 0 else 0.0
+
+    bucket_alloc = us_portfolio_summary.get("bucket_allocation") or {}
+    trade_entry = bucket_alloc.get("trade") or {}
+    actual_trade_usd = float(trade_entry.get("market_value_usd") or 0.0)
+    actual_trade_pct = round((actual_trade_usd / us_total_usd) * 100.0, 1) if us_total_usd > 0 else 0.0
+
+    target_dp_usd = round(us_total_usd * (target_dp_pct / 100.0), 2)
+    target_sleeve_usd = round(us_total_usd * (sleeve_pct / 100.0), 2)
+    max_single_swing_usd = round(us_total_usd * (max_swing_pct / 100.0), 2)
+    remaining_sleeve_usd = round(max(0.0, target_sleeve_usd - actual_trade_usd), 2)
+
+    if actual_cash_usd <= 0 or actual_dp_pct < max(2.0, target_dp_pct * 0.5):
+        dp_status = "build_cash"
+    elif actual_dp_pct > target_dp_pct + 8.0:
+        dp_status = "excess"
+    else:
+        dp_status = "ready"
+
+    return {
+        "trading_sleeve_pct": sleeve_pct,
+        "max_single_swing_pct": max_swing_pct,
+        "swing_horizon": swing_horizon,
+        "swing_horizon_label": "1–4 Weeks" if swing_horizon == "1-4w" else "1–3 Months",
+        "target_dry_powder_pct": target_dp_pct,
+        "actual_trading_sleeve_usd": round(actual_trade_usd, 2),
+        "actual_trading_sleeve_pct": actual_trade_pct,
+        "target_trading_sleeve_usd": target_sleeve_usd,
+        "remaining_trading_sleeve_usd": remaining_sleeve_usd,
+        "max_single_swing_usd": max_single_swing_usd,
+        "max_single_swing_thb": round(max_single_swing_usd * fx_rate, 2),
+        "actual_dry_powder_usd": round(actual_cash_usd, 2),
+        "actual_dry_powder_pct": actual_dp_pct,
+        "target_dry_powder_usd": target_dp_usd,
+        "dry_powder_gap_usd": round(max(0.0, target_dp_usd - actual_cash_usd), 2),
+        "dry_powder_status": dp_status,
+    }
 
 
 def _compute_allocation_and_next_dca(
@@ -459,31 +651,76 @@ def build_money_plan_dashboard(
     annual_bonus_net_thb = max(0.0, float(profile["annual_bonus_thb"]) * (1.0 - marginal_r))
     growth_pct = float(profile["annual_income_growth_pct"])
     inflation_pct = float(profile["inflation_rate_pct"])
+    life_phases = profile.get("life_phases") or []
 
     nom_bear = _simulate_multi_bucket_path(
         bucket_totals_thb, monthly_inflows, annual_returns, annual_bonus_net_thb,
         dca_weights, growth_pct, years, inflation_pct=0.0, rate_shift_pct=-2.0,
+        current_age=current_age, life_phases=life_phases,
+        auto_retirement_monthly_thb=auto_retirement_monthly_thb,
     )
     nom_base = _simulate_multi_bucket_path(
         bucket_totals_thb, monthly_inflows, annual_returns, annual_bonus_net_thb,
         dca_weights, growth_pct, years, inflation_pct=0.0, rate_shift_pct=0.0,
+        current_age=current_age, life_phases=life_phases,
+        auto_retirement_monthly_thb=auto_retirement_monthly_thb,
     )
     nom_bull = _simulate_multi_bucket_path(
         bucket_totals_thb, monthly_inflows, annual_returns, annual_bonus_net_thb,
         dca_weights, growth_pct, years, inflation_pct=0.0, rate_shift_pct=2.0,
+        current_age=current_age, life_phases=life_phases,
+        auto_retirement_monthly_thb=auto_retirement_monthly_thb,
     )
 
     real_bear = _simulate_multi_bucket_path(
         bucket_totals_thb, monthly_inflows, annual_returns, annual_bonus_net_thb,
         dca_weights, growth_pct, years, inflation_pct=inflation_pct, rate_shift_pct=-2.0,
+        current_age=current_age, life_phases=life_phases,
+        auto_retirement_monthly_thb=auto_retirement_monthly_thb,
     )
     real_base = _simulate_multi_bucket_path(
         bucket_totals_thb, monthly_inflows, annual_returns, annual_bonus_net_thb,
         dca_weights, growth_pct, years, inflation_pct=inflation_pct, rate_shift_pct=0.0,
+        current_age=current_age, life_phases=life_phases,
+        auto_retirement_monthly_thb=auto_retirement_monthly_thb,
     )
     real_bull = _simulate_multi_bucket_path(
         bucket_totals_thb, monthly_inflows, annual_returns, annual_bonus_net_thb,
         dca_weights, growth_pct, years, inflation_pct=inflation_pct, rate_shift_pct=2.0,
+        current_age=current_age, life_phases=life_phases,
+        auto_retirement_monthly_thb=auto_retirement_monthly_thb,
+    )
+
+    # Reverse-engineered Paths to Goal & Milestone Staircase
+    current_year = now_dt.year
+    eta_age, milestones = _compute_eta_and_milestones(
+        target_net_worth_thb=target_nw,
+        current_net_worth_thb=total_net_worth_thb,
+        start_balances=bucket_totals_thb,
+        monthly_inflows=monthly_inflows,
+        annual_returns_pct=annual_returns,
+        annual_bonus_net_thb=annual_bonus_net_thb,
+        bonus_weights=dca_weights,
+        annual_growth_pct=growth_pct,
+        current_age=current_age,
+        current_year=current_year,
+        life_phases=life_phases,
+        auto_retirement_monthly_thb=auto_retirement_monthly_thb,
+    )
+    required_ramp_pct = _solve_required_annual_ramp_pct(
+        target_net_worth_thb=target_nw,
+        start_balances=bucket_totals_thb,
+        monthly_inflows=monthly_inflows,
+        annual_returns_pct=annual_returns,
+        annual_bonus_net_thb=annual_bonus_net_thb,
+        bonus_weights=dca_weights,
+        years=years,
+    )
+    trading_profile = _compute_trading_profile_summary(
+        profile=profile,
+        us_portfolio_summary=us_portfolio_summary,
+        us_total_usd=us_total_usd,
+        fx_rate=fx_rate,
     )
 
     # Required discretionary DCA to hit target_net_worth_thb at Base CAGR
@@ -510,7 +747,6 @@ def build_money_plan_dashboard(
         dca_weights, growth_pct, years, inflation_pct=0.0, rate_shift_pct=0.0,
     )
 
-    current_year = now_dt.year
     trajectory_points: List[Dict[str, Any]] = []
     for idx in range(years + 1):
         trajectory_points.append(
@@ -638,12 +874,17 @@ def build_money_plan_dashboard(
             "years": years,
             "inflation_rate_pct": inflation_pct,
             "annual_income_growth_pct": growth_pct,
+            "uses_life_phases": len(life_phases) > 0,
+            "eta_age_at_current_pace": eta_age,
+            "required_annual_dca_ramp_pct": required_ramp_pct,
             "projected_bear_at_target_thb": nom_bear[-1]["total_thb"],
             "projected_base_at_target_thb": nom_base[-1]["total_thb"],
             "projected_bull_at_target_thb": nom_bull[-1]["total_thb"],
             "projected_real_base_at_target_thb": real_base[-1]["total_thb"],
             "points": trajectory_points,
         },
+        "milestones": milestones,
+        "trading_profile": trading_profile,
         "tax": tax_summary,
         "snapshots": snapshots,
         "digests": digests or [],

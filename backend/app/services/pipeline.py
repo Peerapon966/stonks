@@ -436,6 +436,39 @@ async def run_daily_briefing_pipeline(
             except Exception:
                 discovery_context_md = None
 
+            # Inject user's configured Trading & Risk Guardrails (Run'n Gun sleeve, max swing size, dry powder)
+            try:
+                from app.database import get_money_plan_profile
+                from app.services.money_plan_engine import _compute_trading_profile_summary
+
+                mp_prof = get_money_plan_profile()
+                us_total_usd = float(port_data["summary"].get("total_capital_usd") or 0.0)
+                tp = _compute_trading_profile_summary(
+                    profile=mp_prof,
+                    us_portfolio_summary=port_data["summary"],
+                    us_total_usd=us_total_usd,
+                    fx_rate=fx_rate,
+                )
+                tp_block = (
+                    "=== USER TRADING & RUN'N GUN RISK GUARDRAILS ===\n"
+                    f"- Target Active Trading Sleeve: {tp['trading_sleeve_pct']:.0f}% of US port (${tp['target_trading_sleeve_usd']:,.0f}) | Currently deployed in TRADE: {tp['actual_trading_sleeve_pct']:.1f}% (${tp['actual_trading_sleeve_usd']:,.0f}, room left: ${tp['remaining_trading_sleeve_usd']:,.0f})\n"
+                    f"- Max Single Swing Trade Size: {tp['max_single_swing_pct']:.0f}% of US port (${tp['max_single_swing_usd']:,.0f} / ฿{tp['max_single_swing_thb']:,.0f})\n"
+                    f"- Preferred Swing Horizon: {tp['swing_horizon_label']}\n"
+                    f"- Dry-Powder Cash Reserve: Actual ${tp['actual_dry_powder_usd']:,.2f} ({tp['actual_dry_powder_pct']:.1f}%) vs Target {tp['target_dry_powder_pct']:.0f}% (${tp['target_dry_powder_usd']:,.0f}) — Status: {tp['dry_powder_status'].upper()}"
+                    + (
+                        f" (Save +${tp['dry_powder_gap_usd']:,.0f} cash or trim a winner before launching a big new swing!)"
+                        if tp["dry_powder_status"] == "build_cash"
+                        else ""
+                    )
+                )
+                discovery_context_md = (
+                    f"{discovery_context_md}\n\n{tp_block}"
+                    if discovery_context_md
+                    else tp_block
+                )
+            except Exception:
+                pass
+
             ai_result = await generate_daily_briefing(
                 trading_date=trading_date,
                 usd_thb_rate=fx_rate,

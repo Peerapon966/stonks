@@ -211,10 +211,10 @@ class LineNotificationPlugin(NotificationPlugin):
         )
 
     def format_session_digest_chunks(self, session_data: Dict[str, Any]) -> List[str]:
+        """Format daily LINE push as a clean, advice-only strategist brief (no news dump)."""
         trading_date = session_data.get("trading_date", "")
         fx = float(session_data.get("usd_thb_rate_at_gen") or 34.5)
         port_items = session_data.get("portfolio_snapshot") or []
-        summaries = session_data.get("ticker_summaries") or []
         advice_md = session_data.get("overall_advice_markdown") or ""
 
         total_val_usd = sum(float(h.get("market_value_usd", 0)) for h in port_items)
@@ -223,36 +223,16 @@ class LineNotificationPlugin(NotificationPlugin):
         total_pnl_pct = ((total_pnl_usd / total_cost_usd) * 100.0) if total_cost_usd > 0 else 0.0
         total_val_thb = total_val_usd * fx
 
-        msg1_lines = [
-            f"📈 STONKS DAILY BRIEFING ({trading_date})",
-            f"💰 Port: ${total_val_usd:,.2f} (฿{total_val_thb:,.0f})",
-            f"📊 Net P&L: ${total_pnl_usd:+,.2f} ({total_pnl_pct:+.2f}%)",
-            f"💱 FX: 1 USD = {fx:.2f} THB",
-            "────────────────────",
-        ]
-        for item in summaries:
-            sym = item.get("ticker", "")
-            sent = item.get("sentiment", "NEUTRAL")
-            msg1_lines.append(f"🔹 {sym} [{sent}]")
-            for b in (item.get("summary_bullets") or [])[:3]:
-                msg1_lines.append(f"  • {b}")
-            refs = item.get("references") or []
-            if refs:
-                top_ref = refs[0]
-                msg1_lines.append(
-                    f"  🔗 {top_ref.get('source', 'Source')}: {top_ref.get('url', '')}"
-                )
-            msg1_lines.append("")
-
-        msg1 = "\n".join(msg1_lines).strip()
         clean_advice = _clean_markdown_for_line(advice_md)
-        msg2 = (
-            f"🧠 AI PORTFOLIO ADVICE\n"
+        full_msg = (
+            f"🎯 STONKS DAILY GAME PLAN ({trading_date})\n"
+            f"💰 US Port: ${total_val_usd:,.2f} (฿{total_val_thb:,.0f}) | P&L: ${total_pnl_usd:+,.2f} ({total_pnl_pct:+.1f}%)\n"
+            f"💱 FX: ฿{fx:.2f}/$\n"
             f"────────────────────\n"
             f"{clean_advice}\n\n"
-            f"💬 Reply directly to chat with your AI advisor, or use the Rich Menu below."
+            f"💬 Reply to talk strategy, or send !plan <question> for your Money Plan co-pilot."
         )
-        return _chunk_text_for_line(msg1) + _chunk_text_for_line(msg2)
+        return _chunk_text_for_line(full_msg)
 
     def format_cfo_digest_chunks(
         self,

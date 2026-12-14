@@ -488,6 +488,12 @@ export type LiveServerEvent =
       source?: string | null;
     }
   | {
+      type: 'cfo_chat_updated';
+      reason?: string;
+      channel?: string;
+      messages?: import('./moneyPlanTypes').CfoChatMessage[];
+    }
+  | {
       type: 'settings_updated';
       settings: AppSettings;
       scheduler: SchedulerStatus;

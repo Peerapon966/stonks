@@ -29,7 +29,7 @@ from app.services.ai_advisor import (
     cancel_active_chat_request,
     chat_with_advisor,
 )
-from app.services.ai_cfo import run_money_plan_cfo_review
+from app.services.ai_cfo import chat_with_cfo_strategist, run_money_plan_cfo_review
 from app.services.concurrency import (
     BriefingInProgressError,
     CfoReviewInProgressError,
@@ -422,8 +422,29 @@ async def line_webhook_endpoint(
                 action = "scout_ideas"
             elif low_txt in ("!plan", "/plan", "!cfo", "/cfo", "action=view_plan"):
                 action = "view_plan"
+            elif low_txt.startswith(("!plan ", "/plan ", "!cfo ", "/cfo ")):
+                action = "chat_plan"
+                action_params["question"] = [text.split(None, 1)[1].strip()]
 
         # 3. Handle Rich Menu & Postback Actions
+        if action == "chat_plan":
+            question = (action_params.get("question") or [""])[0].strip()
+            try:
+                res = await chat_with_cfo_strategist(user_message=question, channel="line")
+                await line_plugin.send_chat_reply(
+                    reply_token,
+                    sender_uid,
+                    res["assistant_message"]["content"],
+                )
+            except Exception as exc:
+                await line_plugin.send_chat_reply(
+                    reply_token,
+                    sender_uid,
+                    f"⚠️ Could not reach your Money Plan strategist right now: {exc}",
+                )
+            processed += 1
+            continue
+
         if action == "view_plan":
             try:
                 cfo_res = await run_money_plan_cfo_review(
