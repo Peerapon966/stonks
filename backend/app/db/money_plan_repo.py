@@ -8,8 +8,45 @@ from app.db.constants import (
     DEFAULT_MONEY_PLAN_PROFILE,
     MANUAL_WEALTH_BUCKETS,
     VALID_ACCOUNT_CURRENCIES,
+    VALID_SWING_HORIZONS,
     VALID_WEALTH_BUCKETS,
 )
+
+
+def normalize_life_phases(raw: Any) -> List[Dict[str, Any]]:
+    """Normalize multi-stage income/DCA life phases used by the trajectory planner."""
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except Exception:
+            raw = []
+    if not isinstance(raw, list):
+        return []
+    out: List[Dict[str, Any]] = []
+    for idx, item in enumerate(raw[:12]):
+        if not isinstance(item, dict):
+            continue
+        label = str(item.get("label") or f"Phase {idx + 1}").strip()[:60]
+        try:
+            start_age = max(15, min(99, int(item.get("start_age", 28))))
+            end_age = max(start_age, min(100, int(item.get("end_age", start_age + 2))))
+            monthly_dca = max(0.0, round(float(item.get("monthly_dca_thb", 0.0)), 2))
+            annual_bonus = max(0.0, round(float(item.get("annual_bonus_thb", 0.0)), 2))
+        except (TypeError, ValueError):
+            continue
+        out.append(
+            {
+                "id": str(item.get("id") or f"phase_{idx + 1}")[:32],
+                "label": label,
+                "start_age": start_age,
+                "end_age": end_age,
+                "monthly_dca_thb": monthly_dca,
+                "annual_bonus_thb": annual_bonus,
+                "notes": str(item.get("notes") or "").strip()[:160],
+            }
+        )
+    out.sort(key=lambda p: (p["start_age"], p["end_age"]))
+    return out
 
 
 def normalize_bucket_config(raw: Any) -> Dict[str, Dict[str, Any]]:
@@ -61,6 +98,10 @@ def _row_to_profile(row: Any) -> Dict[str, Any]:
         prof["updated_at"] = None
         return prof
 
+    row_keys = set(row.keys())
+    raw_horizon = str(row["swing_horizon"]).strip().lower() if "swing_horizon" in row_keys else "1-4w"
+    swing_horizon = raw_horizon if raw_horizon in VALID_SWING_HORIZONS else "1-4w"
+
     return {
         "current_age": int(row["current_age"]),
         "target_age": int(row["target_age"]),
@@ -77,6 +118,11 @@ def _row_to_profile(row: Any) -> Dict[str, Any]:
         "sso_annual_thb": float(row["sso_annual_thb"]),
         "annual_income_growth_pct": float(row["annual_income_growth_pct"]),
         "inflation_rate_pct": float(row["inflation_rate_pct"]),
+        "trading_sleeve_pct": float(row["trading_sleeve_pct"]) if "trading_sleeve_pct" in row_keys else 25.0,
+        "max_single_swing_pct": float(row["max_single_swing_pct"]) if "max_single_swing_pct" in row_keys else 10.0,
+        "swing_horizon": swing_horizon,
+        "target_dry_powder_pct": float(row["target_dry_powder_pct"]) if "target_dry_powder_pct" in row_keys else 10.0,
+        "life_phases": normalize_life_phases(row["life_phases_json"]) if "life_phases_json" in row_keys else [],
         "bucket_config": normalize_bucket_config(row["bucket_config_json"]),
         "setup_completed": bool(row["setup_completed"]),
         "updated_at": row["updated_at"],
@@ -108,6 +154,9 @@ def upsert_money_plan_profile(updates: Dict[str, Any]) -> Dict[str, Any]:
         "sso_annual_thb",
         "annual_income_growth_pct",
         "inflation_rate_pct",
+        "trading_sleeve_pct",
+        "max_single_swing_pct",
+        "target_dry_powder_pct",
     )
 
     for key in int_fields:
@@ -116,6 +165,12 @@ def upsert_money_plan_profile(updates: Dict[str, Any]) -> Dict[str, Any]:
     for key in float_fields:
         if key in updates and updates[key] is not None:
             merged[key] = float(updates[key])
+
+    if "swing_horizon" in updates and updates["swing_horizon"] is not None:
+        raw_h = str(updates["swing_horizon"]).strip().lower()
+        if raw_h not in VALID_SWING_HORIZONS:
+            raise ValueError("Swing horizon must be '1-4w' or '1-3m'.")
+        merged["swing_horizon"] = raw_h
 
     if merged["current_age"] < 15 or merged["current_age"] > 95:
         raise ValueError("Current age must be between 15 and 95.")
@@ -127,6 +182,14 @@ def upsert_money_plan_profile(updates: Dict[str, Any]) -> Dict[str, Any]:
         raise ValueError("Employee PVD rate must be between 0% and 15%.")
     if merged["pvd_employer_pct"] < 0 or merged["pvd_employer_pct"] > 15:
         raise ValueError("Employer PVD match rate must be between 0% and 15%.")
+    merged["trading_sleeve_pct"] = max(0.0, min(100.0, float(merged["trading_sleeve_pct"])))
+    merged["max_single_swing_pct"] = max(1.0, min(50.0, float(merged["max_single_swing_pct"])))
+    merged["target_dry_powder_pct"] = max(0.0, min(50.0, float(merged["target_dry_powder_pct"])))
+
+    if "life_phases" in updates and updates["life_phases"] is not None:
+        merged["life_phases"] = normalize_life_phases(updates["life_phases"])
+    else:
+        merged["life_phases"] = normalize_life_phases(merged.get("life_phases"))
 
     if "bucket_config" in updates and updates["bucket_config"] is not None:
         merged["bucket_config"] = normalize_bucket_config(updates["bucket_config"])
@@ -147,9 +210,11 @@ def upsert_money_plan_profile(updates: Dict[str, Any]) -> Dict[str, Any]:
                 monthly_gross_salary_thb, annual_bonus_thb, monthly_living_burn_thb,
                 pvd_employee_pct, pvd_employer_pct, annual_rmf_thb, annual_thai_esg_thb,
                 other_tax_deductions_thb, sso_annual_thb, annual_income_growth_pct,
-                inflation_rate_pct, bucket_config_json, setup_completed, updated_at
+                inflation_rate_pct, trading_sleeve_pct, max_single_swing_pct, swing_horizon,
+                target_dry_powder_pct, life_phases_json, bucket_config_json,
+                setup_completed, updated_at
             ) VALUES (
-                1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
             )
             ON CONFLICT(id) DO UPDATE SET
                 current_age = excluded.current_age,
@@ -167,6 +232,11 @@ def upsert_money_plan_profile(updates: Dict[str, Any]) -> Dict[str, Any]:
                 sso_annual_thb = excluded.sso_annual_thb,
                 annual_income_growth_pct = excluded.annual_income_growth_pct,
                 inflation_rate_pct = excluded.inflation_rate_pct,
+                trading_sleeve_pct = excluded.trading_sleeve_pct,
+                max_single_swing_pct = excluded.max_single_swing_pct,
+                swing_horizon = excluded.swing_horizon,
+                target_dry_powder_pct = excluded.target_dry_powder_pct,
+                life_phases_json = excluded.life_phases_json,
                 bucket_config_json = excluded.bucket_config_json,
                 setup_completed = excluded.setup_completed,
                 updated_at = excluded.updated_at
@@ -187,6 +257,11 @@ def upsert_money_plan_profile(updates: Dict[str, Any]) -> Dict[str, Any]:
                 merged["sso_annual_thb"],
                 merged["annual_income_growth_pct"],
                 merged["inflation_rate_pct"],
+                merged["trading_sleeve_pct"],
+                merged["max_single_swing_pct"],
+                merged["swing_horizon"],
+                merged["target_dry_powder_pct"],
+                json.dumps(merged["life_phases"]),
                 json.dumps(merged["bucket_config"]),
                 1 if merged["setup_completed"] else 0,
                 ts,
@@ -498,3 +573,54 @@ def list_money_plan_digests(limit: int = 15) -> List[Dict[str, Any]]:
         d["sent_to_line"] = bool(d["sent_to_line"])
         out.append(d)
     return out
+
+
+def list_cfo_chat_messages(limit: int = 40) -> List[Dict[str, Any]]:
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT * FROM cfo_chat_messages ORDER BY id DESC LIMIT ?",
+            (max(1, min(int(limit), 200)),),
+        ).fetchall()
+    return [dict(r) for r in reversed(rows)]
+
+
+def add_cfo_chat_turn(
+    user_content: str,
+    assistant_content: str,
+    channel: str = "web",
+) -> Dict[str, Any]:
+    ch = "line" if (channel or "").strip().lower() == "line" else "web"
+    ts_u = now_iso()
+    ts_a = now_iso()
+    with get_db() as conn:
+        cur_u = conn.execute(
+            "INSERT INTO cfo_chat_messages (role, channel, content, created_at) VALUES ('user', ?, ?, ?)",
+            (ch, user_content, ts_u),
+        )
+        cur_a = conn.execute(
+            "INSERT INTO cfo_chat_messages (role, channel, content, created_at) VALUES ('assistant', ?, ?, ?)",
+            (ch, assistant_content, ts_a),
+        )
+        # Keep history bounded to latest 100 messages (~50 turns)
+        conn.execute(
+            """
+            DELETE FROM cfo_chat_messages
+            WHERE id NOT IN (SELECT id FROM cfo_chat_messages ORDER BY id DESC LIMIT 100)
+            """
+        )
+        u_row = conn.execute(
+            "SELECT * FROM cfo_chat_messages WHERE id = ?", (cur_u.lastrowid,)
+        ).fetchone()
+        a_row = conn.execute(
+            "SELECT * FROM cfo_chat_messages WHERE id = ?", (cur_a.lastrowid,)
+        ).fetchone()
+    return {
+        "user_message": dict(u_row),
+        "assistant_message": dict(a_row),
+    }
+
+
+def clear_cfo_chat_messages() -> int:
+    with get_db() as conn:
+        cur = conn.execute("DELETE FROM cfo_chat_messages")
+    return cur.rowcount

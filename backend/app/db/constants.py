@@ -70,9 +70,16 @@ DEFAULT_MONEY_PLAN_PROFILE: Dict[str, Any] = {
     "sso_annual_thb": 9_000.0,
     "annual_income_growth_pct": 5.0,
     "inflation_rate_pct": 2.5,
+    "trading_sleeve_pct": 25.0,
+    "max_single_swing_pct": 10.0,
+    "swing_horizon": "1-4w",
+    "target_dry_powder_pct": 10.0,
+    "life_phases": [],
     "bucket_config": copy.deepcopy(DEFAULT_MONEY_PLAN_BUCKET_CONFIG),
     "setup_completed": False,
 }
+
+VALID_SWING_HORIZONS = ("1-4w", "1-3m")
 
 
 def normalize_strategy_tag(raw: Optional[str], required: bool = False) -> str:

@@ -384,7 +384,7 @@ def test_auth_rotation_line_ticket_and_channel_separation():
                 investor_level="beginner",
             )
             assert "BEGINNER (NOOB-FRIENDLY / PLAIN LANGUAGE)" in combined_beginner
-            assert "ACTIONABLE PORTFOLIO ADVICE RULES" in combined_beginner
+            assert "ATTENTION-ONLY PORTFOLIO ALERTS" in combined_beginner
             assert "NEVER use Markdown tables" in combined_beginner
             assert "USER ADDITIONAL INSTRUCTIONS" in combined_beginner
             assert "Focus on 5-year FCF compounding" in combined_beginner

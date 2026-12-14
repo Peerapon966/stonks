@@ -5,6 +5,7 @@ import {
   ApiHttpError,
   AppSettings,
   AppTabId,
+  CfoChatMessage,
   connectLiveEvents,
   Currency,
   DailySession,
@@ -154,6 +155,10 @@ export const App: React.FC = () => {
   });
   const [serverNewsRefreshing, setServerNewsRefreshing] = useState(false);
   const [serverCfoRunning, setServerCfoRunning] = useState(false);
+  const [liveCfoChatSyncEvent, setLiveCfoChatSyncEvent] = useState<{
+    seq: number;
+    messages: CfoChatMessage[];
+  } | null>(null);
   const [liveWebChats, setLiveWebChats] = useState<Record<number, WebSessionChatState>>({});
   const [liveSyncedSessionEvent, setLiveSyncedSessionEvent] = useState<{
     seq: number;
@@ -472,6 +477,16 @@ export const App: React.FC = () => {
           setServerCfoRunning(Boolean(evt.running));
           break;
         }
+        case 'cfo_chat_updated': {
+          if (Array.isArray(evt.messages)) {
+            syncSeqRef.current += 1;
+            setLiveCfoChatSyncEvent({
+              seq: syncSeqRef.current,
+              messages: evt.messages,
+            });
+          }
+          break;
+        }
         case 'settings_updated': {
           if (evt.settings) setSettings(evt.settings);
           if (evt.scheduler) setScheduler(evt.scheduler);
@@ -736,6 +751,7 @@ export const App: React.FC = () => {
               )}
               weeklySchedule={scheduler?.money_plan_digest}
               serverCfoRunning={serverCfoRunning}
+              liveCfoChatSyncEvent={liveCfoChatSyncEvent}
               refreshVersion={moneyPlanVersion}
               isAuthenticated={isAuthenticated}
               onGoToUsPortfolio={() => handleRequestSelectTab('overview')}

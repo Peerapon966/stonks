@@ -173,7 +173,8 @@ def test_sector_diverse_core_and_etf_selection_plus_prompts():
 
     chat_dir = build_chat_runtime_directive(investor_level="beginner", channel="web")
     assert "PLENTY OF FISH IN THE SEA" in chat_dir
-    assert "Fresh Fish & Diversification Radar" in CORE_BRIEFING_SYSTEM_PROMPT
+    assert "Core & Diversification Move" in CORE_BRIEFING_SYSTEM_PROMPT
+    assert "Run'n Gun Swing Watchlist" in CORE_BRIEFING_SYSTEM_PROMPT
     assert WIDE_LENS_DISCOVERY_RULES in CORE_BRIEFING_SYSTEM_PROMPT
 
     ctx = build_financial_context_prompt(

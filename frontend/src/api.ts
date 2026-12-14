@@ -1,6 +1,7 @@
 import {
   AppSettings,
   AuthSessionItem,
+  CfoChatMessage,
   ChatMessage,
   DailySession,
   EquitySnapshotPoint,
@@ -503,6 +504,24 @@ export const api = {
       money_plan: MoneyPlanDashboard;
     }>(`/api/money-plan/cfo-review?send_line=${sendLine}`, {
       method: 'POST',
+    }),
+
+  getCfoChat: (limit = 60) =>
+    requestJson<{ messages: CfoChatMessage[] }>(`/api/money-plan/chat?limit=${limit}`),
+
+  sendCfoChat: (message: string) =>
+    requestJson<{
+      user_message: CfoChatMessage;
+      assistant_message: CfoChatMessage;
+      messages: CfoChatMessage[];
+    }>('/api/money-plan/chat', {
+      method: 'POST',
+      body: JSON.stringify({ message }),
+    }),
+
+  clearCfoChat: () =>
+    requestJson<{ deleted: number; messages: CfoChatMessage[] }>('/api/money-plan/chat', {
+      method: 'DELETE',
     }),
 };
 

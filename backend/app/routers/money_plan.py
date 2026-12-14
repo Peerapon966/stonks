@@ -7,9 +7,11 @@ from pydantic import BaseModel, Field
 
 from app.database import (
     bulk_update_account_balances,
+    clear_cfo_chat_messages,
     create_wealth_account,
     delete_wealth_account,
     get_money_plan_profile,
+    list_cfo_chat_messages,
     list_money_plan_digests,
     list_net_worth_snapshots,
     list_wealth_accounts,
@@ -18,7 +20,7 @@ from app.database import (
     upsert_money_plan_profile,
 )
 from app.routers.auth import require_auth
-from app.services.ai_cfo import run_money_plan_cfo_review
+from app.services.ai_cfo import chat_with_cfo_strategist, run_money_plan_cfo_review
 from app.services.concurrency import CfoReviewInProgressError, broadcast_event
 from app.services.money_plan_engine import build_money_plan_dashboard
 from app.services.pipeline import get_enriched_portfolio
@@ -39,6 +41,16 @@ class BucketConfigItemPayload(BaseModel):
     target_allocation_pct: Optional[float] = Field(None, ge=0.0, le=100.0)
 
 
+class LifePhasePayload(BaseModel):
+    id: Optional[str] = Field(None, max_length=32)
+    label: str = Field(..., min_length=1, max_length=60)
+    start_age: int = Field(..., ge=15, le=99)
+    end_age: int = Field(..., ge=15, le=100)
+    monthly_dca_thb: float = Field(0.0, ge=0.0)
+    annual_bonus_thb: float = Field(0.0, ge=0.0)
+    notes: str = Field("", max_length=160)
+
+
 class MoneyPlanProfilePayload(BaseModel):
     current_age: Optional[int] = Field(None, ge=15, le=95)
     target_age: Optional[int] = Field(None, ge=16, le=100)
@@ -55,8 +67,17 @@ class MoneyPlanProfilePayload(BaseModel):
     sso_annual_thb: Optional[float] = Field(None, ge=0.0, le=20000.0)
     annual_income_growth_pct: Optional[float] = Field(None, ge=-10.0, le=40.0)
     inflation_rate_pct: Optional[float] = Field(None, ge=0.0, le=15.0)
+    trading_sleeve_pct: Optional[float] = Field(None, ge=0.0, le=100.0)
+    max_single_swing_pct: Optional[float] = Field(None, ge=1.0, le=50.0)
+    swing_horizon: Optional[str] = Field(None, pattern="^(1-4w|1-3m)$")
+    target_dry_powder_pct: Optional[float] = Field(None, ge=0.0, le=50.0)
+    life_phases: Optional[List[LifePhasePayload]] = None
     bucket_config: Optional[Dict[str, BucketConfigItemPayload]] = None
     setup_completed: Optional[bool] = None
+
+
+class CfoChatRequestPayload(BaseModel):
+    message: str = Field(..., min_length=1, max_length=4000)
 
 
 class WealthAccountCreatePayload(BaseModel):
@@ -250,3 +271,25 @@ async def trigger_cfo_review_endpoint(
         return await run_money_plan_cfo_review(digest_type="on_demand", send_line=send_line)
     except CfoReviewInProgressError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.get("/chat")
+async def get_cfo_chat_endpoint(
+    limit: int = Query(60, ge=1, le=200),
+) -> Dict[str, Any]:
+    return {"messages": list_cfo_chat_messages(limit=limit)}
+
+
+@router.post("/chat")
+async def send_cfo_chat_endpoint(payload: CfoChatRequestPayload) -> Dict[str, Any]:
+    try:
+        return await chat_with_cfo_strategist(user_message=payload.message, channel="web")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.delete("/chat")
+async def clear_cfo_chat_endpoint() -> Dict[str, Any]:
+    deleted = clear_cfo_chat_messages()
+    broadcast_event("cfo_chat_updated", {"reason": "cleared", "messages": []})
+    return {"deleted": deleted, "messages": []}

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Save, SlidersHorizontal, X } from 'lucide-react';
-import { BucketConfigEntry, MoneyPlanProfile, WealthBucketId } from '../../api';
+import { BucketConfigEntry, MoneyPlanProfile, SwingHorizon, WealthBucketId } from '../../api';
 
 interface MoneyPlanSetupDrawerProps {
   open: boolean;
@@ -38,6 +38,10 @@ export const MoneyPlanSetupDrawer: React.FC<MoneyPlanSetupDrawerProps> = ({
   const [otherDeductions, setOtherDeductions] = useState(profile.other_tax_deductions_thb);
   const [incomeGrowthPct, setIncomeGrowthPct] = useState(profile.annual_income_growth_pct);
   const [inflationPct, setInflationPct] = useState(profile.inflation_rate_pct);
+  const [tradingSleevePct, setTradingSleevePct] = useState(profile.trading_sleeve_pct ?? 25);
+  const [maxSingleSwingPct, setMaxSingleSwingPct] = useState(profile.max_single_swing_pct ?? 10);
+  const [swingHorizon, setSwingHorizon] = useState<SwingHorizon>(profile.swing_horizon ?? '1-4w');
+  const [targetDryPowderPct, setTargetDryPowderPct] = useState(profile.target_dry_powder_pct ?? 10);
   const [buckets, setBuckets] = useState<Record<WealthBucketId, BucketConfigEntry>>(
     profile.bucket_config
   );
@@ -59,6 +63,10 @@ export const MoneyPlanSetupDrawer: React.FC<MoneyPlanSetupDrawerProps> = ({
     setOtherDeductions(profile.other_tax_deductions_thb);
     setIncomeGrowthPct(profile.annual_income_growth_pct);
     setInflationPct(profile.inflation_rate_pct);
+    setTradingSleevePct(profile.trading_sleeve_pct ?? 25);
+    setMaxSingleSwingPct(profile.max_single_swing_pct ?? 10);
+    setSwingHorizon(profile.swing_horizon ?? '1-4w');
+    setTargetDryPowderPct(profile.target_dry_powder_pct ?? 10);
     setBuckets(JSON.parse(JSON.stringify(profile.bucket_config)));
     setError(null);
   }, [open, profile]);
@@ -114,6 +122,10 @@ export const MoneyPlanSetupDrawer: React.FC<MoneyPlanSetupDrawerProps> = ({
         other_tax_deductions_thb: otherDeductions,
         annual_income_growth_pct: incomeGrowthPct,
         inflation_rate_pct: inflationPct,
+        trading_sleeve_pct: tradingSleevePct,
+        max_single_swing_pct: maxSingleSwingPct,
+        swing_horizon: swingHorizon,
+        target_dry_powder_pct: targetDryPowderPct,
         bucket_config: buckets,
         setup_completed: true,
       });
@@ -399,6 +411,65 @@ export const MoneyPlanSetupDrawer: React.FC<MoneyPlanSetupDrawerProps> = ({
                   </div>
                 );
               })}
+            </div>
+          </div>
+
+          {/* Section 4: Active Trading & Run'n Gun Risk Profile */}
+          <div className="border-t border-slate-800 pt-4">
+            <h3 className="font-bold uppercase tracking-wider text-violet-400 text-[11px]">
+              4. Active Trading &amp; Run&apos;n Gun Risk Profile
+            </h3>
+            <p className="mt-0.5 text-[11px] text-slate-400">
+              Used by your daily LINE strategist and Co-Pilot to decide when to save cash vs. how to size active swing trades.
+            </p>
+            <div className="mt-2.5 grid grid-cols-2 gap-3 sm:grid-cols-4">
+              <label className="block">
+                <span className="text-slate-400">Trading Sleeve %</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  step="any"
+                  value={tradingSleevePct}
+                  onChange={(e) => setTradingSleevePct(Number(e.target.value))}
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-white"
+                />
+              </label>
+              <label className="block">
+                <span className="text-slate-400">Max Single Swing %</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={50}
+                  step="any"
+                  value={maxSingleSwingPct}
+                  onChange={(e) => setMaxSingleSwingPct(Number(e.target.value))}
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-white"
+                />
+              </label>
+              <label className="block">
+                <span className="text-slate-400">Swing Horizon</span>
+                <select
+                  value={swingHorizon}
+                  onChange={(e) => setSwingHorizon(e.target.value as SwingHorizon)}
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-white"
+                >
+                  <option value="1-4w">1–4 Weeks</option>
+                  <option value="1-3m">1–3 Months</option>
+                </select>
+              </label>
+              <label className="block">
+                <span className="text-slate-400">Target Cash Reserve %</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={50}
+                  step="any"
+                  value={targetDryPowderPct}
+                  onChange={(e) => setTargetDryPowderPct(Number(e.target.value))}
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-white"
+                />
+              </label>
             </div>
           </div>
 

@@ -1,3 +1,4 @@
+import asyncio
 from datetime import datetime
 import logging
 from typing import Any, Dict, List
@@ -6,9 +7,11 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from app.database import (
+    add_cfo_chat_turn,
     get_ledger_performance_stats,
     get_money_plan_profile,
     get_settings,
+    list_cfo_chat_messages,
     list_holdings,
     list_money_plan_digests,
     list_net_worth_snapshots,
@@ -83,11 +86,53 @@ def build_cfo_context_packet(
     if us_holdings:
         top_us = sorted(
             us_holdings, key=lambda h: float(h.get("weight_pct") or 0.0), reverse=True
-        )[:6]
+        )[:8]
         us_str = ", ".join(
-            f"{h['ticker']} ({float(h.get('weight_pct') or 0.0):.1f}%)" for h in top_us
+            f"{h['ticker']} [{(h.get('strategy_tag') or 'untagged').upper()}] {float(h.get('weight_pct') or 0.0):.1f}% (P&L {float(h.get('unrealized_pnl_pct') or 0.0):+.1f}%)"
+            for h in top_us
         )
-        lines.append(f"- Top US Portfolio Holdings: {us_str}")
+        lines.append(f"- US Portfolio Holdings: {us_str}")
+
+    tp = dashboard.get("trading_profile") or {}
+    if tp:
+        lines.extend(
+            [
+                "",
+                "=== ACTIVE TRADING & RUN'N GUN RISK PROFILE ===",
+                f"- Target Trading Sleeve: {tp['trading_sleeve_pct']:.0f}% (${tp['target_trading_sleeve_usd']:,.0f}) | Currently in TRADE: {tp['actual_trading_sleeve_pct']:.1f}% (${tp['actual_trading_sleeve_usd']:,.0f}, room left: ${tp['remaining_trading_sleeve_usd']:,.0f})",
+                f"- Max Single Swing Trade Size: {tp['max_single_swing_pct']:.0f}% (${tp['max_single_swing_usd']:,.0f} / ฿{tp['max_single_swing_thb']:,.0f}) | Preferred Horizon: {tp['swing_horizon_label']}",
+                f"- Dry-Powder Cash Reserve: ${tp['actual_dry_powder_usd']:,.2f} ({tp['actual_dry_powder_pct']:.1f}%) vs Target {tp['target_dry_powder_pct']:.0f}% (${tp['target_dry_powder_usd']:,.0f}) — Status: {tp['dry_powder_status'].upper()}",
+            ]
+        )
+
+    milestones = dashboard.get("milestones") or []
+    next_ms = next((m for m in milestones if m.get("is_next")), None)
+    eta_age = traj.get("eta_age_at_current_pace")
+    req_ramp = traj.get("required_annual_dca_ramp_pct")
+    life_phases = prof.get("life_phases") or []
+    lines.extend(
+        [
+            "",
+            "=== REVERSE-SOLVED PATHS TO GOAL & MILESTONES ===",
+            f"- Current Pace ETA for ฿{summ['target_net_worth_thb']:,.0f}: "
+            + (f"Age {eta_age}" if eta_age is not None else "Beyond Age 80 at current flat pace"),
+            f"- Required Annual DCA Growth Ramp (from current DCA): "
+            + (f"+{req_ramp:.1f}%/yr" if req_ramp is not None else "Needs income/career phase step-ups or higher return"),
+            f"- Next Reachable Milestone: "
+            + (
+                f"{next_ms['label']} ({next_ms['progress_pct']:.1f}% there, projected Age {next_ms['projected_age']} / {next_ms['projected_year']})"
+                if next_ms
+                else "Goal reached!"
+            ),
+        ]
+    )
+    if life_phases:
+        ph_summary = " | ".join(
+            f"Age {p['start_age']}–{p['end_age']} '{p['label']}': ฿{p['monthly_dca_thb']:,.0f}/mo DCA"
+            + (f" + ฿{p['annual_bonus_thb']:,.0f}/yr bonus" if p.get("annual_bonus_thb") else "")
+            for p in life_phases
+        )
+        lines.append(f"- Configured Life Phases: {ph_summary}")
 
     lines.extend(
         [
@@ -244,9 +289,8 @@ def _build_quantitative_cfo_fallback(
     )
 
 
-async def _call_openrouter_cfo(
-    system_prompt: str,
-    user_dossier: str,
+async def _call_openrouter_cfo_messages(
+    messages: List[Dict[str, str]],
     api_key: str,
     model_id: str,
     enable_reasoning: bool,
@@ -259,11 +303,8 @@ async def _call_openrouter_cfo(
     }
     base_payload: Dict[str, Any] = {
         "model": model_id,
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_dossier},
-        ],
-        "temperature": 0.35,
+        "messages": messages,
+        "temperature": 0.4,
         "stream": False,
     }
     if enable_reasoning:
@@ -289,6 +330,154 @@ async def _call_openrouter_cfo(
                 raise RuntimeError("Empty CFO response from OpenRouter.")
             return content
     raise RuntimeError("OpenRouter CFO request failed.")
+
+
+async def _call_openrouter_cfo(
+    system_prompt: str,
+    user_dossier: str,
+    api_key: str,
+    model_id: str,
+    enable_reasoning: bool,
+) -> str:
+    return await _call_openrouter_cfo_messages(
+        messages=[
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_dossier},
+        ],
+        api_key=api_key,
+        model_id=model_id,
+        enable_reasoning=enable_reasoning,
+    )
+
+
+async def chat_with_cfo_strategist(
+    user_message: str,
+    channel: str = "web",
+) -> Dict[str, Any]:
+    """
+    Always-unlocked interactive Personal CFO & Strategy Co-Pilot chat.
+    Combines live Money Plan, Thai Tax/PVD, Trading & Risk Profile, US Holdings,
+    and live US/Gold/ETF market discovery into a persistent conversation.
+    """
+    clean_msg = (user_message or "").strip()
+    if not clean_msg:
+        raise ValueError("Message cannot be empty.")
+
+    port = await get_enriched_portfolio(force_refresh=False)
+    profile = get_money_plan_profile()
+    accounts = list_wealth_accounts()
+    snapshots = list_net_worth_snapshots(limit=180)
+    dashboard = build_money_plan_dashboard(
+        profile=profile,
+        accounts=accounts,
+        us_portfolio_summary=port.get("summary") or {},
+        fx_info=port.get("fx") or {"rate": 34.5, "updated_at": None, "source": "default"},
+        snapshots=snapshots,
+        digests=list_money_plan_digests(limit=10),
+    )
+
+    dossier = build_cfo_context_packet(
+        dashboard=dashboard,
+        us_holdings=port.get("holdings") or [],
+    )
+
+    settings = get_settings()
+    finnhub_key = (settings.get("finnhub_api_key") or "").strip()
+    api_key = (settings.get("openrouter_api_key") or "").strip()
+    model_id = (settings.get("ai_flagship_model") or "anthropic/claude-opus-4.6").strip()
+    investor_level = (settings.get("investor_level") or "beginner").strip().lower()
+    custom_prompt = (settings.get("custom_advisor_prompt") or "").strip()
+    enable_reasoning = bool(settings.get("enable_reasoning", True))
+
+    # Optional live market discovery + ticker lookup when user asks about stocks, gold, or swings
+    market_extra_blocks: List[str] = []
+    low_q = clean_msg.lower()
+    wants_market_ideas = any(
+        kw in low_q
+        for kw in (
+            "stock", "etf", "gold", "gld", "swing", "trade", "trading", "aggressive",
+            "diversif", "buy", "sell", "add", "trim", "rebalance", "run", "visa", "meta", "voo",
+        )
+    )
+    if wants_market_ideas:
+        try:
+            from app.services.market_discovery import build_briefing_discovery_context
+
+            avail_cash = float((port.get("summary") or {}).get("available_cash_usd") or 0.0)
+            watch_syms = [w["ticker"] for w in (port.get("watchlist") or []) if w.get("ticker")]
+            disc_md = await asyncio.wait_for(
+                build_briefing_discovery_context(
+                    enriched_holdings=port.get("holdings") or [],
+                    available_cash_usd=avail_cash,
+                    watchlist_tickers=watch_syms,
+                ),
+                timeout=10.0,
+            )
+            if disc_md:
+                market_extra_blocks.append(disc_md)
+        except Exception as exc:
+            logger.debug("Optional CFO market discovery skipped: %s", exc)
+
+    try:
+        from app.services.market_discovery import build_chat_market_enrichment
+
+        live_ticker_md = await asyncio.wait_for(
+            build_chat_market_enrichment(
+                user_message=clean_msg,
+                session_system_prompt=dossier,
+                finnhub_api_key=finnhub_key,
+            ),
+            timeout=8.0,
+        )
+        if live_ticker_md:
+            market_extra_blocks.append(live_ticker_md)
+    except Exception as exc:
+        logger.debug("Optional CFO ticker enrichment skipped: %s", exc)
+
+    sys_prompt = build_cfo_system_prompt(
+        digest_type="chat",
+        investor_level=investor_level,
+        user_custom_prompt=custom_prompt,
+    )
+    full_sys = f"{sys_prompt}\n\n{dossier}"
+    if market_extra_blocks:
+        full_sys = f"{full_sys}\n\n" + "\n\n".join(market_extra_blocks)
+
+    history = list_cfo_chat_messages(limit=16)
+    llm_messages: List[Dict[str, str]] = [{"role": "system", "content": full_sys}]
+    for m in history:
+        llm_messages.append({"role": m["role"], "content": m["content"]})
+    llm_messages.append({"role": "user", "content": clean_msg})
+
+    if not api_key:
+        reply_text = _build_quantitative_cfo_fallback(dashboard, digest_type="on_demand")
+    else:
+        try:
+            reply_text = await _call_openrouter_cfo_messages(
+                messages=llm_messages,
+                api_key=api_key,
+                model_id=model_id,
+                enable_reasoning=enable_reasoning,
+            )
+        except Exception as exc:
+            logger.warning("CFO strategist chat failed, using fallback: %s", exc)
+            reply_text = _build_quantitative_cfo_fallback(dashboard, digest_type="on_demand")
+
+    turn = add_cfo_chat_turn(
+        user_content=clean_msg,
+        assistant_content=reply_text,
+        channel=channel,
+    )
+    all_messages = list_cfo_chat_messages(limit=60)
+    broadcast_event(
+        "cfo_chat_updated",
+        {"reason": "turn_committed", "channel": channel, "messages": all_messages},
+    )
+    return {
+        "user_message": turn["user_message"],
+        "assistant_message": turn["assistant_message"],
+        "messages": all_messages,
+    }
 
 
 async def run_money_plan_cfo_review(

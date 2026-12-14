@@ -16,6 +16,55 @@ export interface BucketConfigEntry {
   is_liquid?: boolean;
 }
 
+export type SwingHorizon = '1-4w' | '1-3m';
+
+export interface LifePhase {
+  id: string;
+  label: string;
+  start_age: number;
+  end_age: number;
+  monthly_dca_thb: number;
+  annual_bonus_thb: number;
+  notes: string;
+}
+
+export interface MilestoneStep {
+  amount_thb: number;
+  label: string;
+  achieved: boolean;
+  is_next: boolean;
+  progress_pct: number;
+  projected_age: number | null;
+  projected_year: number | null;
+}
+
+export interface TradingProfileSummary {
+  trading_sleeve_pct: number;
+  max_single_swing_pct: number;
+  swing_horizon: SwingHorizon;
+  swing_horizon_label: string;
+  target_dry_powder_pct: number;
+  actual_trading_sleeve_usd: number;
+  actual_trading_sleeve_pct: number;
+  target_trading_sleeve_usd: number;
+  remaining_trading_sleeve_usd: number;
+  max_single_swing_usd: number;
+  max_single_swing_thb: number;
+  actual_dry_powder_usd: number;
+  actual_dry_powder_pct: number;
+  target_dry_powder_usd: number;
+  dry_powder_gap_usd: number;
+  dry_powder_status: 'ready' | 'build_cash' | 'excess' | string;
+}
+
+export interface CfoChatMessage {
+  id: number;
+  role: 'user' | 'assistant';
+  channel: 'web' | 'line';
+  content: string;
+  created_at: string;
+}
+
 export interface MoneyPlanProfile {
   current_age: number;
   target_age: number;
@@ -32,6 +81,11 @@ export interface MoneyPlanProfile {
   sso_annual_thb: number;
   annual_income_growth_pct: number;
   inflation_rate_pct: number;
+  trading_sleeve_pct: number;
+  max_single_swing_pct: number;
+  swing_horizon: SwingHorizon;
+  target_dry_powder_pct: number;
+  life_phases: LifePhase[];
   bucket_config: Record<WealthBucketId, BucketConfigEntry>;
   setup_completed: boolean;
   updated_at: string | null;
@@ -155,6 +209,9 @@ export interface MoneyPlanTrajectory {
   years: number;
   inflation_rate_pct: number;
   annual_income_growth_pct: number;
+  uses_life_phases?: boolean;
+  eta_age_at_current_pace?: number | null;
+  required_annual_dca_ramp_pct?: number | null;
   projected_bear_at_target_thb: number;
   projected_base_at_target_thb: number;
   projected_bull_at_target_thb: number;
@@ -273,6 +330,8 @@ export interface MoneyPlanDashboard {
   accounts: WealthAccount[];
   allocation: MoneyPlanAllocation;
   trajectory: MoneyPlanTrajectory;
+  milestones?: MilestoneStep[];
+  trading_profile?: TradingProfileSummary;
   tax: ThaiTaxSummary;
   snapshots: NetWorthSnapshot[];
   digests: MoneyPlanDigest[];

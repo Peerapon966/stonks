@@ -34,9 +34,10 @@ export const NorthStarHeroCard: React.FC<NorthStarHeroCardProps> = ({
   onOpenCheckIn,
   onOpenSetup,
 }) => {
-  const { summary, profile, cashflow, fx } = data;
+  const { summary, profile, cashflow, trajectory, milestones = [], trading_profile, fx } = data;
   const fxRate = fx.rate || 34.5;
   const progressClamped = Math.min(100, Math.max(0, summary.goal_progress_pct));
+  const nextMilestone = milestones.find((m) => m.is_next) || null;
 
   const runwayTone =
     summary.runway_status === 'healthy'
@@ -172,8 +173,10 @@ export const NorthStarHeroCard: React.FC<NorthStarHeroCardProps> = ({
                 <AlertTriangle className="h-3.5 w-3.5" />
                 <span>
                   Base proj{' '}
-                  {formatCompactThbMoney(summary.projected_base_at_target_thb, currency, fxRate)} ·
-                  Need +{formatThbMoney(Math.max(0, cashflow.monthly_dca_gap_thb), currency, fxRate)}/mo DCA
+                  {formatCompactThbMoney(summary.projected_base_at_target_thb, currency, fxRate)}
+                  {trajectory.eta_age_at_current_pace
+                    ? ` · ETA Age ${trajectory.eta_age_at_current_pace}`
+                    : ' · Design life phases or ramp DCA'}
                 </span>
               </>
             )}
@@ -249,37 +252,58 @@ export const NorthStarHeroCard: React.FC<NorthStarHeroCardProps> = ({
           </div>
         </div>
 
-        {/* Monthly Wealth Building & Savings Rate */}
+        {/* Next Milestone & Pace */}
         <div className="rounded-xl border border-slate-800/90 bg-slate-950/60 p-3.5">
           <div className="flex items-center justify-between text-[11px] font-semibold text-slate-400">
-            <span>Monthly Wealth Build</span>
+            <span>Next Milestone</span>
             <span className="font-mono text-emerald-300">{cashflow.savings_rate_pct}% saved</span>
           </div>
           <div className="mt-1.5 text-lg font-bold text-white tabular-nums">
-            {formatThbMoney(cashflow.total_monthly_wealth_building_thb, currency, fxRate)}
-            <span className="text-xs font-normal text-slate-400">/mo</span>
+            {nextMilestone
+              ? formatCompactThbMoney(nextMilestone.amount_thb, currency, fxRate)
+              : 'Goal Hit!'}
           </div>
           <div className="mt-1 text-[11px] text-slate-400">
-            DCA {formatCompactThbMoney(cashflow.total_discretionary_dca_thb, currency, fxRate)} +
-            PVD/Tax {formatCompactThbMoney(cashflow.auto_retirement_monthly_thb, currency, fxRate)}
+            {nextMilestone ? (
+              <>
+                <strong className="text-sky-300">{nextMilestone.progress_pct}%</strong> there
+                {nextMilestone.projected_age ? ` · est. Age ${nextMilestone.projected_age}` : ''}
+              </>
+            ) : (
+              <>CAGR {summary.blended_cagr_pct.toFixed(1)}%/yr</>
+            )}
           </div>
         </div>
 
-        {/* Blended CAGR & Required DCA */}
+        {/* Active Trading Ammo & Max Single Swing */}
         <div className="rounded-xl border border-slate-800/90 bg-slate-950/60 p-3.5">
           <div className="flex items-center justify-between text-[11px] font-semibold text-slate-400">
-            <span>Weighted Exp. CAGR</span>
-            <span className="font-mono text-sky-300">{summary.blended_cagr_pct.toFixed(1)}%/yr</span>
+            <span>Run&apos;n Gun Ammo</span>
+            <span
+              className={`rounded-md border px-1.5 py-0.5 text-[10px] font-bold uppercase ${
+                trading_profile?.dry_powder_status === 'build_cash'
+                  ? 'border-amber-500/35 bg-amber-500/10 text-amber-300'
+                  : 'border-sky-500/35 bg-sky-500/10 text-sky-300'
+              }`}
+            >
+              {trading_profile?.dry_powder_status === 'build_cash' ? 'Save Cash' : 'Ready'}
+            </span>
           </div>
           <div className="mt-1.5 text-lg font-bold text-white tabular-nums">
-            {formatThbMoney(cashflow.required_discretionary_dca_thb, currency, fxRate)}
-            <span className="text-xs font-normal text-slate-400">/mo req</span>
+            {trading_profile
+              ? formatThbMoney(trading_profile.max_single_swing_thb, currency, fxRate)
+              : `${summary.blended_cagr_pct.toFixed(1)}%`}
+            <span className="text-xs font-normal text-slate-400"> max/swing</span>
           </div>
           <div className="mt-1 text-[11px] text-slate-400">
-            Today&apos;s Baht proj:{' '}
-            <strong className="text-slate-200">
-              {formatCompactThbMoney(summary.projected_real_at_target_thb, currency, fxRate)}
-            </strong>
+            {trading_profile ? (
+              <>
+                Sleeve {trading_profile.actual_trading_sleeve_pct}% /{' '}
+                {trading_profile.trading_sleeve_pct}% · {trading_profile.swing_horizon_label}
+              </>
+            ) : (
+              <>Weighted CAGR {summary.blended_cagr_pct.toFixed(1)}%/yr</>
+            )}
           </div>
         </div>
       </div>
