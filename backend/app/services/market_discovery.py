@@ -13,21 +13,16 @@ from app.database import (
 )
 from app.services.ai_prompts import format_scout_candidate_block
 from app.services.market_catalog import (
-    ALL_DISCOVERY_PILLARS,
     BROAD_EQUITY_CATALOG,
-    CAP_WEIGHTED_SP500_ETFS,
     CASE_SENSITIVE_CATALOG_SYMS,
     CORE_ETF_CATALOG,
     DISCOVERY_INTENT_KEYWORDS,
-    MEGA_TECH_GROWTH_TICKERS,
     SCOUT_SCAN_UNIVERSE,
     SECTOR_BENCHMARK_ETFS,
-    SP500_TOP_OVERLAP_GIANTS,
     UPPERCASE_ENGLISH_STOPWORDS,
     analyze_portfolio_diversification,
     format_diversification_diagnosis_markdown,
     get_ticker_blurb,
-    infer_holding_pillar,
 )
 from app.services.market_data import (
     POPULAR_US_TICKERS,

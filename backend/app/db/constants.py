@@ -8,8 +8,6 @@ STRATEGY_TAG_LABELS: Dict[str, str] = {
     "trade": "TRADE (Short-Term)",
 }
 
-VALID_LEDGER_EVENTS = ("INIT", "BUY", "SELL", "DEPOSIT", "WITHDRAW", "DIVIDEND")
-
 VALID_WEALTH_BUCKETS = (
     "us_portfolio",
     "cash_emergency",
