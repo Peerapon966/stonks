@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Save, SlidersHorizontal, X } from 'lucide-react';
+import { ChevronDown, Save, SlidersHorizontal, X } from 'lucide-react';
 import { BucketConfigEntry, MoneyPlanProfile, SwingHorizon, WealthBucketId } from '../../api';
 
 interface MoneyPlanSetupDrawerProps {
@@ -365,9 +365,11 @@ export const MoneyPlanSetupDrawer: React.FC<MoneyPlanSetupDrawerProps> = ({
                   >
                     <div className="font-bold text-slate-200">{row.label}</div>
                     <label className="block">
-                      <span className="text-[10px] text-slate-400">Exp. Return %/yr</span>
+                      <span className="text-[10px] text-slate-400">Avg Growth %/yr (preset)</span>
                       <input
                         type="number"
+                        min={-10}
+                        max={25}
                         step="any"
                         value={cfg?.expected_return_pct ?? 6}
                         onChange={(e) =>
@@ -414,17 +416,19 @@ export const MoneyPlanSetupDrawer: React.FC<MoneyPlanSetupDrawerProps> = ({
             </div>
           </div>
 
-          {/* Section 4: Active Trading & Run'n Gun Risk Profile */}
+          {/* Section 4: Short-Term Trading & Cash Rules (Plain English) */}
           <div className="border-t border-slate-800 pt-4">
             <h3 className="font-bold uppercase tracking-wider text-violet-400 text-[11px]">
-              4. Active Trading &amp; Run&apos;n Gun Risk Profile
+              4. Short-Term Trading &amp; Dip-Buying Cash Rules
             </h3>
             <p className="mt-0.5 text-[11px] text-slate-400">
-              Used by your daily LINE strategist and Co-Pilot to decide when to save cash vs. how to size active swing trades.
+              Tells your daily LINE assistant how much of your US stock money you&apos;re willing to use for quick profit trades vs. keeping spare cash ready for dips.
             </p>
-            <div className="mt-2.5 grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <div className="mt-2.5 grid grid-cols-2 gap-3 sm:grid-cols-4 items-end">
               <label className="block">
-                <span className="text-slate-400">Trading Sleeve %</span>
+                <span className="block truncate text-slate-400" title="Max % of US portfolio used for short-term trades">
+                  Short-Term Budget %
+                </span>
                 <input
                   type="number"
                   min={0}
@@ -432,11 +436,13 @@ export const MoneyPlanSetupDrawer: React.FC<MoneyPlanSetupDrawerProps> = ({
                   step="any"
                   value={tradingSleevePct}
                   onChange={(e) => setTradingSleevePct(Number(e.target.value))}
-                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-white"
+                  className="mt-1 h-9 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 font-mono text-white focus:border-emerald-500 focus:outline-none"
                 />
               </label>
               <label className="block">
-                <span className="text-slate-400">Max Single Swing %</span>
+                <span className="block truncate text-slate-400" title="Max % of US portfolio risked on a single short-term trade">
+                  Max Bet / 1 Trade %
+                </span>
                 <input
                   type="number"
                   min={1}
@@ -444,22 +450,27 @@ export const MoneyPlanSetupDrawer: React.FC<MoneyPlanSetupDrawerProps> = ({
                   step="any"
                   value={maxSingleSwingPct}
                   onChange={(e) => setMaxSingleSwingPct(Number(e.target.value))}
-                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-white"
+                  className="mt-1 h-9 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 font-mono text-white focus:border-emerald-500 focus:outline-none"
                 />
               </label>
               <label className="block">
-                <span className="text-slate-400">Swing Horizon</span>
-                <select
-                  value={swingHorizon}
-                  onChange={(e) => setSwingHorizon(e.target.value as SwingHorizon)}
-                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-white"
-                >
-                  <option value="1-4w">1–4 Weeks</option>
-                  <option value="1-3m">1–3 Months</option>
-                </select>
+                <span className="block truncate text-slate-400">Typical Hold Time</span>
+                <div className="relative mt-1">
+                  <select
+                    value={swingHorizon}
+                    onChange={(e) => setSwingHorizon(e.target.value as SwingHorizon)}
+                    className="appearance-none cursor-pointer h-9 w-full rounded-lg border border-slate-700 bg-slate-950 pl-2.5 pr-7 text-white focus:border-emerald-500 focus:outline-none"
+                  >
+                    <option value="1-4w">1–4 Weeks</option>
+                    <option value="1-3m">1–3 Months</option>
+                  </select>
+                  <ChevronDown className="pointer-events-none absolute right-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                </div>
               </label>
               <label className="block">
-                <span className="text-slate-400">Target Cash Reserve %</span>
+                <span className="block truncate text-slate-400" title="Target % of US portfolio kept in brokerage cash to buy dips">
+                  Spare Dip Cash %
+                </span>
                 <input
                   type="number"
                   min={0}
@@ -467,7 +478,7 @@ export const MoneyPlanSetupDrawer: React.FC<MoneyPlanSetupDrawerProps> = ({
                   step="any"
                   value={targetDryPowderPct}
                   onChange={(e) => setTargetDryPowderPct(Number(e.target.value))}
-                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-white"
+                  className="mt-1 h-9 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 font-mono text-white focus:border-emerald-500 focus:outline-none"
                 />
               </label>
             </div>

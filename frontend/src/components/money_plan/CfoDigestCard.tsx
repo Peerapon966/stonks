@@ -101,7 +101,10 @@ export const CfoDigestCard: React.FC<CfoDigestCardProps> = ({
 
         <div className="flex flex-wrap items-center gap-2.5">
           {lineConfigured && (
-            <label className="inline-flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer select-none">
+            <label
+              title="One-time option: also send a copy to LINE when you click Run CFO Plan Review right now (your Sunday Weekly Pulse already sends to LINE automatically)"
+              className="inline-flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer select-none"
+            >
               <input
                 type="checkbox"
                 checked={alsoPushLine}
@@ -109,7 +112,7 @@ export const CfoDigestCard: React.FC<CfoDigestCardProps> = ({
                 className="h-3.5 w-3.5 accent-emerald-500"
               />
               <Send className="h-3 w-3 text-emerald-400" />
-              <span>Push to LINE</span>
+              <span>Also send this run to LINE</span>
             </label>
           )}
 
