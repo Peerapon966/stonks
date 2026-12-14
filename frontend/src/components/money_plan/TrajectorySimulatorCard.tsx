@@ -4,6 +4,7 @@ import {
   Currency,
   formatCompactThbMoney,
   formatThbMoney,
+  LifePhase,
   MoneyPlanDashboard,
   WealthBucketId,
 } from '../../api';
@@ -38,7 +39,12 @@ function simulateClientPath(
   annualGrowthPct: number,
   years: number,
   inflationPct: number,
-  rateShiftPct: number
+  rateShiftPct: number,
+  currentAge: number,
+  lifePhases: LifePhase[],
+  autoRetirementMonthly: number,
+  extraMonthlyDca: number,
+  extraAnnualBonus: number
 ): number[] {
   const bals: Record<WealthBucketId, number> = { ...startBalances };
   const infl = inflationPct > 0 ? inflationPct / 100 : 0;
@@ -63,17 +69,39 @@ function simulateClientPath(
   ];
 
   for (let yr = 1; yr <= years; yr++) {
+    const ageForYr = currentAge + yr - 1;
+    const phase = lifePhases.find((p) => p.start_age <= ageForYr && ageForYr <= p.end_age);
     const step =
       infl > 0
         ? Math.pow((1 + gY) / (1 + infl), yr - 1)
         : Math.pow(1 + gY, yr - 1);
+    const deflator = infl > 0 ? Math.pow(1 + infl, yr - 1) : 1;
+
+    const yrMonthly: Record<WealthBucketId, number> = phase
+      ? {
+          us_portfolio: (Math.max(0, phase.monthly_dca_thb + extraMonthlyDca) * bonusWeights.us_portfolio) / deflator,
+          cash_emergency: (Math.max(0, phase.monthly_dca_thb + extraMonthlyDca) * bonusWeights.cash_emergency) / deflator,
+          thai_retirement:
+            (Math.max(0, phase.monthly_dca_thb + extraMonthlyDca) * bonusWeights.thai_retirement) / deflator +
+            autoRetirementMonthly * step,
+          gold_crypto: (Math.max(0, phase.monthly_dca_thb + extraMonthlyDca) * bonusWeights.gold_crypto) / deflator,
+        }
+      : {
+          us_portfolio: monthlyInflows.us_portfolio * step,
+          cash_emergency: monthlyInflows.cash_emergency * step,
+          thai_retirement: monthlyInflows.thai_retirement * step,
+          gold_crypto: monthlyInflows.gold_crypto * step,
+        };
+
     for (let m = 0; m < 12; m++) {
       for (const b of BUCKET_IDS) {
-        bals[b] = bals[b] * (1 + mRates[b]) + monthlyInflows[b] * step;
+        bals[b] = bals[b] * (1 + mRates[b]) + yrMonthly[b];
       }
     }
-    if (annualBonusNet > 0) {
-      const bYr = annualBonusNet * step;
+    const bYr = phase
+      ? Math.max(0, phase.annual_bonus_thb + extraAnnualBonus) / deflator
+      : annualBonusNet * step;
+    if (bYr > 0) {
       for (const b of BUCKET_IDS) {
         bals[b] += bYr * bonusWeights[b];
       }
@@ -162,6 +190,7 @@ export const TrajectorySimulatorCard: React.FC<TrajectorySimulatorCardProps> = (
 
     const infl = useRealBaht ? profile.inflation_rate_pct : 0;
     const bonusNet = Math.max(0, cashflow.annual_bonus_net_est_thb + extraBonusThb);
+    const phases = profile.life_phases || [];
     const bear = simulateClientPath(
       startBalances,
       monthlyInflows,
@@ -171,7 +200,12 @@ export const TrajectorySimulatorCard: React.FC<TrajectorySimulatorCardProps> = (
       profile.annual_income_growth_pct,
       trajectory.years,
       infl,
-      -2
+      -2,
+      profile.current_age,
+      phases,
+      cashflow.auto_retirement_monthly_thb,
+      extraMonthlyDcaThb,
+      extraBonusThb
     );
     const base = simulateClientPath(
       startBalances,
@@ -182,7 +216,12 @@ export const TrajectorySimulatorCard: React.FC<TrajectorySimulatorCardProps> = (
       profile.annual_income_growth_pct,
       trajectory.years,
       infl,
-      0
+      0,
+      profile.current_age,
+      phases,
+      cashflow.auto_retirement_monthly_thb,
+      extraMonthlyDcaThb,
+      extraBonusThb
     );
     const bull = simulateClientPath(
       startBalances,
@@ -193,7 +232,12 @@ export const TrajectorySimulatorCard: React.FC<TrajectorySimulatorCardProps> = (
       profile.annual_income_growth_pct,
       trajectory.years,
       infl,
-      2
+      2,
+      profile.current_age,
+      phases,
+      cashflow.auto_retirement_monthly_thb,
+      extraMonthlyDcaThb,
+      extraBonusThb
     );
 
     return trajectory.points.map((pt, idx) => ({
@@ -216,6 +260,8 @@ export const TrajectorySimulatorCard: React.FC<TrajectorySimulatorCardProps> = (
     extraBonusThb,
     profile.inflation_rate_pct,
     profile.annual_income_growth_pct,
+    profile.current_age,
+    profile.life_phases,
   ]);
 
   const finalPoint = simPoints[simPoints.length - 1];

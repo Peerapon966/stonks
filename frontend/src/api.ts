@@ -494,9 +494,6 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  getMoneyPlanDigests: (limit = 15) =>
-    requestJson<{ digests: MoneyPlanDigest[] }>(`/api/money-plan/digests?limit=${limit}`),
-
   runCfoReview: (sendLine = false) =>
     requestJson<{
       digest: MoneyPlanDigest;
