@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ChevronDown, Save, SlidersHorizontal, X } from 'lucide-react';
+import { ChevronDown, Info, Save, SlidersHorizontal, X } from 'lucide-react';
 import { BucketConfigEntry, MoneyPlanProfile, SwingHorizon, WealthBucketId } from '../../api';
 
 interface MoneyPlanSetupDrawerProps {
@@ -10,11 +10,36 @@ interface MoneyPlanSetupDrawerProps {
   onSaveProfile: (payload: Partial<MoneyPlanProfile>) => Promise<unknown>;
 }
 
-const BUCKET_ROWS: Array<{ id: WealthBucketId; label: string }> = [
-  { id: 'us_portfolio', label: 'US Portfolio' },
-  { id: 'cash_emergency', label: 'Cash & Emergency Fund' },
-  { id: 'thai_retirement', label: 'Thai Retirement (PVD/RMF/ESG)' },
-  { id: 'gold_crypto', label: 'Gold & Crypto / Alternatives' },
+const BUCKET_ROWS: Array<{
+  id: WealthBucketId;
+  label: string;
+  baselinePct: number;
+  hint: string;
+}> = [
+  {
+    id: 'us_portfolio',
+    label: 'US Portfolio',
+    baselinePct: 10,
+    hint: 'Monthly cash sent to US stocks/ETFs',
+  },
+  {
+    id: 'gold_crypto',
+    label: 'Gold & Crypto / Alternatives',
+    baselinePct: 8,
+    hint: 'Monthly gold or crypto accumulation',
+  },
+  {
+    id: 'thai_retirement',
+    label: 'Extra RMF / Thai ESG',
+    baselinePct: 6,
+    hint: 'Optional monthly DCA on top of payroll PVD',
+  },
+  {
+    id: 'cash_emergency',
+    label: 'Cash & Emergency Shield',
+    baselinePct: 2,
+    hint: 'Monthly cash top-up (set 0 once 6-mo full)',
+  },
 ];
 
 export const MoneyPlanSetupDrawer: React.FC<MoneyPlanSetupDrawerProps> = ({
@@ -33,11 +58,7 @@ export const MoneyPlanSetupDrawer: React.FC<MoneyPlanSetupDrawerProps> = ({
   const [livingBurn, setLivingBurn] = useState(profile.monthly_living_burn_thb);
   const [pvdEmpPct, setPvdEmpPct] = useState(profile.pvd_employee_pct);
   const [pvdErPct, setPvdErPct] = useState(profile.pvd_employer_pct);
-  const [annualRmf, setAnnualRmf] = useState(profile.annual_rmf_thb);
-  const [annualThaiEsg, setAnnualThaiEsg] = useState(profile.annual_thai_esg_thb);
   const [otherDeductions, setOtherDeductions] = useState(profile.other_tax_deductions_thb);
-  const [incomeGrowthPct, setIncomeGrowthPct] = useState(profile.annual_income_growth_pct);
-  const [inflationPct, setInflationPct] = useState(profile.inflation_rate_pct);
   const [tradingSleevePct, setTradingSleevePct] = useState(profile.trading_sleeve_pct ?? 25);
   const [maxSingleSwingPct, setMaxSingleSwingPct] = useState(profile.max_single_swing_pct ?? 10);
   const [swingHorizon, setSwingHorizon] = useState<SwingHorizon>(profile.swing_horizon ?? '1-4w');
@@ -58,11 +79,7 @@ export const MoneyPlanSetupDrawer: React.FC<MoneyPlanSetupDrawerProps> = ({
     setLivingBurn(profile.monthly_living_burn_thb);
     setPvdEmpPct(profile.pvd_employee_pct);
     setPvdErPct(profile.pvd_employer_pct);
-    setAnnualRmf(profile.annual_rmf_thb);
-    setAnnualThaiEsg(profile.annual_thai_esg_thb);
     setOtherDeductions(profile.other_tax_deductions_thb);
-    setIncomeGrowthPct(profile.annual_income_growth_pct);
-    setInflationPct(profile.inflation_rate_pct);
     setTradingSleevePct(profile.trading_sleeve_pct ?? 25);
     setMaxSingleSwingPct(profile.max_single_swing_pct ?? 10);
     setSwingHorizon(profile.swing_horizon ?? '1-4w');
@@ -73,36 +90,25 @@ export const MoneyPlanSetupDrawer: React.FC<MoneyPlanSetupDrawerProps> = ({
 
   if (!open) return null;
 
-  const updateBucket = (
-    id: WealthBucketId,
-    field: keyof BucketConfigEntry,
-    value: number | null
-  ) => {
+  const updateBucketDca = (id: WealthBucketId, monthlyDcaThb: number) => {
     setBuckets((prev) => ({
       ...prev,
       [id]: {
         ...prev[id],
-        [field]: value,
+        monthly_dca_thb: Math.max(0, monthlyDcaThb),
       },
     }));
   };
 
-  const targetAllocSum = BUCKET_ROWS.reduce(
-    (sum, r) => sum + (buckets[r.id]?.target_allocation_pct ?? 0),
+  const totalMonthlyDca = BUCKET_ROWS.reduce(
+    (sum, r) => sum + (buckets[r.id]?.monthly_dca_thb ?? 0),
     0
-  );
-  const hasAnyTargetAlloc = BUCKET_ROWS.some(
-    (r) => buckets[r.id]?.target_allocation_pct !== null
   );
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (targetAge <= currentAge) {
       setError('Target age must be greater than current age.');
-      return;
-    }
-    if (hasAnyTargetAlloc && (targetAllocSum < 99 || targetAllocSum > 101)) {
-      setError(`Target allocation % currently sums to ${targetAllocSum.toFixed(1)}% (must equal 100% or leave blank).`);
       return;
     }
     setError(null);
@@ -117,11 +123,7 @@ export const MoneyPlanSetupDrawer: React.FC<MoneyPlanSetupDrawerProps> = ({
         monthly_living_burn_thb: livingBurn,
         pvd_employee_pct: pvdEmpPct,
         pvd_employer_pct: pvdErPct,
-        annual_rmf_thb: annualRmf,
-        annual_thai_esg_thb: annualThaiEsg,
         other_tax_deductions_thb: otherDeductions,
-        annual_income_growth_pct: incomeGrowthPct,
-        inflation_rate_pct: inflationPct,
         trading_sleeve_pct: tradingSleevePct,
         max_single_swing_pct: maxSingleSwingPct,
         swing_horizon: swingHorizon,
@@ -137,16 +139,16 @@ export const MoneyPlanSetupDrawer: React.FC<MoneyPlanSetupDrawerProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm">
-      <div className="w-full max-w-3xl rounded-2xl border border-slate-800 bg-slate-900 shadow-2xl overflow-hidden">
+      <div className="w-full max-w-2xl rounded-2xl border border-slate-800 bg-slate-900 shadow-2xl overflow-hidden">
         <div className="flex items-center justify-between border-b border-slate-800 px-5 py-4">
           <div className="flex items-center gap-2.5">
             <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-sky-500/15 text-sky-400">
               <SlidersHorizontal className="h-4 w-4" />
             </div>
             <div>
-              <h2 className="text-base font-bold text-white">Money Plan Settings &amp; Assumptions</h2>
+              <h2 className="text-base font-bold text-white">Edit My Money Plan</h2>
               <p className="text-xs text-slate-400">
-                All Money Plan inputs are natively denominated in THB (฿)
+                Enter only your real-life numbers in THB (฿) — no growth % guesswork required
               </p>
             </div>
           </div>
@@ -160,10 +162,10 @@ export const MoneyPlanSetupDrawer: React.FC<MoneyPlanSetupDrawerProps> = ({
         </div>
 
         <form onSubmit={handleSubmit} className="max-h-[78vh] overflow-y-auto p-5 space-y-5 text-xs">
-          {/* Section 1: North Star & Guardrails */}
+          {/* Section 1: Goal & Safety Net */}
           <div>
             <h3 className="font-bold uppercase tracking-wider text-emerald-400 text-[11px]">
-              1. North-Star Goal &amp; Guardrails
+              1. My Goal &amp; Emergency Safety Net
             </h3>
             <div className="mt-2.5 grid grid-cols-2 gap-3 sm:grid-cols-4">
               <label className="block">
@@ -174,7 +176,7 @@ export const MoneyPlanSetupDrawer: React.FC<MoneyPlanSetupDrawerProps> = ({
                   max={95}
                   value={currentAge}
                   onChange={(e) => setCurrentAge(Number(e.target.value))}
-                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-white"
+                  className="mt-1 h-9 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 font-mono text-white"
                 />
               </label>
               <label className="block">
@@ -185,22 +187,22 @@ export const MoneyPlanSetupDrawer: React.FC<MoneyPlanSetupDrawerProps> = ({
                   max={100}
                   value={targetAge}
                   onChange={(e) => setTargetAge(Number(e.target.value))}
-                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-white"
+                  className="mt-1 h-9 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 font-mono text-white"
                 />
               </label>
               <label className="block">
-                <span className="text-slate-400">Target Net Worth (฿)</span>
+                <span className="text-slate-400">Goal Net Worth (฿)</span>
                 <input
                   type="number"
                   min={1}
                   step="any"
                   value={targetNetWorth}
                   onChange={(e) => setTargetNetWorth(Number(e.target.value))}
-                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-white"
+                  className="mt-1 h-9 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 font-mono text-white"
                 />
               </label>
               <label className="block">
-                <span className="text-slate-400">Emergency Runway (mo)</span>
+                <span className="text-slate-400">Safety Cushion (mo)</span>
                 <input
                   type="number"
                   min={1}
@@ -208,16 +210,16 @@ export const MoneyPlanSetupDrawer: React.FC<MoneyPlanSetupDrawerProps> = ({
                   step="any"
                   value={emergencyMonths}
                   onChange={(e) => setEmergencyMonths(Number(e.target.value))}
-                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-white"
+                  className="mt-1 h-9 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 font-mono text-white"
                 />
               </label>
             </div>
           </div>
 
-          {/* Section 2: Cashflow, PVD & Thai Tax Deductions */}
+          {/* Section 2: Income, Living Cost & Payroll PVD */}
           <div className="border-t border-slate-800 pt-4">
             <h3 className="font-bold uppercase tracking-wider text-amber-400 text-[11px]">
-              2. Monthly Cashflow, PVD &amp; Thai Tax Deductions
+              2. My Income, Living Cost &amp; Payroll PVD
             </h3>
             <div className="mt-2.5 grid grid-cols-2 gap-3 sm:grid-cols-3">
               <label className="block">
@@ -228,33 +230,33 @@ export const MoneyPlanSetupDrawer: React.FC<MoneyPlanSetupDrawerProps> = ({
                   step="any"
                   value={grossSalary}
                   onChange={(e) => setGrossSalary(Number(e.target.value))}
-                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-white"
+                  className="mt-1 h-9 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 font-mono text-white"
                 />
               </label>
               <label className="block">
-                <span className="text-slate-400">Annual Bonus / Lump Sum (฿)</span>
+                <span className="text-slate-400">Annual Bonus (฿)</span>
                 <input
                   type="number"
                   min={0}
                   step="any"
                   value={annualBonus}
                   onChange={(e) => setAnnualBonus(Number(e.target.value))}
-                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-white"
+                  className="mt-1 h-9 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 font-mono text-white"
                 />
               </label>
               <label className="block">
-                <span className="text-slate-400">Monthly Living Burn (฿)</span>
+                <span className="text-slate-400">Monthly Living Cost (฿)</span>
                 <input
                   type="number"
                   min={0}
                   step="any"
                   value={livingBurn}
                   onChange={(e) => setLivingBurn(Number(e.target.value))}
-                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-white"
+                  className="mt-1 h-9 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 font-mono text-white"
                 />
               </label>
               <label className="block">
-                <span className="text-slate-400">Employee PVD % (0–15%)</span>
+                <span className="text-slate-400">My PVD % (0–15%)</span>
                 <input
                   type="number"
                   min={0}
@@ -262,11 +264,11 @@ export const MoneyPlanSetupDrawer: React.FC<MoneyPlanSetupDrawerProps> = ({
                   step="any"
                   value={pvdEmpPct}
                   onChange={(e) => setPvdEmpPct(Number(e.target.value))}
-                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-white"
+                  className="mt-1 h-9 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 font-mono text-white"
                 />
               </label>
               <label className="block">
-                <span className="text-slate-400">Employer PVD Match %</span>
+                <span className="text-slate-400">Company PVD Match %</span>
                 <input
                   type="number"
                   min={0}
@@ -274,29 +276,7 @@ export const MoneyPlanSetupDrawer: React.FC<MoneyPlanSetupDrawerProps> = ({
                   step="any"
                   value={pvdErPct}
                   onChange={(e) => setPvdErPct(Number(e.target.value))}
-                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-white"
-                />
-              </label>
-              <label className="block">
-                <span className="text-slate-400">Annual RMF (฿)</span>
-                <input
-                  type="number"
-                  min={0}
-                  step="any"
-                  value={annualRmf}
-                  onChange={(e) => setAnnualRmf(Number(e.target.value))}
-                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-white"
-                />
-              </label>
-              <label className="block">
-                <span className="text-slate-400">Annual Thai ESG (฿)</span>
-                <input
-                  type="number"
-                  min={0}
-                  step="any"
-                  value={annualThaiEsg}
-                  onChange={(e) => setAnnualThaiEsg(Number(e.target.value))}
-                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-white"
+                  className="mt-1 h-9 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 font-mono text-white"
                 />
               </label>
               <label className="block">
@@ -307,112 +287,63 @@ export const MoneyPlanSetupDrawer: React.FC<MoneyPlanSetupDrawerProps> = ({
                   step="any"
                   value={otherDeductions}
                   onChange={(e) => setOtherDeductions(Number(e.target.value))}
-                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-white"
+                  className="mt-1 h-9 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 font-mono text-white"
                 />
               </label>
-              <div className="grid grid-cols-2 gap-2">
-                <label className="block">
-                  <span className="text-slate-400">DCA Growth %/yr</span>
-                  <input
-                    type="number"
-                    step="any"
-                    value={incomeGrowthPct}
-                    onChange={(e) => setIncomeGrowthPct(Number(e.target.value))}
-                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 font-mono text-white"
-                  />
-                </label>
-                <label className="block">
-                  <span className="text-slate-400">Inflation %</span>
-                  <input
-                    type="number"
-                    min={0}
-                    max={15}
-                    step="any"
-                    value={inflationPct}
-                    onChange={(e) => setInflationPct(Number(e.target.value))}
-                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 font-mono text-white"
-                  />
-                </label>
-              </div>
+            </div>
+            <div className="mt-2.5 flex items-start gap-2 rounded-xl border border-slate-800 bg-slate-950/70 px-3 py-2 text-[11px] text-slate-400">
+              <Info className="h-3.5 w-3.5 text-emerald-400 shrink-0 mt-0.5" />
+              <span>
+                <strong className="text-slate-200">RMF &amp; Thai ESG tax deductions are automatic:</strong>{' '}
+                just log your RMF or Thai ESG purchases as transactions in your Wealth Buckets and this year&apos;s tax savings calculate automatically.
+              </span>
             </div>
           </div>
 
-          {/* Section 3: Per-Bucket Returns, Monthly DCA & Optional Target % */}
+          {/* Section 3: Monthly Planned Investment Split */}
           <div className="border-t border-slate-800 pt-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="font-bold uppercase tracking-wider text-sky-400 text-[11px]">
-                3. Per-Bucket Returns, Monthly DCA &amp; Optional Target Allocation %
+                3. Monthly Planned Investment Split (DCA)
               </h3>
-              {hasAnyTargetAlloc && (
-                <span
-                  className={`font-mono text-[11px] font-bold ${
-                    targetAllocSum >= 99 && targetAllocSum <= 101
-                      ? 'text-emerald-400'
-                      : 'text-amber-300'
-                  }`}
-                >
-                  Target Sum: {targetAllocSum.toFixed(1)}%
-                </span>
-              )}
+              <span className="font-mono text-[11px] font-bold text-emerald-400">
+                Total Planned: ฿{totalMonthlyDca.toLocaleString()}/mo
+              </span>
             </div>
-            <div className="mt-2.5 space-y-2">
-              {BUCKET_ROWS.map((row) => {
-                const cfg = buckets[row.id];
-                return (
-                  <div
-                    key={row.id}
-                    className="grid grid-cols-1 gap-2 sm:grid-cols-4 items-center rounded-xl border border-slate-800 bg-slate-950/60 p-3"
-                  >
-                    <div className="font-bold text-slate-200">{row.label}</div>
-                    <label className="block">
-                      <span className="text-[10px] text-slate-400">Avg Growth %/yr (preset)</span>
-                      <input
-                        type="number"
-                        min={-10}
-                        max={25}
-                        step="any"
-                        value={cfg?.expected_return_pct ?? 6}
-                        onChange={(e) =>
-                          updateBucket(row.id, 'expected_return_pct', Number(e.target.value))
-                        }
-                        className="mt-0.5 w-full rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 font-mono text-white"
-                      />
-                    </label>
-                    <label className="block">
-                      <span className="text-[10px] text-slate-400">Monthly DCA (฿)</span>
-                      <input
-                        type="number"
-                        min={0}
-                        step="any"
-                        value={cfg?.monthly_dca_thb ?? 0}
-                        onChange={(e) =>
-                          updateBucket(row.id, 'monthly_dca_thb', Number(e.target.value))
-                        }
-                        className="mt-0.5 w-full rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 font-mono text-white"
-                      />
-                    </label>
-                    <label className="block">
-                      <span className="text-[10px] text-slate-400">Target % (optional)</span>
-                      <input
-                        type="number"
-                        min={0}
-                        max={100}
-                        step="any"
-                        placeholder="—"
-                        value={cfg?.target_allocation_pct ?? ''}
-                        onChange={(e) =>
-                          updateBucket(
-                            row.id,
-                            'target_allocation_pct',
-                            e.target.value === '' ? null : Number(e.target.value)
-                          )
-                        }
-                        className="mt-0.5 w-full rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 font-mono text-white placeholder-slate-600"
-                      />
-                    </label>
+            <p className="mt-0.5 text-[11px] text-slate-400">
+              Projection curve uses internal historical baselines (US 10%/yr · Gold/Crypto 8%/yr · PVD/RMF/ESG 6%/yr · Cash 2%/yr · Salary +5%/yr · Inflation 2.5%/yr) and compares them against your actual logged results.
+            </p>
+            <div className="mt-2.5 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              {BUCKET_ROWS.map((row) => (
+                <label
+                  key={row.id}
+                  className="block rounded-xl border border-slate-800 bg-slate-950/60 p-3"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-slate-200">{row.label}</span>
+                    <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
+                      {row.baselinePct}%/yr baseline
+                    </span>
                   </div>
-                );
-              })}
+                  <div className="mt-0.5 text-[10px] text-slate-500">{row.hint}</div>
+                  <div className="relative mt-1.5">
+                    <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 font-mono text-slate-500">
+                      ฿
+                    </span>
+                    <input
+                      type="number"
+                      min={0}
+                      step="any"
+                      value={buckets[row.id]?.monthly_dca_thb ?? 0}
+                      onChange={(e) => updateBucketDca(row.id, Number(e.target.value))}
+                      className="h-9 w-full rounded-lg border border-slate-700 bg-slate-900 pl-6 pr-10 font-mono text-white focus:border-emerald-500 focus:outline-none"
+                    />
+                    <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] text-slate-500">
+                      /mo
+                    </span>
+                  </div>
+                </label>
+              ))}
             </div>
           </div>
 

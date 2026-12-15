@@ -111,51 +111,34 @@ def test_rmf_and_thai_esg_separate_statutory_caps():
     assert summary["quotas"]["remaining_thai_esg_quota_thb"] == 0.0
 
 
-def test_money_plan_engine_trajectory_and_rebalance_guide():
+def test_money_plan_engine_trajectory_and_model_baselines():
     profile = db_mod.DEFAULT_MONEY_PLAN_PROFILE.copy()
     profile["current_age"] = 28
     profile["target_age"] = 40
     profile["target_net_worth_thb"] = 10_000_000.0
     profile["monthly_living_burn_thb"] = 25_000.0
     profile["emergency_target_months"] = 6.0
-    profile["bucket_config"] = {
-        "us_portfolio": {
-            "label": "US Portfolio",
-            "expected_return_pct": 10.0,
-            "monthly_dca_thb": 15_000.0,
-            "target_allocation_pct": 60.0,
-            "is_liquid": True,
-        },
-        "cash_emergency": {
-            "label": "Cash & Emergency Fund",
-            "expected_return_pct": 2.0,
-            "monthly_dca_thb": 3_000.0,
-            "target_allocation_pct": 15.0,
-            "is_liquid": True,
-        },
-        "thai_retirement": {
-            "label": "Thai Retirement",
-            "expected_return_pct": 6.0,
-            "monthly_dca_thb": 0.0,
-            "target_allocation_pct": 15.0,
-            "is_liquid": False,
-        },
-        "gold_crypto": {
-            "label": "Gold & Crypto",
-            "expected_return_pct": 8.0,
-            "monthly_dca_thb": 2_000.0,
-            "target_allocation_pct": 10.0,
-            "is_liquid": True,
-        },
-    }
+    profile["bucket_config"] = db_mod.normalize_bucket_config(
+        {
+            "us_portfolio": {"monthly_dca_thb": 15_000.0, "expected_return_pct": 999.0, "target_allocation_pct": 60.0},
+            "cash_emergency": {"monthly_dca_thb": 3_000.0},
+            "thai_retirement": {"monthly_dca_thb": 0.0},
+            "gold_crypto": {"monthly_dca_thb": 2_000.0},
+        }
+    )
+    # Internal baselines are locked regardless of arbitrary %growth / %target inputs
+    assert profile["bucket_config"]["us_portfolio"]["expected_return_pct"] == 10.0
+    assert profile["bucket_config"]["us_portfolio"]["target_allocation_pct"] is None
 
     accounts = [
         {
             "id": 1,
             "bucket": "cash_emergency",
+            "asset_type": "CASH",
             "name": "KBank Savings",
             "currency": "THB",
             "balance": 200_000.0,
+            "cost_basis": 200_000.0,
             "is_liquid": True,
             "notes": "",
             "last_checked_at": db_mod.now_iso(),
@@ -163,9 +146,11 @@ def test_money_plan_engine_trajectory_and_rebalance_guide():
         {
             "id": 2,
             "bucket": "thai_retirement",
+            "asset_type": "PVD",
             "name": "Company PVD",
             "currency": "THB",
             "balance": 300_000.0,
+            "cost_basis": 280_000.0,
             "is_liquid": False,
             "notes": "",
             "last_checked_at": db_mod.now_iso(),
@@ -173,9 +158,11 @@ def test_money_plan_engine_trajectory_and_rebalance_guide():
         {
             "id": 3,
             "bucket": "gold_crypto",
+            "asset_type": "CRYPTO",
             "name": "BTC Ledger",
             "currency": "USD",
             "balance": 1_000.0,  # 35,000 THB at 35 FX
+            "cost_basis": 1_200.0,  # -200 USD (-7,000 THB) drawdown
             "is_liquid": True,
             "notes": "",
             "last_checked_at": db_mod.now_iso(),
@@ -185,7 +172,14 @@ def test_money_plan_engine_trajectory_and_rebalance_guide():
     dash = build_money_plan_dashboard(
         profile=profile,
         accounts=accounts,
-        us_portfolio_summary={"total_capital_usd": 10_000.0, "holding_count": 8},
+        us_portfolio_summary={
+            "total_capital_usd": 10_000.0,
+            "net_contributed_capital_usd": 8_000.0,
+            "total_unrealized_pnl_usd": 2_000.0,
+            "all_time_pnl_usd": 2_000.0,
+            "all_time_return_pct": 25.0,
+            "holding_count": 8,
+        },
         fx_info={"rate": 35.0, "updated_at": db_mod.now_iso(), "source": "test"},
         snapshots=[],
     )
@@ -204,13 +198,12 @@ def test_money_plan_engine_trajectory_and_rebalance_guide():
     assert traj["projected_real_base_at_target_thb"] < traj["projected_base_at_target_thb"]
     assert len(traj["points"]) == 13  # ages 28..40 inclusive
 
-    # Allocation Next DCA should steer the 20,000 THB DCA into underweight US Stocks & Gold/Crypto
-    alloc = dash["allocation"]
-    assert alloc["has_valid_targets"] is True
-    by_b = {row["bucket"]: row for row in alloc["buckets"]}
-    assert by_b["us_portfolio"]["suggested_next_dca_thb"] > 10_000.0
-    assert by_b["cash_emergency"]["suggested_next_dca_thb"] == 0.0  # overweight (22.6% vs 15%)
-    assert round(sum(r["suggested_next_dca_thb"] for r in alloc["buckets"]), 1) == 20_000.0
+    # Actual vs. Expected Performance checks
+    perf = dash["performance"]
+    assert perf["buckets"]["us_portfolio"]["status"] == "outperforming"
+    assert perf["buckets"]["gold_crypto"]["status"] == "underperforming"
+    assert perf["buckets"]["cash_emergency"]["status"] == "safety_net"
+    assert round(sum(r["configured_monthly_dca_thb"] for r in dash["allocation"]["buckets"]), 1) == 20_000.0
 
 
 def test_money_plan_api_crud_and_checkin(isolated_db):
@@ -611,3 +604,155 @@ def test_daily_line_digest_drops_news_dump_and_sends_advice_only():
     assert "GOOGL: Dipping hard" in joined
     assert "NOISY NEWS HEADLINE SHOULD NOT APPEAR ON LINE" not in joined
     assert "https://example.com/news" not in joined
+
+
+def test_auditable_wealth_ledger_pnl_undo_and_auto_ytd_tax(isolated_db):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from app.services.ai_cfo import build_cfo_context_packet
+
+    curr_year = datetime.now(ZoneInfo("Asia/Bangkok")).year
+    mock_port = {
+        "fx": {"rate": 35.0, "updated_at": f"{curr_year}-12-14T00:00:00Z", "source": "mock"},
+        "summary": {
+            "total_capital_usd": 12_000.0,
+            "net_contributed_capital_usd": 10_000.0,
+            "total_unrealized_pnl_usd": 2_000.0,
+            "all_time_pnl_usd": 2_000.0,
+            "all_time_return_pct": 20.0,
+            "holding_count": 1,
+        },
+        "holdings": [
+            {
+                "ticker": "GOOGL",
+                "weight_pct": 100.0,
+                "strategy_tag": "core",
+                "unrealized_pnl_usd": 2_000.0,
+                "unrealized_pnl_pct": 20.0,
+            }
+        ],
+        "recent_transactions": [],
+    }
+    client = TestClient(app)
+
+    with patch(
+        "app.routers.money_plan.get_enriched_portfolio",
+        new=AsyncMock(return_value=mock_port),
+    ):
+        # 1. Configure salary so tax savings are measurable (57k/mo + 3% PVD => taxable 494,480)
+        client.put(
+            "/api/money-plan/profile",
+            json={
+                "monthly_gross_salary_thb": 57_000,
+                "pvd_employee_pct": 3.0,
+                "pvd_employer_pct": 7.0,
+            },
+        )
+        base_tax = client.get("/api/money-plan").json()["tax"]["estimated_annual_tax_thb"]
+
+        # 2. Prior-year INIT RMF balance must NOT falsely deduct current-year tax
+        r_old_rmf = client.post(
+            "/api/money-plan/accounts",
+            json={
+                "bucket": "thai_retirement",
+                "asset_type": "RMF",
+                "name": "Prior RMF",
+                "currency": "THB",
+                "balance": 100_000,
+                "initial_event_type": "INIT",
+            },
+        )
+        assert r_old_rmf.status_code == 200
+        rmf_id = r_old_rmf.json()["account"]["id"]
+        assert r_old_rmf.json()["money_plan"]["tax"]["estimated_annual_tax_thb"] == base_tax
+
+        # 3. Log a current-year BUY of 50,000 THB into Thai ESG -> auto-deducts 2026 tax!
+        r_esg = client.post(
+            "/api/money-plan/accounts",
+            json={
+                "bucket": "thai_retirement",
+                "asset_type": "THAI_ESG",
+                "name": "KKP Thai ESG",
+                "currency": "THB",
+                "balance": 50_000,
+                "initial_event_type": "BUY",
+                "tx_date": f"{curr_year}-11-20",
+            },
+        )
+        assert r_esg.status_code == 200
+        mp_after_esg = r_esg.json()["money_plan"]
+        assert mp_after_esg["tax"]["ytd_ledger"]["thai_esg_bought_thb"] == 50_000.0
+        assert mp_after_esg["tax"]["deductions"]["thai_esg_thb"] == 50_000.0
+        assert mp_after_esg["tax"]["estimated_annual_tax_thb"] < base_tax
+
+        # 4. Log a current-year BUY of 20,000 THB on existing RMF account + test UNDO
+        r_rmf_buy = client.post(
+            "/api/money-plan/transactions",
+            json={
+                "account_id": rmf_id,
+                "event_type": "BUY",
+                "amount": 20_000,
+                "tx_date": f"{curr_year}-12-01",
+                "notes": "Year-end RMF DCA",
+            },
+        )
+        assert r_rmf_buy.status_code == 200
+        assert r_rmf_buy.json()["money_plan"]["tax"]["ytd_ledger"]["rmf_bought_thb"] == 20_000.0
+
+        r_undo = client.delete("/api/money-plan/transactions/last")
+        assert r_undo.status_code == 200
+        assert r_undo.json()["money_plan"]["tax"]["ytd_ledger"]["rmf_bought_thb"] == 0.0
+
+        # 5. Gold BUY -> VALUATION mark-to-market -> partial SELL with exact realized win P&L
+        r_gold = client.post(
+            "/api/money-plan/accounts",
+            json={
+                "bucket": "gold_crypto",
+                "asset_type": "GOLD",
+                "name": "Hua Seng Heng",
+                "currency": "THB",
+                "balance": 50_000,
+                "initial_event_type": "BUY",
+                "tx_date": f"{curr_year}-06-01",
+            },
+        )
+        gold_id = r_gold.json()["account"]["id"]
+
+        # Mark gold down to 45,000 (-10% drawdown -> underperforming)
+        r_mark = client.post(
+            "/api/money-plan/transactions",
+            json={
+                "account_id": gold_id,
+                "event_type": "VALUATION",
+                "amount": 45_000,
+                "tx_date": f"{curr_year}-12-10",
+            },
+        )
+        assert r_mark.status_code == 200
+        mp_marked = r_mark.json()["money_plan"]
+        assert mp_marked["performance"]["buckets"]["gold_crypto"]["status"] == "underperforming"
+        assert mp_marked["performance"]["buckets"]["us_portfolio"]["status"] == "outperforming"
+
+        # Sell all Gold at 42,000 (remaining_balance = 0) -> Realized loss of -8,000 THB!
+        r_sell = client.post(
+            "/api/money-plan/transactions",
+            json={
+                "account_id": gold_id,
+                "event_type": "SELL",
+                "amount": 42_000,
+                "remaining_balance": 0,
+                "tx_date": f"{curr_year}-12-12",
+                "notes": "Cut gold position",
+            },
+        )
+        assert r_sell.status_code == 200
+        assert r_sell.json()["transaction"]["realized_pnl"] == -8_000.0
+        final_mp = r_sell.json()["money_plan"]
+        assert final_mp["performance"]["closed_loss_count"] == 1
+
+        # 6. Verify CFO dossier includes Actual Performance Audit & YTD Tax Buys
+        dossier = build_cfo_context_packet(final_mp, mock_port["holdings"], [])
+        assert "ACTUAL PERFORMANCE AUDIT, WINNERS/LOSERS & RECENT TRANSACTIONS" in dossier
+        assert "OUTPERFORMING" in dossier
+        assert "This Year's Auditable Tax-Deductible Buys" in dossier
+        assert "GOLD SELL Hua Seng Heng" in dossier

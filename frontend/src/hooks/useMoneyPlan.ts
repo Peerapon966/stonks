@@ -5,6 +5,8 @@ import {
   ManualWealthBucketId,
   MoneyPlanDashboard,
   MoneyPlanProfile,
+  WealthAssetType,
+  WealthTxEventType,
 } from '../api';
 
 export function useMoneyPlan(refreshVersion: number, isAuthenticated: boolean) {
@@ -55,11 +57,14 @@ export function useMoneyPlan(refreshVersion: number, isAuthenticated: boolean) {
   const createAccount = useCallback(
     async (payload: {
       bucket: ManualWealthBucketId;
+      asset_type?: WealthAssetType;
       name: string;
       currency: Currency;
       balance: number;
       is_liquid?: boolean;
       notes?: string;
+      initial_event_type?: 'INIT' | 'BUY';
+      tx_date?: string;
     }) => {
       setIsSaving(true);
       try {
@@ -79,6 +84,7 @@ export function useMoneyPlan(refreshVersion: number, isAuthenticated: boolean) {
       accountId: number,
       payload: Partial<{
         bucket: ManualWealthBucketId;
+        asset_type: WealthAssetType;
         name: string;
         currency: Currency;
         balance: number;
@@ -103,6 +109,40 @@ export function useMoneyPlan(refreshVersion: number, isAuthenticated: boolean) {
     setIsSaving(true);
     try {
       const res = await api.deleteWealthAccount(accountId);
+      setData(res.money_plan);
+      setError(null);
+      return res;
+    } finally {
+      setIsSaving(false);
+    }
+  }, []);
+
+  const addWealthTransaction = useCallback(
+    async (payload: {
+      account_id: number;
+      event_type: Exclude<WealthTxEventType, 'INIT'>;
+      amount: number;
+      remaining_balance?: number;
+      tx_date?: string;
+      notes?: string;
+    }) => {
+      setIsSaving(true);
+      try {
+        const res = await api.createWealthTransaction(payload);
+        setData(res.money_plan);
+        setError(null);
+        return res;
+      } finally {
+        setIsSaving(false);
+      }
+    },
+    []
+  );
+
+  const undoLastWealthTransaction = useCallback(async () => {
+    setIsSaving(true);
+    try {
+      const res = await api.undoLastWealthTransaction();
       setData(res.money_plan);
       setError(null);
       return res;
@@ -156,6 +196,8 @@ export function useMoneyPlan(refreshVersion: number, isAuthenticated: boolean) {
     createAccount,
     updateAccount,
     deleteAccount,
+    addWealthTransaction,
+    undoLastWealthTransaction,
     submitCheckIn,
     runCfoReview,
   };

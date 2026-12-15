@@ -5,12 +5,15 @@ import {
   Compass,
   History,
   Layers,
+  ReceiptText,
+  RotateCcw,
 } from 'lucide-react';
 import {
   ApiHttpError,
   CfoChatMessage,
   Currency,
   formatCompactThbMoney,
+  formatNativeCurrency,
   formatThbMoney,
   MoneyPlanDigestScheduleStatus,
 } from '../api';
@@ -24,6 +27,10 @@ import { NorthStarHeroCard } from '../components/money_plan/NorthStarHeroCard';
 import { ThaiTaxPvdCard } from '../components/money_plan/ThaiTaxPvdCard';
 import { TrajectorySimulatorCard } from '../components/money_plan/TrajectorySimulatorCard';
 import { WealthBucketsCard } from '../components/money_plan/WealthBucketsCard';
+import {
+  WealthTransactionModal,
+  WealthTxModalPreset,
+} from '../components/money_plan/WealthTransactionModal';
 import { useMoneyPlan } from '../hooks/useMoneyPlan';
 
 type StatusSubTab = 'buckets' | 'roadmap' | 'tax_dca';
@@ -67,6 +74,8 @@ export const MoneyPlanPage: React.FC<MoneyPlanPageProps> = ({
     createAccount,
     updateAccount,
     deleteAccount,
+    addWealthTransaction,
+    undoLastWealthTransaction,
     submitCheckIn,
     runCfoReview,
   } = useMoneyPlan(refreshVersion, isAuthenticated);
@@ -74,6 +83,13 @@ export const MoneyPlanPage: React.FC<MoneyPlanPageProps> = ({
   const [statusTab, setStatusTab] = useState<StatusSubTab>('buckets');
   const [checkInOpen, setCheckInOpen] = useState(false);
   const [setupOpen, setSetupOpen] = useState(false);
+  const [wealthTxOpen, setWealthTxOpen] = useState(false);
+  const [wealthTxPreset, setWealthTxPreset] = useState<WealthTxModalPreset | null>(null);
+
+  const openWealthTxModal = (preset?: WealthTxModalPreset) => {
+    setWealthTxPreset(preset || { eventType: 'BUY' });
+    setWealthTxOpen(true);
+  };
 
   if (isLoading && !data) {
     return (
@@ -101,6 +117,8 @@ export const MoneyPlanPage: React.FC<MoneyPlanPageProps> = ({
   }
 
   const fxRate = data.fx.rate || 34.5;
+  const wealthTxs = data.performance?.recent_wealth_transactions || [];
+  const canUndoWealthTx = Boolean(data.performance?.can_undo_wealth_transaction);
 
   return (
     <div className="grid grid-cols-1 gap-5 xl:grid-cols-12 items-start">
@@ -115,7 +133,7 @@ export const MoneyPlanPage: React.FC<MoneyPlanPageProps> = ({
           onOpenSetup={() => setSetupOpen(true)}
         />
 
-        {/* 3 Clean Status Sub-Tabs (No more vertical wall of 6 giant stacked cards) */}
+        {/* 3 Clean Status Sub-Tabs */}
         <div className="grid grid-cols-3 rounded-2xl border border-slate-800/90 bg-slate-900/90 p-1.5 text-xs font-bold">
           <button
             type="button"
@@ -127,7 +145,7 @@ export const MoneyPlanPage: React.FC<MoneyPlanPageProps> = ({
             }`}
           >
             <Layers className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
-            <span className="truncate">Buckets &amp; Check-In</span>
+            <span className="truncate">Buckets &amp; Ledger</span>
           </button>
           <button
             type="button"
@@ -151,11 +169,11 @@ export const MoneyPlanPage: React.FC<MoneyPlanPageProps> = ({
             }`}
           >
             <Calculator className="h-3.5 w-3.5 text-amber-400 shrink-0" />
-            <span className="truncate">DCA &amp; Thai Tax</span>
+            <span className="truncate">Pace &amp; Thai Tax</span>
           </button>
         </div>
 
-        {/* Sub-Tab 1: 4 Wealth Buckets + Check-In History */}
+        {/* Sub-Tab 1: 4 Auditable Wealth Buckets + Wealth Ledger Log + Snapshot History */}
         {statusTab === 'buckets' && (
           <div className="space-y-5">
             <WealthBucketsCard
@@ -163,13 +181,10 @@ export const MoneyPlanPage: React.FC<MoneyPlanPageProps> = ({
               currency={currency}
               isSaving={isSaving}
               onGoToUsPortfolio={onGoToUsPortfolio}
-              onCreateAccount={async (payload) => {
-                await createAccount(payload);
-                onNotify('emerald', `Added "${payload.name}" to your Money Plan.`);
-              }}
+              onOpenWealthTxModal={openWealthTxModal}
               onUpdateAccount={async (id, payload) => {
                 await updateAccount(id, payload);
-                onNotify('emerald', 'Account updated.');
+                onNotify('emerald', 'Account details updated.');
               }}
               onDeleteAccount={async (id) => {
                 await deleteAccount(id);
@@ -177,12 +192,141 @@ export const MoneyPlanPage: React.FC<MoneyPlanPageProps> = ({
               }}
             />
 
+            {/* Auditable Non-US Wealth Transaction Log */}
+            {wealthTxs.length > 0 && (
+              <section className="rounded-2xl border border-slate-800/90 bg-slate-900/75 p-5 shadow-lg">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <ReceiptText className="h-4 w-4 text-emerald-400" />
+                    <h2 className="text-sm font-bold text-white">
+                      Auditable Wealth Ledger ({wealthTxs.length})
+                    </h2>
+                  </div>
+                  {canUndoWealthTx && (
+                    <button
+                      type="button"
+                      disabled={isSaving}
+                      onClick={async () => {
+                        try {
+                          const res = await undoLastWealthTransaction();
+                          onNotify(
+                            'amber',
+                            `Undid ${res.undone_transaction.event_type} on ${res.undone_transaction.account_name}.`
+                          );
+                        } catch (err) {
+                          onNotify(
+                            'rose',
+                            err instanceof Error ? err.message : 'Could not undo transaction.'
+                          );
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-[11px] font-bold text-slate-200 hover:bg-slate-700 disabled:opacity-50 transition"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      <span>Undo Last</span>
+                    </button>
+                  )}
+                </div>
+
+                <div className="mt-3 overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="border-b border-slate-800 text-[10px] uppercase text-slate-500">
+                      <tr>
+                        <th className="py-2 pr-3">Date</th>
+                        <th className="py-2 px-2">Account</th>
+                        <th className="py-2 px-2">Event</th>
+                        <th className="py-2 px-2 text-right">Amount</th>
+                        <th className="py-2 pl-2 text-right">P&amp;L / Impact</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/60 font-mono">
+                      {wealthTxs.slice(0, 15).map((tx) => {
+                        const evBadge =
+                          tx.event_type === 'BUY'
+                            ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                            : tx.event_type === 'SELL'
+                            ? 'bg-rose-500/15 text-rose-300 border-rose-500/30'
+                            : tx.event_type === 'VALUATION'
+                            ? 'bg-sky-500/15 text-sky-300 border-sky-500/30'
+                            : tx.event_type === 'YIELD'
+                            ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                            : 'bg-slate-800 text-slate-400 border-slate-700';
+
+                        return (
+                          <tr key={tx.id}>
+                            <td className="py-2 pr-3 text-slate-400 whitespace-nowrap">
+                              {tx.tx_date}
+                            </td>
+                            <td className="py-2 px-2 font-sans">
+                              <div className="font-semibold text-slate-100">
+                                {tx.account_name}{' '}
+                                <span className="rounded bg-slate-800 px-1 py-0.5 font-mono text-[10px] text-slate-400">
+                                  {tx.asset_type}
+                                </span>
+                              </div>
+                              {tx.notes && (
+                                <div className="text-[11px] text-slate-500 truncate max-w-[200px]">
+                                  {tx.notes}
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-2 px-2 whitespace-nowrap">
+                              <span
+                                className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${evBadge}`}
+                              >
+                                {tx.event_type === 'VALUATION' ? 'MARK' : tx.event_type}
+                              </span>
+                            </td>
+                            <td className="py-2 px-2 text-right text-white whitespace-nowrap">
+                              {formatNativeCurrency(tx.amount, tx.currency)}
+                            </td>
+                            <td className="py-2 pl-2 text-right whitespace-nowrap">
+                              {tx.event_type === 'SELL' ? (
+                                <span
+                                  className={
+                                    tx.realized_pnl >= 0
+                                      ? 'text-emerald-400 font-bold'
+                                      : 'text-rose-400 font-bold'
+                                  }
+                                >
+                                  {tx.realized_pnl >= 0 ? '+' : ''}
+                                  {formatNativeCurrency(tx.realized_pnl, tx.currency)}
+                                </span>
+                              ) : tx.event_type === 'VALUATION' ? (
+                                <span
+                                  className={
+                                    tx.valuation_delta >= 0 ? 'text-sky-300' : 'text-rose-400'
+                                  }
+                                >
+                                  {tx.valuation_delta >= 0 ? '+' : ''}
+                                  {formatNativeCurrency(tx.valuation_delta, tx.currency)}
+                                </span>
+                              ) : tx.event_type === 'BUY' &&
+                                (tx.asset_type === 'RMF' || tx.asset_type === 'THAI_ESG') ? (
+                                <span className="text-[10px] font-sans font-bold text-emerald-300">
+                                  Tax Deductible
+                                </span>
+                              ) : (
+                                <span className="text-slate-500">
+                                  Bal {formatNativeCurrency(tx.resulting_balance, tx.currency)}
+                                </span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            )}
+
             {data.snapshots.length > 0 && (
               <section className="rounded-2xl border border-slate-800/90 bg-slate-900/75 p-5 shadow-lg">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <History className="h-4 w-4 text-slate-400" />
-                    <h2 className="text-sm font-bold text-white">Net Worth Check-In History</h2>
+                    <h2 className="text-sm font-bold text-white">Net Worth Check-In Snapshots</h2>
                   </div>
                   <span className="text-xs text-slate-500">
                     {data.snapshots.length} snapshot{data.snapshots.length === 1 ? '' : 's'}
@@ -241,7 +385,7 @@ export const MoneyPlanPage: React.FC<MoneyPlanPageProps> = ({
           </div>
         )}
 
-        {/* Sub-Tab 3: Allocation Drift / Next DCA + Thai Income Tax & PVD Optimizer */}
+        {/* Sub-Tab 3: Actual vs Expected Pace + Thai Income Tax & PVD Optimizer */}
         {statusTab === 'tax_dca' && (
           <div className="space-y-5">
             <AllocationDcaCard
@@ -249,7 +393,17 @@ export const MoneyPlanPage: React.FC<MoneyPlanPageProps> = ({
               currency={currency}
               onOpenSetup={() => setSetupOpen(true)}
             />
-            <ThaiTaxPvdCard data={data} currency={currency} />
+            <ThaiTaxPvdCard
+              data={data}
+              currency={currency}
+              onLogTaxBuy={(assetType) =>
+                openWealthTxModal({
+                  bucket: 'thai_retirement',
+                  assetType,
+                  eventType: 'BUY',
+                })
+              }
+            />
           </div>
         )}
       </div>
@@ -290,6 +444,25 @@ export const MoneyPlanPage: React.FC<MoneyPlanPageProps> = ({
       </div>
 
       {/* Modals */}
+      <WealthTransactionModal
+        open={wealthTxOpen}
+        accounts={data.accounts}
+        preset={wealthTxPreset}
+        isSaving={isSaving}
+        onClose={() => setWealthTxOpen(false)}
+        onCreateAccount={async (payload) => {
+          await createAccount(payload);
+          onNotify('emerald', `Added "${payload.name}" and logged opening transaction.`);
+        }}
+        onSubmitTransaction={async (payload) => {
+          const res = await addWealthTransaction(payload);
+          onNotify(
+            'emerald',
+            `Logged ${res.transaction.event_type} on "${res.transaction.account_name}".`
+          );
+        }}
+      />
+
       <MonthlyCheckInModal
         open={checkInOpen}
         data={data}
@@ -298,7 +471,7 @@ export const MoneyPlanPage: React.FC<MoneyPlanPageProps> = ({
         onClose={() => setCheckInOpen(false)}
         onSubmitCheckIn={async (accounts, snapshotDate) => {
           await submitCheckIn(accounts, snapshotDate);
-          onNotify('emerald', 'Monthly Check-In saved & Net Worth snapshot recorded.');
+          onNotify('emerald', 'Monthly Check-In saved & valuation audit recorded.');
         }}
       />
 

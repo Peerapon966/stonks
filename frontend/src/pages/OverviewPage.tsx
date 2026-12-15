@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Sparkles, Wallet } from 'lucide-react';
+import { Sparkles, Wallet, X } from 'lucide-react';
 import {
   Currency,
   DailySession,
@@ -16,6 +16,7 @@ import {
 import { AdvisorBriefingCard } from '../components/overview/AdvisorBriefingCard';
 import { PerformanceChart } from '../components/overview/PerformanceChart';
 import { PortfolioOverviewCard } from '../components/overview/PortfolioOverviewCard';
+import { HoldingsOverrideSection } from './settings/HoldingsOverrideSection';
 
 interface OverviewPageProps {
   isVisible?: boolean;
@@ -45,7 +46,6 @@ interface OverviewPageProps {
   } | null;
   onRefreshFx: () => void;
   onOpenTransactionModal: (preset?: TransactionModalPreset) => void;
-  onNavigateSettingsWatchlist: () => void;
   onPortfolioChanged: () => Promise<void>;
   onSessionUpdated: (session: DailySession) => void;
   onRefreshBriefing?: () => Promise<void> | void;
@@ -76,13 +76,15 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
   liveSyncedSessionEvent = null,
   onRefreshFx,
   onOpenTransactionModal,
-  onNavigateSettingsWatchlist,
   onPortfolioChanged,
   onSessionUpdated,
   onRefreshBriefing,
   onShowNotice,
 }) => {
   const [mobileTab, setMobileTab] = useState<'portfolio' | 'advisor'>('portfolio');
+  const [managerOpen, setManagerOpen] = useState(false);
+  const [holdingsPage, setHoldingsPage] = useState(1);
+  const [holdingsSearch, setHoldingsSearch] = useState('');
   const leftPaneScrollRef = useRef<HTMLDivElement>(null);
   const leftPaneScrollTopRef = useRef(0);
   const prevVisibleRef = useRef(isVisible);
@@ -164,7 +166,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
             recentTransactions={recentTransactions}
             onRefreshFx={onRefreshFx}
             onOpenTransactionModal={onOpenTransactionModal}
-            onNavigateSettingsWatchlist={onNavigateSettingsWatchlist}
+            onOpenPortfolioManager={() => setManagerOpen(true)}
             onPortfolioChanged={onPortfolioChanged}
             onShowNotice={onShowNotice}
           />
@@ -200,6 +202,42 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
           />
         </div>
       </div>
+
+      {/* In-Tab Watchlist, AI Notes & Emergency Holdings Fix Modal */}
+      {managerOpen && (
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm">
+          <div className="relative max-h-[88vh] w-full max-w-4xl overflow-y-auto rounded-2xl border border-slate-800 bg-slate-900 shadow-2xl">
+            <button
+              type="button"
+              onClick={() => setManagerOpen(false)}
+              aria-label="Close Watchlist & Holdings Manager"
+              className="sticky top-3 float-right mr-3 mt-3 z-10 rounded-lg border border-slate-700 bg-slate-800 p-1.5 text-slate-300 hover:bg-slate-700 hover:text-white"
+            >
+              <X className="h-4 w-4" />
+            </button>
+            <HoldingsOverrideSection
+              currency={currency}
+              fxRate={fx.rate || 34.5}
+              userTimezone={userTimezone}
+              isLoadingPortfolio={isLoadingPortfolio}
+              summary={summary}
+              holdings={holdings}
+              watchlist={watchlist}
+              recentTransactions={recentTransactions}
+              holdingsPage={holdingsPage}
+              onHoldingsPageChange={setHoldingsPage}
+              holdingsSearch={holdingsSearch}
+              onHoldingsSearchChange={setHoldingsSearch}
+              onEditingChange={() => {}}
+              onOpenTransactionModal={(preset) => {
+                setManagerOpen(false);
+                onOpenTransactionModal(preset);
+              }}
+              onPortfolioChanged={onPortfolioChanged}
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 };

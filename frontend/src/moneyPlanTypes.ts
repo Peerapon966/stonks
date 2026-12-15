@@ -8,6 +8,82 @@ export type WealthBucketId =
 
 export type ManualWealthBucketId = Exclude<WealthBucketId, 'us_portfolio'>;
 
+export type WealthAssetType =
+  | 'CASH'
+  | 'PVD'
+  | 'RMF'
+  | 'THAI_ESG'
+  | 'SSF'
+  | 'GOLD'
+  | 'CRYPTO'
+  | 'OTHER';
+
+export type WealthTxEventType = 'INIT' | 'BUY' | 'SELL' | 'YIELD' | 'VALUATION';
+
+export interface WealthTransaction {
+  id: number;
+  account_id: number;
+  bucket: ManualWealthBucketId;
+  asset_type: WealthAssetType;
+  account_name: string;
+  currency: Currency;
+  event_type: WealthTxEventType;
+  amount: number;
+  amount_thb?: number;
+  resulting_balance: number;
+  resulting_cost_basis: number;
+  realized_pnl: number;
+  realized_pnl_thb?: number;
+  valuation_delta: number;
+  valuation_delta_thb?: number;
+  tx_date: string;
+  notes: string;
+  created_at: string;
+}
+
+export interface BucketPerformanceItem {
+  bucket: WealthBucketId;
+  value_thb: number;
+  principal_invested_thb: number;
+  unrealized_pnl_thb: number;
+  realized_pnl_thb: number;
+  yield_thb: number;
+  total_pnl_thb: number;
+  actual_return_pct: number;
+  model_annual_return_pct: number;
+  expected_return_sofar_pct: number;
+  alpha_vs_expected_pct: number;
+  days_tracked: number;
+  status: 'outperforming' | 'on_pace' | 'underperforming' | 'safety_net' | 'empty' | string;
+}
+
+export interface PositionPerfHighlight {
+  bucket: WealthBucketId;
+  name: string;
+  asset_type: string;
+  pnl_thb: number;
+  return_pct: number;
+}
+
+export interface MoneyPlanPerformance {
+  model_baselines: {
+    bucket_returns_pct: Record<WealthBucketId, number>;
+    annual_income_growth_pct: number;
+    inflation_rate_pct: number;
+  };
+  total_principal_invested_thb: number;
+  total_investment_pnl_thb: number;
+  total_actual_return_pct: number;
+  closed_win_count: number;
+  closed_loss_count: number;
+  closed_win_rate_pct: number | null;
+  buckets: Record<WealthBucketId, BucketPerformanceItem>;
+  top_winners: PositionPerfHighlight[];
+  top_laggards: PositionPerfHighlight[];
+  recent_wealth_transactions: WealthTransaction[];
+  can_undo_wealth_transaction: boolean;
+}
+
 export interface BucketConfigEntry {
   label?: string;
   expected_return_pct: number;
@@ -94,11 +170,23 @@ export interface MoneyPlanProfile {
 export interface WealthAccount {
   id: number;
   bucket: ManualWealthBucketId;
+  asset_type: WealthAssetType;
   name: string;
   currency: Currency;
   balance: number;
   balance_thb: number;
   balance_usd: number;
+  cost_basis: number;
+  cost_basis_thb?: number;
+  unrealized_pnl?: number;
+  unrealized_pnl_thb?: number;
+  realized_pnl?: number;
+  realized_pnl_thb?: number;
+  yield_earned?: number;
+  yield_earned_thb?: number;
+  total_pnl?: number;
+  total_pnl_thb?: number;
+  return_pct?: number;
   is_liquid: boolean;
   notes: string;
   last_checked_at: string;
@@ -120,7 +208,7 @@ export interface WealthBucketDetail {
   weight_pct: number;
   expected_return_pct: number;
   monthly_dca_thb: number;
-  target_allocation_pct: number | null;
+  performance?: BucketPerformanceItem;
   accounts: WealthAccount[];
   account_count: number;
 }
@@ -176,16 +264,18 @@ export interface AllocationBucketRow {
   short_label: string;
   value_thb: number;
   current_pct: number;
-  target_pct: number | null;
-  drift_pct: number | null;
-  status: 'underweight' | 'overweight' | 'on_target' | 'unconfigured' | string;
+  model_annual_return_pct: number;
+  principal_invested_thb: number;
+  total_pnl_thb: number;
+  actual_return_pct: number;
+  expected_return_sofar_pct: number;
+  alpha_vs_expected_pct: number;
+  status: 'outperforming' | 'on_pace' | 'underperforming' | 'safety_net' | 'empty' | string;
   configured_monthly_dca_thb: number;
   suggested_next_dca_thb: number;
 }
 
 export interface MoneyPlanAllocation {
-  has_valid_targets: boolean;
-  target_sum_pct: number;
   total_monthly_dca_thb: number;
   buckets: AllocationBucketRow[];
 }
@@ -271,6 +361,14 @@ export interface ThaiTaxSummary {
   monthly_take_home_ex_bonus_thb: number;
   annual_net_cash_incl_bonus_thb: number;
   brackets: ThaiTaxBracketRow[];
+  ytd_ledger?: {
+    tax_year: number;
+    rmf_bought_thb: number;
+    thai_esg_bought_thb: number;
+    rmf_tx_count: number;
+    thai_esg_tx_count: number;
+    annual_tax_saved_from_pvd_rmf_esg_thb: number;
+  };
 }
 
 export interface TaxWhatIfResult {
@@ -332,6 +430,7 @@ export interface MoneyPlanDashboard {
   trajectory: MoneyPlanTrajectory;
   milestones?: MilestoneStep[];
   trading_profile?: TradingProfileSummary;
+  performance?: MoneyPlanPerformance;
   tax: ThaiTaxSummary;
   snapshots: NetWorthSnapshot[];
   digests: MoneyPlanDigest[];

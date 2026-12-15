@@ -122,13 +122,11 @@ export const TrajectorySimulatorCard: React.FC<TrajectorySimulatorCardProps> = (
 
   const [useRealBaht, setUseRealBaht] = useState(false);
   const [extraMonthlyDcaThb, setExtraMonthlyDcaThb] = useState(0);
-  const [returnShiftPct, setReturnShiftPct] = useState(0);
   const [extraBonusThb, setExtraBonusThb] = useState(0);
   const [showMilestones, setShowMilestones] = useState(false);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
-  const isWhatIfActive =
-    extraMonthlyDcaThb !== 0 || returnShiftPct !== 0 || extraBonusThb !== 0;
+  const isWhatIfActive = extraMonthlyDcaThb !== 0 || extraBonusThb !== 0;
 
   const simPoints = useMemo<SimPoint[]>(() => {
     if (!isWhatIfActive) {
@@ -163,7 +161,7 @@ export const TrajectorySimulatorCard: React.FC<TrajectorySimulatorCardProps> = (
 
     for (const b of data.buckets) {
       startBalances[b.id] = b.value_thb;
-      returns[b.id] = b.expected_return_pct + returnShiftPct;
+      returns[b.id] = b.expected_return_pct;
       dcaRaw[b.id] = b.monthly_dca_thb;
     }
 
@@ -253,7 +251,6 @@ export const TrajectorySimulatorCard: React.FC<TrajectorySimulatorCardProps> = (
     trajectory,
     useRealBaht,
     data.buckets,
-    returnShiftPct,
     extraMonthlyDcaThb,
     cashflow.auto_retirement_monthly_thb,
     cashflow.annual_bonus_net_est_thb,
@@ -310,8 +307,7 @@ export const TrajectorySimulatorCard: React.FC<TrajectorySimulatorCardProps> = (
             </h2>
           </div>
           <p className="mt-0.5 text-xs text-slate-400">
-            Per-bucket compounding · Bear (-2%) / Base / Bull (+2%) bands ·{' '}
-            {profile.annual_income_growth_pct}% annual DCA growth
+            Model baselines: US 10%/yr · Gold/Crypto 8%/yr · PVD/RMF/ESG 6%/yr · Cash 2%/yr · Salary +5%/yr · Bear/Bull ±2%
           </p>
         </div>
 
@@ -343,7 +339,6 @@ export const TrajectorySimulatorCard: React.FC<TrajectorySimulatorCardProps> = (
               type="button"
               onClick={() => {
                 setExtraMonthlyDcaThb(0);
-                setReturnShiftPct(0);
                 setExtraBonusThb(0);
               }}
               className="inline-flex items-center gap-1 rounded-xl border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-[11px] font-bold text-slate-200 hover:bg-slate-700"
@@ -537,7 +532,7 @@ export const TrajectorySimulatorCard: React.FC<TrajectorySimulatorCardProps> = (
           <span>Interactive What-If Sandbox (does not overwrite saved plan)</span>
         </div>
 
-        <div className="mt-3 grid grid-cols-1 gap-4 md:grid-cols-3 text-xs">
+        <div className="mt-3 grid grid-cols-1 gap-4 md:grid-cols-2 text-xs">
           <div>
             <div className="flex justify-between">
               <span className="text-slate-400">Extra Monthly DCA</span>
@@ -559,26 +554,7 @@ export const TrajectorySimulatorCard: React.FC<TrajectorySimulatorCardProps> = (
 
           <div>
             <div className="flex justify-between">
-              <span className="text-slate-400">Return Shift (All Buckets)</span>
-              <span className="font-mono font-bold text-sky-300">
-                {returnShiftPct >= 0 ? '+' : ''}
-                {returnShiftPct.toFixed(1)}%/yr
-              </span>
-            </div>
-            <input
-              type="range"
-              min={-4}
-              max={4}
-              step={0.5}
-              value={returnShiftPct}
-              onChange={(e) => setReturnShiftPct(Number(e.target.value))}
-              className="mt-1.5 w-full accent-sky-400"
-            />
-          </div>
-
-          <div>
-            <div className="flex justify-between">
-              <span className="text-slate-400">Extra Annual Lump Sum</span>
+              <span className="text-slate-400">Extra Annual Lump Sum / Bonus</span>
               <span className="font-mono font-bold text-violet-300">
                 +{formatThbMoney(extraBonusThb, currency, fxRate)}/yr
               </span>

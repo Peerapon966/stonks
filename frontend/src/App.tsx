@@ -110,9 +110,7 @@ export const App: React.FC = () => {
   const [pendingTabAfterDiscard, setPendingTabAfterDiscard] = useState<AppTabId | null>(null);
   const [hasUnsavedSettings, setHasUnsavedSettings] = useState(false);
 
-  const [settingsSection, setSettingsSection] = useState<SettingsSectionId>('portfolio');
-  const [settingsHoldingsPage, setSettingsHoldingsPage] = useState(1);
-  const [settingsHoldingsSearch, setSettingsHoldingsSearch] = useState('');
+  const [settingsSection, setSettingsSection] = useState<SettingsSectionId>('ai');
 
   const [currency, setCurrency] = useState<Currency>(() => readStoredCurrency());
   const [fx, setFx] = useState<FxInfo>({
@@ -796,10 +794,6 @@ export const App: React.FC = () => {
             liveSyncedSessionEvent={liveSyncedSessionEvent}
             onRefreshFx={() => fetchPortfolioData(true)}
             onOpenTransactionModal={handleOpenTransactionModal}
-            onNavigateSettingsWatchlist={() => {
-              setSettingsSection('portfolio');
-              setActiveTab('settings');
-            }}
             onPortfolioChanged={refreshPortfolioAndNews}
             onSessionUpdated={(updated) => {
               if (!latestSession || updated.id === latestSession.id) {
@@ -829,26 +823,13 @@ export const App: React.FC = () => {
           <SettingsPage
             activeSection={settingsSection}
             onActiveSectionChange={setSettingsSection}
-            holdingsPage={settingsHoldingsPage}
-            onHoldingsPageChange={setSettingsHoldingsPage}
-            holdingsSearch={settingsHoldingsSearch}
-            onHoldingsSearchChange={setSettingsHoldingsSearch}
-            currency={currency}
-            fx={fx}
-            summary={summary}
-            isLoadingPortfolio={isLoadingPortfolio}
-            holdings={holdings}
-            watchlist={watchlist}
             authSessionsVersion={authSessionsVersion}
-            recentTransactions={recentTransactions}
             settings={settings}
             scheduler={scheduler}
             supportedEvents={supportedEvents}
             registeredChannels={registeredChannels}
             coreSystemPrompt={coreSystemPrompt}
             onDirtyChange={setHasUnsavedSettings}
-            onOpenTransactionModal={handleOpenTransactionModal}
-            onPortfolioChanged={refreshPortfolioAndNews}
             onSettingsChanged={(newSettings, newSched, evs, chs) => {
               setSettings(newSettings);
               setScheduler(newSched);

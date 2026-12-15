@@ -2,7 +2,6 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   Bell,
   Bot,
-  Briefcase,
   Check,
   Clock,
   Loader2,
@@ -13,21 +12,13 @@ import {
   api,
   ApiValidationError,
   AppSettings,
-  Currency,
-  FxInfo,
-  HoldingItem,
   OpenRouterModel,
-  PortfolioSummary,
   RegisteredChannelItem,
   SchedulerStatus,
   SupportedEventItem,
-  TransactionModalPreset,
-  TransactionRecord,
-  WatchlistItem,
 } from '../api';
 import { AiAdvisorSection } from './settings/AiAdvisorSection';
 import { ChannelsSection } from './settings/ChannelsSection';
-import { HoldingsOverrideSection } from './settings/HoldingsOverrideSection';
 import { ScheduleSection } from './settings/ScheduleSection';
 import { SecurityAlertsSection } from './settings/SecurityAlertsSection';
 
@@ -35,7 +26,7 @@ const MODEL_ID_FORMAT_RE = /^[a-zA-Z0-9._-]+\/[a-zA-Z0-9._:@/-]+$/;
 const LINE_USER_ID_RE = /^U[0-9a-fA-F]{32}$/;
 const MAX_CUSTOM_PROMPT_LEN = 4000;
 
-export type SettingsSectionId = 'portfolio' | 'ai' | 'channels' | 'general' | 'security';
+export type SettingsSectionId = 'ai' | 'channels' | 'general' | 'security';
 
 const FIELD_TO_SECTION: Record<string, SettingsSectionId> = {
   ai_flagship_model: 'ai',
@@ -66,12 +57,6 @@ interface SettingsNavItem {
 
 const SETTINGS_NAV_ITEMS: SettingsNavItem[] = [
   {
-    id: 'portfolio',
-    label: 'Holdings & Watchlist',
-    shortLabel: 'Holdings',
-    icon: Briefcase,
-  },
-  {
     id: 'ai',
     label: 'AI Advisor Model',
     shortLabel: 'AI Model',
@@ -100,26 +85,13 @@ const SETTINGS_NAV_ITEMS: SettingsNavItem[] = [
 interface SettingsPageProps {
   activeSection: SettingsSectionId;
   onActiveSectionChange: (section: SettingsSectionId) => void;
-  holdingsPage: number;
-  onHoldingsPageChange: React.Dispatch<React.SetStateAction<number>>;
-  holdingsSearch: string;
-  onHoldingsSearchChange: (query: string) => void;
-  currency: Currency;
-  fx: FxInfo;
-  summary?: PortfolioSummary | null;
-  isLoadingPortfolio?: boolean;
-  holdings: HoldingItem[];
-  watchlist?: WatchlistItem[];
   authSessionsVersion?: number;
-  recentTransactions: TransactionRecord[];
   settings: AppSettings;
   scheduler: SchedulerStatus | null;
   supportedEvents: SupportedEventItem[];
   registeredChannels: RegisteredChannelItem[];
   coreSystemPrompt: string;
   onDirtyChange: (isDirty: boolean) => void;
-  onOpenTransactionModal: (preset?: TransactionModalPreset) => void;
-  onPortfolioChanged: () => Promise<void>;
   onSettingsChanged: (
     newSettings: AppSettings,
     newScheduler: SchedulerStatus,
@@ -132,32 +104,16 @@ interface SettingsPageProps {
 export const SettingsPage: React.FC<SettingsPageProps> = ({
   activeSection,
   onActiveSectionChange,
-  holdingsPage,
-  onHoldingsPageChange,
-  holdingsSearch,
-  onHoldingsSearchChange,
-  currency,
-  fx,
-  summary = null,
-  isLoadingPortfolio = false,
-  holdings,
-  watchlist,
   authSessionsVersion = 0,
-  recentTransactions,
   settings,
   scheduler,
   supportedEvents,
   registeredChannels,
   coreSystemPrompt,
   onDirtyChange,
-  onOpenTransactionModal,
-  onPortfolioChanged,
   onSettingsChanged,
   onLoggedOutAll,
 }) => {
-  const fxRate = fx.rate || 34.5;
-  const [isEditingHoldingRow, setIsEditingHoldingRow] = useState(false);
-
   const [formSettings, setFormSettings] = useState<AppSettings>(settings);
   const [models, setModels] = useState<OpenRouterModel[]>([]);
   const [loadingModels, setLoadingModels] = useState(false);
@@ -220,7 +176,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     return scalarChanged || evChanged || chChanged || mktChanged;
   }, [formSettings, settings]);
 
-  const isDirty = hasUnsavedConfigChanges || isEditingHoldingRow;
+  const isDirty = hasUnsavedConfigChanges;
 
   useEffect(() => {
     onDirtyChange(isDirty);
@@ -291,7 +247,6 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
   const tabHasError = useMemo(() => {
     const map: Record<SettingsSectionId, boolean> = {
-      portfolio: false,
       ai: false,
       channels: false,
       general: false,
@@ -451,26 +406,6 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
         {/* Active Section Content */}
         <section className="md:col-span-9 space-y-6">
-          {activeSection === 'portfolio' && (
-            <HoldingsOverrideSection
-              currency={currency}
-              fxRate={fxRate}
-              userTimezone={activeTz}
-              isLoadingPortfolio={isLoadingPortfolio}
-              summary={summary}
-              holdings={holdings}
-              watchlist={watchlist}
-              recentTransactions={recentTransactions}
-              holdingsPage={holdingsPage}
-              onHoldingsPageChange={onHoldingsPageChange}
-              holdingsSearch={holdingsSearch}
-              onHoldingsSearchChange={onHoldingsSearchChange}
-              onEditingChange={setIsEditingHoldingRow}
-              onOpenTransactionModal={onOpenTransactionModal}
-              onPortfolioChanged={onPortfolioChanged}
-            />
-          )}
-
           {activeSection === 'ai' && (
             <AiAdvisorSection
               formSettings={formSettings}

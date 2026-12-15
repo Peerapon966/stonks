@@ -6,23 +6,27 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from app.database import (
-    bulk_update_account_balances,
+    apply_wealth_transaction,
+    can_undo_last_wealth_transaction,
     clear_cfo_chat_messages,
     create_wealth_account,
     delete_wealth_account,
     get_money_plan_profile,
+    get_ytd_tax_deductible_totals,
     list_cfo_chat_messages,
     list_money_plan_digests,
     list_net_worth_snapshots,
-    list_wealth_accounts,
+    list_wealth_transactions,
+    record_checkin_valuations,
     record_net_worth_snapshot,
+    undo_last_wealth_transaction,
     update_wealth_account,
     upsert_money_plan_profile,
 )
 from app.routers.auth import require_auth
 from app.services.ai_cfo import chat_with_cfo_strategist, run_money_plan_cfo_review
 from app.services.concurrency import CfoReviewInProgressError, broadcast_event
-from app.services.money_plan_engine import build_money_plan_dashboard
+from app.services.money_plan_engine import assemble_money_plan_from_db
 from app.services.pipeline import get_enriched_portfolio
 from app.services.thai_tax_engine import simulate_pvd_tax_tradeoff
 
@@ -82,20 +86,33 @@ class CfoChatRequestPayload(BaseModel):
 
 class WealthAccountCreatePayload(BaseModel):
     bucket: str = Field(..., pattern="^(cash_emergency|thai_retirement|gold_crypto)$")
+    asset_type: Optional[str] = Field(None, max_length=24)
     name: str = Field(..., min_length=1, max_length=80)
     currency: str = Field("THB", pattern="^(THB|USD)$")
     balance: float = Field(0.0, ge=0.0)
     is_liquid: Optional[bool] = None
     notes: str = Field("", max_length=300)
+    initial_event_type: str = Field("INIT", pattern="^(INIT|BUY)$")
+    tx_date: Optional[str] = Field(None, pattern=r"^\d{4}-\d{2}-\d{2}$")
 
 
 class WealthAccountUpdatePayload(BaseModel):
     bucket: Optional[str] = Field(None, pattern="^(cash_emergency|thai_retirement|gold_crypto)$")
+    asset_type: Optional[str] = Field(None, max_length=24)
     name: Optional[str] = Field(None, min_length=1, max_length=80)
     currency: Optional[str] = Field(None, pattern="^(THB|USD)$")
     balance: Optional[float] = Field(None, ge=0.0)
     is_liquid: Optional[bool] = None
     notes: Optional[str] = Field(None, max_length=300)
+
+
+class WealthTransactionPayload(BaseModel):
+    account_id: int = Field(..., ge=1)
+    event_type: str = Field(..., pattern="^(BUY|SELL|YIELD|VALUATION)$")
+    amount: float = Field(..., ge=0.0)
+    remaining_balance: Optional[float] = Field(None, ge=0.0)
+    tx_date: Optional[str] = Field(None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+    notes: str = Field("", max_length=240)
 
 
 class CheckInAccountItem(BaseModel):
@@ -122,18 +139,7 @@ class TaxWhatIfPayload(BaseModel):
 
 async def _load_full_money_plan(force_refresh_fx: bool = False) -> Dict[str, Any]:
     port = await get_enriched_portfolio(force_refresh=force_refresh_fx)
-    profile = get_money_plan_profile()
-    accounts = list_wealth_accounts()
-    snapshots = list_net_worth_snapshots(limit=180)
-    digests = list_money_plan_digests(limit=10)
-    return build_money_plan_dashboard(
-        profile=profile,
-        accounts=accounts,
-        us_portfolio_summary=port.get("summary") or {},
-        fx_info=port.get("fx") or {"rate": 34.5, "updated_at": None, "source": "default"},
-        snapshots=snapshots,
-        digests=digests,
-    )
+    return assemble_money_plan_from_db(port)
 
 
 @router.get("")
@@ -168,11 +174,14 @@ async def create_wealth_account_endpoint(
     try:
         account = create_wealth_account(
             bucket=payload.bucket,
+            asset_type=payload.asset_type,
             name=payload.name,
             currency=payload.currency,
             balance=payload.balance,
             is_liquid=payload.is_liquid,
             notes=payload.notes,
+            initial_event_type=payload.initial_event_type,
+            tx_date=payload.tx_date,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -212,18 +221,72 @@ async def delete_wealth_account_endpoint(account_id: int) -> Dict[str, Any]:
     return {"deleted": True, "money_plan": dashboard}
 
 
+@router.get("/transactions")
+async def list_wealth_transactions_endpoint(
+    limit: int = Query(40, ge=1, le=200),
+) -> Dict[str, Any]:
+    return {
+        "transactions": list_wealth_transactions(limit=limit),
+        "can_undo_last": can_undo_last_wealth_transaction(),
+    }
+
+
+@router.post("/transactions")
+async def create_wealth_transaction_endpoint(
+    payload: WealthTransactionPayload,
+) -> Dict[str, Any]:
+    try:
+        tx = apply_wealth_transaction(
+            account_id=payload.account_id,
+            event_type=payload.event_type,
+            amount=payload.amount,
+            remaining_balance=payload.remaining_balance,
+            tx_date=payload.tx_date,
+            notes=payload.notes,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    broadcast_event(
+        "money_plan_updated",
+        {
+            "reason": "wealth_transaction_created",
+            "account_id": payload.account_id,
+            "event_type": payload.event_type,
+        },
+    )
+    dashboard = await _load_full_money_plan(force_refresh_fx=False)
+    return {"transaction": tx, "money_plan": dashboard}
+
+
+@router.delete("/transactions/last")
+async def undo_last_wealth_transaction_endpoint() -> Dict[str, Any]:
+    try:
+        undone = undo_last_wealth_transaction()
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    broadcast_event(
+        "money_plan_updated",
+        {"reason": "wealth_transaction_undone", "transaction_id": undone["id"]},
+    )
+    dashboard = await _load_full_money_plan(force_refresh_fx=False)
+    return {"undone_transaction": undone, "money_plan": dashboard}
+
+
 @router.post("/checkin")
 async def monthly_checkin_endpoint(payload: MonthlyCheckInPayload) -> Dict[str, Any]:
+    snap_date = payload.snapshot_date or datetime.now(BKK_TZ).strftime("%Y-%m-%d")
     try:
         if payload.accounts:
-            bulk_update_account_balances(
-                [item.model_dump() for item in payload.accounts]
+            record_checkin_valuations(
+                [item.model_dump() for item in payload.accounts],
+                snapshot_date=snap_date,
             )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     dashboard = await _load_full_money_plan(force_refresh_fx=False)
-    snap_date = payload.snapshot_date or datetime.now(BKK_TZ).strftime("%Y-%m-%d")
     buckets_map = {b["id"]: float(b["value_thb"]) for b in dashboard["buckets"]}
     snap = record_net_worth_snapshot(
         snapshot_date=snap_date,
@@ -245,6 +308,11 @@ async def monthly_checkin_endpoint(payload: MonthlyCheckInPayload) -> Dict[str, 
 @router.post("/tax-whatif")
 async def tax_whatif_endpoint(payload: TaxWhatIfPayload) -> Dict[str, Any]:
     profile = get_money_plan_profile()
+    ytd = get_ytd_tax_deductible_totals(tax_year=datetime.now(BKK_TZ).year)
+    if ytd["rmf_bought_thb"] > 0:
+        profile["annual_rmf_thb"] = ytd["rmf_bought_thb"]
+    if ytd["thai_esg_bought_thb"] > 0:
+        profile["annual_thai_esg_thb"] = ytd["thai_esg_bought_thb"]
     return simulate_pvd_tax_tradeoff(
         profile=profile,
         candidate_pvd_employee_pct=payload.candidate_pvd_employee_pct,
