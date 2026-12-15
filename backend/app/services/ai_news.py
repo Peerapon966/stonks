@@ -1,8 +1,9 @@
+import asyncio
 import json
 import logging
 import re
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 
@@ -12,6 +13,88 @@ from app.services.ai_prompts import build_news_summary_system_prompt
 logger = logging.getLogger(__name__)
 
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
+RETRYABLE_HTTP_STATUS_CODES = {408, 429, 500, 502, 503, 504}
+DEFAULT_OPENROUTER_RETRY_DELAYS: Tuple[float, ...] = (3.0, 6.0, 12.0)
+
+
+async def post_openrouter_chat_with_retry(
+    payload: Dict[str, Any],
+    headers: Dict[str, str],
+    timeout: Any = 120.0,
+    retry_delays: Tuple[float, ...] = DEFAULT_OPENROUTER_RETRY_DELAYS,
+    label: str = "OpenRouter",
+) -> str:
+    """
+    POST to OpenRouter /chat/completions with automatic retries + backoff for transient
+    provider errors (408/429/500/502/503/504, timeouts, network blips, empty responses),
+    plus one-shot stripping of `reasoning` if a model rejects it (400/422).
+    """
+    req_payload = dict(payload)
+    reasoning_stripped = False
+    max_attempts = len(retry_delays) + 1
+    last_exc: Optional[Exception] = None
+
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        attempt = 0
+        while attempt < max_attempts:
+            try:
+                resp = await client.post(
+                    f"{OPENROUTER_BASE_URL}/chat/completions",
+                    headers=headers,
+                    json=req_payload,
+                )
+                if (
+                    resp.status_code in (400, 422)
+                    and "reasoning" in req_payload
+                    and not reasoning_stripped
+                ):
+                    req_payload.pop("reasoning", None)
+                    reasoning_stripped = True
+                    continue
+
+                if resp.status_code in RETRYABLE_HTTP_STATUS_CODES:
+                    last_exc = RuntimeError(
+                        f"Server error '{resp.status_code}' from OpenRouter: {resp.text[:240]}"
+                    )
+                else:
+                    resp.raise_for_status()
+                    data = resp.json()
+                    content = (
+                        (data.get("choices") or [{}])[0]
+                        .get("message", {})
+                        .get("content")
+                        or ""
+                    ).strip()
+                    if content:
+                        return content
+                    last_exc = RuntimeError(f"Empty {label} response from OpenRouter.")
+            except (
+                httpx.TimeoutException,
+                httpx.NetworkError,
+                httpx.RemoteProtocolError,
+            ) as exc:
+                last_exc = exc
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code in RETRYABLE_HTTP_STATUS_CODES:
+                    last_exc = exc
+                else:
+                    raise
+
+            attempt += 1
+            if attempt < max_attempts:
+                delay = retry_delays[attempt - 1]
+                logger.warning(
+                    "%s attempt %d/%d failed (%s) — retrying in %.1fs...",
+                    label,
+                    attempt,
+                    max_attempts,
+                    last_exc,
+                    delay,
+                )
+                if delay > 0:
+                    await asyncio.sleep(delay)
+
+    raise last_exc or RuntimeError(f"{label} request failed after {max_attempts} attempts.")
 
 _models_cache: List[Dict[str, Any]] = []
 _models_cache_ts: float = 0.0

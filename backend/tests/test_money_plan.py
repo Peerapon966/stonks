@@ -756,3 +756,96 @@ def test_auditable_wealth_ledger_pnl_undo_and_auto_ytd_tax(isolated_db):
         assert "OUTPERFORMING" in dossier
         assert "This Year's Auditable Tax-Deductible Buys" in dossier
         assert "GOLD SELL Hua Seng Heng" in dossier
+
+
+def test_openrouter_retry_and_no_line_notification_on_failure(isolated_db):
+    import asyncio
+    import httpx
+    from app.plugins.line_plugin import line_plugin
+    from app.services.ai_cfo import run_money_plan_cfo_review
+    from app.services.ai_news import post_openrouter_chat_with_retry
+    from app.services.pipeline import run_daily_briefing_pipeline
+    from app.scheduler import _scheduled_weekly_digest_task
+
+    # 1. Transient 503 -> 503 -> 200 succeeds via automatic retry
+    call_count = 0
+
+    class _FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def post(self, url, headers=None, json=None):
+            nonlocal call_count
+            call_count += 1
+            if call_count < 3:
+                return httpx.Response(503, text="Service Unavailable", request=httpx.Request("POST", url))
+            return httpx.Response(
+                200,
+                json={"choices": [{"message": {"content": "Recovered AI advice"}}]},
+                request=httpx.Request("POST", url),
+            )
+
+    with patch("app.services.ai_news.httpx.AsyncClient", _FakeAsyncClient):
+        out = asyncio.run(
+            post_openrouter_chat_with_retry(
+                payload={"model": "test/model", "messages": []},
+                headers={},
+                retry_delays=(0.0, 0.0, 0.0),
+                label="test",
+            )
+        )
+    assert out == "Recovered AI advice"
+    assert call_count == 3
+
+    # 2. Failed Daily Briefing: ZERO LINE push + queues retry job
+    mock_port = {
+        "fx": {"rate": 35.0, "updated_at": "2026-12-15T00:00:00Z", "source": "mock"},
+        "summary": {"total_capital_usd": 10_000.0, "available_cash_usd": 500.0, "realized_pnl_usd": 0.0},
+        "holdings": [],
+        "watchlist": [],
+    }
+    fake_plugin = type("FakePlugin", (), {"plugin_id": "line", "send_daily_digest": AsyncMock(return_value={"ok": True})})()
+
+    with patch("app.services.pipeline.get_enriched_portfolio", new=AsyncMock(return_value=mock_port)), \
+         patch("app.services.pipeline.fetch_macro_pulse", new=AsyncMock(return_value={})), \
+         patch("app.services.pipeline.get_deep_catalysts_for_tickers", new=AsyncMock(return_value={})), \
+         patch("app.services.pipeline.build_briefing_discovery_context", new=AsyncMock(return_value=None)), \
+         patch("app.services.pipeline.get_all_plugins", return_value=[fake_plugin]), \
+         patch(
+             "app.services.pipeline.generate_daily_briefing",
+             new=AsyncMock(
+                 return_value={
+                     "market_status": "OPEN",
+                     "holiday_name": None,
+                     "ticker_summaries": [],
+                     "overall_advice_markdown": "### ⚠️ AI Briefing Error",
+                     "model_used": "test/free (error)",
+                     "system_context_prompt": "",
+                     "ai_failed": True,
+                 }
+             ),
+         ), \
+         patch("app.scheduler.schedule_briefing_retry") as mock_sched_retry:
+        res_fail = asyncio.run(
+            run_daily_briefing_pipeline(send_notification=True, source="cron")
+        )
+        assert res_fail["ai_failed"] is True
+        fake_plugin.send_daily_digest.assert_not_called()
+        mock_sched_retry.assert_called_once()
+
+    # 3. Failed Weekly Money Plan Digest: ZERO LINE push, no broken digest saved, queues retry
+    with patch.dict(os.environ, {"OPENROUTER_API_KEY": "sk-or-test"}), \
+         patch("app.services.ai_cfo.get_enriched_portfolio", new=AsyncMock(return_value=mock_port)), \
+         patch("app.services.ai_cfo._call_openrouter_cfo", new=AsyncMock(side_effect=RuntimeError("HTTP 503"))), \
+         patch.object(line_plugin, "send_cfo_digest", new=AsyncMock(return_value={"ok": True})) as mock_line_cfo, \
+         patch("app.scheduler.schedule_weekly_digest_retry") as mock_weekly_retry:
+        asyncio.run(_scheduled_weekly_digest_task())
+        mock_line_cfo.assert_not_called()
+        mock_weekly_retry.assert_called_once_with(attempt=1)
+        assert len(db_mod.list_money_plan_digests(limit=10)) == 0

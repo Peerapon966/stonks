@@ -5,11 +5,15 @@ from zoneinfo import ZoneInfo
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
+from apscheduler.triggers.date import DateTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
 from app.database import (
     clamp_offset_minutes,
+    get_session_by_id,
+    get_session_id_by_trading_date,
     get_settings,
+    is_session_chat_ready,
     normalize_market_schedules,
     purge_expired_tokens,
     purge_old_sessions,
@@ -18,7 +22,7 @@ from app.database import (
 from app.services.ai_cfo import run_money_plan_cfo_review
 from app.services.concurrency import BriefingInProgressError, CfoReviewInProgressError
 from app.services.market_calendar import get_nyse_holiday_name, is_nyse_trading_day
-from app.services.pipeline import run_daily_briefing_pipeline
+from app.services.pipeline import get_current_us_trading_date, run_daily_briefing_pipeline
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +31,10 @@ NY_TZ = ZoneInfo("America/New_York")
 BKK_TZ = ZoneInfo("Asia/Bangkok")
 
 WEEKLY_DIGEST_JOB_ID = "weekly_money_plan_digest"
+WEEKLY_DIGEST_RETRY_JOB_ID = "retry_weekly_money_plan_digest"
+RETRY_DELAYS_MINUTES = (2, 5, 10, 15)
+MAX_BRIEFING_RETRIES = 24
+MAX_WEEKLY_DIGEST_RETRIES = 48
 VALID_WEEKLY_DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 WEEKLY_DAY_LABELS: Dict[str, str] = {
     "mon": "Monday",
@@ -56,6 +64,178 @@ scheduler = AsyncIOScheduler(timezone=UTC_TZ)
 
 def _job_id_for_market(market_id: str) -> str:
     return f"daily_premarket_briefing_{market_id.upper()}"
+
+
+def _retry_job_id_for_market(market_id: str) -> str:
+    return f"retry_daily_briefing_{market_id.upper()}"
+
+
+def _retry_delay_minutes(attempt: int) -> int:
+    idx = max(0, min(attempt - 1, len(RETRY_DELAYS_MINUTES) - 1))
+    return RETRY_DELAYS_MINUTES[idx]
+
+
+def cancel_briefing_retry(market_id: str = "US") -> None:
+    job_id = _retry_job_id_for_market(market_id)
+    if scheduler.get_job(job_id):
+        try:
+            scheduler.remove_job(job_id)
+        except Exception:
+            pass
+
+
+def cancel_weekly_digest_retry() -> None:
+    if scheduler.get_job(WEEKLY_DIGEST_RETRY_JOB_ID):
+        try:
+            scheduler.remove_job(WEEKLY_DIGEST_RETRY_JOB_ID)
+        except Exception:
+            pass
+
+
+async def _retry_briefing_task(
+    market_id: str,
+    trading_date: str,
+    send_notification: bool,
+    attempt: int,
+) -> None:
+    if attempt > MAX_BRIEFING_RETRIES:
+        logger.warning(
+            "Stopped retrying daily briefing for %s (%s) after %d attempts.",
+            market_id,
+            trading_date,
+            MAX_BRIEFING_RETRIES,
+        )
+        return
+    if get_current_us_trading_date() != trading_date:
+        logger.info(
+            "Cancelling stale briefing retry for %s: trading date rolled over past %s.",
+            market_id,
+            trading_date,
+        )
+        return
+
+    existing_sid = get_session_id_by_trading_date(trading_date)
+    if existing_sid is not None and is_session_chat_ready(get_session_by_id(existing_sid)):
+        logger.info("Briefing for %s already succeeded — cancelling retry.", trading_date)
+        return
+
+    logger.info(
+        "Retrying daily AI briefing (market=%s, date=%s, attempt=%d)...",
+        market_id,
+        trading_date,
+        attempt,
+    )
+    try:
+        res = await run_daily_briefing_pipeline(
+            send_notification=send_notification,
+            skip_if_holiday=False,
+            refresh_news=False,
+            reset_chat=True,
+            source="retry",
+        )
+        if res.get("ai_failed"):
+            schedule_briefing_retry(
+                market_id=market_id,
+                trading_date=trading_date,
+                send_notification=send_notification,
+                attempt=attempt + 1,
+            )
+    except BriefingInProgressError:
+        schedule_briefing_retry(
+            market_id=market_id,
+            trading_date=trading_date,
+            send_notification=send_notification,
+            attempt=attempt + 1,
+        )
+    except Exception as exc:
+        logger.error("Briefing retry attempt %d failed unexpectedly: %s", attempt, exc)
+        schedule_briefing_retry(
+            market_id=market_id,
+            trading_date=trading_date,
+            send_notification=send_notification,
+            attempt=attempt + 1,
+        )
+
+
+def schedule_briefing_retry(
+    market_id: str = "US",
+    trading_date: Optional[str] = None,
+    send_notification: bool = True,
+    attempt: int = 1,
+) -> Optional[datetime]:
+    """Queue a one-shot background retry until the daily AI briefing succeeds."""
+    if not scheduler.running or attempt > MAX_BRIEFING_RETRIES:
+        return None
+    tdate = trading_date or get_current_us_trading_date()
+    delay_mins = _retry_delay_minutes(attempt)
+    run_at = datetime.now(UTC_TZ) + timedelta(minutes=delay_mins)
+    job_id = _retry_job_id_for_market(market_id)
+    scheduler.add_job(
+        _retry_briefing_task,
+        trigger=DateTrigger(run_date=run_at, timezone=UTC_TZ),
+        id=job_id,
+        kwargs={
+            "market_id": market_id,
+            "trading_date": tdate,
+            "send_notification": send_notification,
+            "attempt": attempt,
+        },
+        replace_existing=True,
+    )
+    logger.warning(
+        "Scheduled daily briefing retry #%d for %s (%s) in %d min (%s).",
+        attempt,
+        market_id,
+        tdate,
+        delay_mins,
+        run_at.isoformat(),
+    )
+    return run_at
+
+
+async def _retry_weekly_digest_task(attempt: int) -> None:
+    if attempt > MAX_WEEKLY_DIGEST_RETRIES:
+        logger.warning(
+            "Stopped retrying weekly Money Plan digest after %d attempts.",
+            MAX_WEEKLY_DIGEST_RETRIES,
+        )
+        return
+    cfg = _resolve_weekly_digest_config(get_settings())
+    if not cfg["enabled"]:
+        return
+
+    logger.info("Retrying scheduled weekly Money Plan digest (attempt=%d)...", attempt)
+    try:
+        res = await run_money_plan_cfo_review(digest_type="weekly", send_line=True)
+        if res.get("ai_failed"):
+            schedule_weekly_digest_retry(attempt=attempt + 1)
+    except CfoReviewInProgressError:
+        schedule_weekly_digest_retry(attempt=attempt + 1)
+    except Exception as exc:
+        logger.error("Weekly Money Plan digest retry attempt %d failed: %s", attempt, exc)
+        schedule_weekly_digest_retry(attempt=attempt + 1)
+
+
+def schedule_weekly_digest_retry(attempt: int = 1) -> Optional[datetime]:
+    """Queue a one-shot background retry until the weekly Money Plan pulse succeeds."""
+    if not scheduler.running or attempt > MAX_WEEKLY_DIGEST_RETRIES:
+        return None
+    delay_mins = _retry_delay_minutes(attempt)
+    run_at = datetime.now(UTC_TZ) + timedelta(minutes=delay_mins)
+    scheduler.add_job(
+        _retry_weekly_digest_task,
+        trigger=DateTrigger(run_date=run_at, timezone=UTC_TZ),
+        id=WEEKLY_DIGEST_RETRY_JOB_ID,
+        kwargs={"attempt": attempt},
+        replace_existing=True,
+    )
+    logger.warning(
+        "Scheduled weekly Money Plan digest retry #%d in %d min (%s).",
+        attempt,
+        delay_mins,
+        run_at.isoformat(),
+    )
+    return run_at
 
 
 def compute_market_cron_spec(market_id: str, offset_minutes: int) -> Dict[str, Any]:
@@ -122,18 +302,29 @@ async def _scheduled_briefing_task(market_id: str = "US"):
 
     logger.info("Executing scheduled pre-market Stonks news refresh + briefing for market=%s...", market_id)
     try:
-        await run_daily_briefing_pipeline(
+        res = await run_daily_briefing_pipeline(
             send_notification=True,
             skip_if_holiday=False,
             refresh_news=True,
             reset_chat=True,
             source="cron",
         )
+        if res.get("ai_failed"):
+            schedule_briefing_retry(
+                market_id=market_id,
+                trading_date=res.get("current_trading_date"),
+                send_notification=True,
+                attempt=1,
+            )
     except BriefingInProgressError:
         logger.warning(
-            "Scheduled briefing skipped for market=%s: another briefing is already running.",
+            "Scheduled briefing deferred for market=%s: another briefing is already running.",
             market_id,
         )
+        schedule_briefing_retry(market_id=market_id, send_notification=True, attempt=1)
+    except Exception as exc:
+        logger.error("Scheduled briefing for %s raised error (%s) — scheduling retry.", market_id, exc)
+        schedule_briefing_retry(market_id=market_id, send_notification=True, attempt=1)
 
 
 def _resolve_weekly_digest_config(settings: Dict[str, Any]) -> Dict[str, Any]:
@@ -170,11 +361,15 @@ async def _scheduled_weekly_digest_task() -> None:
         return
     logger.info("Executing scheduled calm weekly Money Plan digest...")
     try:
-        await run_money_plan_cfo_review(digest_type="weekly", send_line=True)
+        res = await run_money_plan_cfo_review(digest_type="weekly", send_line=True)
+        if res.get("ai_failed"):
+            schedule_weekly_digest_retry(attempt=1)
     except CfoReviewInProgressError:
-        logger.warning("Scheduled weekly Money Plan digest skipped: CFO review already running.")
+        logger.warning("Scheduled weekly Money Plan digest deferred: CFO review already running.")
+        schedule_weekly_digest_retry(attempt=1)
     except Exception as exc:
-        logger.error("Scheduled weekly Money Plan digest failed: %s", exc)
+        logger.error("Scheduled weekly Money Plan digest failed (%s) — scheduling retry.", exc)
+        schedule_weekly_digest_retry(attempt=1)
 
 
 def reschedule_briefing_job() -> Dict[str, Any]:

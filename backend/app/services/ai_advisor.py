@@ -19,6 +19,7 @@ from app.services.ai_news import (
     fetch_openrouter_models,
     generate_news_summaries,
     parse_news_summaries_ai_response,
+    post_openrouter_chat_with_retry,
 )
 from app.services.ai_prompts import (
     ACTIONABLE_ADVISOR_RULES,
@@ -199,6 +200,7 @@ async def generate_daily_briefing(
             "overall_advice_markdown": fallback_advice,
             "model_used": "No API key",
             "system_context_prompt": context_packet + "\n\n## INITIAL ADVICE\n" + fallback_advice,
+            "ai_failed": False,
         }
 
     system_instruction = build_combined_system_prompt(
@@ -225,57 +227,46 @@ async def generate_daily_briefing(
     }
 
     try:
-        async with httpx.AsyncClient(timeout=120.0) as client:
-            resp = await client.post(
-                f"{OPENROUTER_BASE_URL}/chat/completions",
-                headers=headers,
-                json=payload,
-            )
-            if resp.status_code >= 400 and "reasoning" in payload:
-                payload.pop("reasoning", None)
-                resp = await client.post(
-                    f"{OPENROUTER_BASE_URL}/chat/completions",
-                    headers=headers,
-                    json=payload,
-                )
-            resp.raise_for_status()
-            data = resp.json()
-            raw_content = (
-                data.get("choices", [{}])[0].get("message", {}).get("content", "")
-            )
-            parsed_out = parse_briefing_ai_response(
-                raw_content=raw_content,
-                enriched_holdings=enriched_holdings,
-                raw_news_by_ticker=raw_news_by_ticker,
-                default_ticker_summaries=stored_news_summaries,
-            )
+        raw_content = await post_openrouter_chat_with_retry(
+            payload=payload,
+            headers=headers,
+            timeout=120.0,
+            label=f"Daily briefing ({model_id})",
+        )
+        parsed_out = parse_briefing_ai_response(
+            raw_content=raw_content,
+            enriched_holdings=enriched_holdings,
+            raw_news_by_ticker=raw_news_by_ticker,
+            default_ticker_summaries=stored_news_summaries,
+        )
 
-            advice_md = parsed_out["overall_advice_markdown"]
-            system_context_for_chat = (
-                f"{context_packet}\n\n"
-                f"## YOUR GENERATED DAILY BRIEFING & ADVICE\n{advice_md}\n\n"
-                "You are now in interactive follow-up conversation with the portfolio owner. "
-                "Help them both manage their existing holdings AND discover the wider stock & ETF market "
-                "beyond what they currently own (including new Long-Term CORE compounders, VOO complements/alternatives, "
-                "portfolio diversification across missing sectors, and tactical setups), explaining unfamiliar tickers in plain English."
-            )
+        advice_md = parsed_out["overall_advice_markdown"]
+        system_context_for_chat = (
+            f"{context_packet}\n\n"
+            f"## YOUR GENERATED DAILY BRIEFING & ADVICE\n{advice_md}\n\n"
+            "You are now in interactive follow-up conversation with the portfolio owner. "
+            "Help them both manage their existing holdings AND discover the wider stock & ETF market "
+            "beyond what they currently own (including new Long-Term CORE compounders, VOO complements/alternatives, "
+            "portfolio diversification across missing sectors, and tactical setups), explaining unfamiliar tickers in plain English."
+        )
 
-            return {
-                "market_status": parsed_out["market_status"],
-                "holiday_name": parsed_out["holiday_name"],
-                "holiday_message": parsed_out["holiday_message"],
-                "ticker_summaries": parsed_out["ticker_summaries"],
-                "overall_advice_markdown": advice_md,
-                "model_used": model_id,
-                "system_context_prompt": system_context_for_chat,
-            }
+        return {
+            "market_status": parsed_out["market_status"],
+            "holiday_name": parsed_out["holiday_name"],
+            "holiday_message": parsed_out["holiday_message"],
+            "ticker_summaries": parsed_out["ticker_summaries"],
+            "overall_advice_markdown": advice_md,
+            "model_used": model_id,
+            "system_context_prompt": system_context_for_chat,
+            "ai_failed": False,
+        }
 
     except Exception as exc:
-        logger.error("OpenRouter briefing generation failed: %s", exc)
+        logger.error("OpenRouter briefing generation failed after retries: %s", exc)
         err_advice = (
             f"### ⚠️ AI Briefing Error (`{model_id}`)\n\n"
-            f"Could not complete OpenRouter request: `{exc}`\n\n"
-            "Your live portfolio metrics and news links are still available on the left."
+            f"Could not complete OpenRouter request after automatic retries: `{exc}`\n\n"
+            "No LINE alert was sent — Stonks will keep retrying automatically in the background until it succeeds."
         )
         fallback_summaries = [
             {
@@ -298,6 +289,7 @@ async def generate_daily_briefing(
             "overall_advice_markdown": err_advice,
             "model_used": f"{model_id} (error)",
             "system_context_prompt": context_packet + "\n\n" + err_advice,
+            "ai_failed": True,
         }
 
 
