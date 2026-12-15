@@ -487,6 +487,7 @@ async def run_daily_briefing_pipeline(
             )
 
             is_holiday = str(ai_result.get("market_status", "OPEN")).upper() == "HOLIDAY"
+            ai_failed = bool(ai_result.get("ai_failed"))
 
             session = create_daily_session(
                 trading_date=trading_date,
@@ -511,18 +512,36 @@ async def run_daily_briefing_pipeline(
                     "source": source,
                     "refreshed_news": bool(refresh_news),
                     "session_id": session.get("id") if session else None,
+                    "ai_failed": ai_failed,
                 },
             )
 
             notification_results: Dict[str, Any] = {}
-            if send_notification and not is_holiday:
+            if send_notification and not is_holiday and not ai_failed:
                 for plugin in get_all_plugins():
                     notification_results[plugin.plugin_id] = await plugin.send_daily_digest(session)
+
+            # Manage background retry-until-success job for failed briefings
+            try:
+                from app.scheduler import cancel_briefing_retry, schedule_briefing_retry
+
+                if not ai_failed:
+                    cancel_briefing_retry("US")
+                elif source != "retry":
+                    schedule_briefing_retry(
+                        market_id="US",
+                        trading_date=trading_date,
+                        send_notification=bool(send_notification or source in ("cron", "line")),
+                        attempt=1,
+                    )
+            except Exception:
+                pass
 
             return {
                 "market_status": ai_result.get("market_status", "OPEN"),
                 "holiday_name": ai_result.get("holiday_name"),
                 "current_trading_date": trading_date,
+                "ai_failed": ai_failed,
                 "session": session,
                 "news": get_news_snapshots(tickers=tickers, include_raw_articles=False),
                 "notifications": notification_results,

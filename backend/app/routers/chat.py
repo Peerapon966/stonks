@@ -624,12 +624,13 @@ async def line_webhook_endpoint(
                     reset_chat=True,
                     source="line",
                 )
-                chunks = line_plugin.format_session_digest_chunks(run_res["session"])
-                await line_plugin.send_message_objects(
-                    reply_token,
-                    sender_uid,
-                    [{"type": "text", "text": c} for c in chunks[:5]],
-                )
+                if not run_res.get("ai_failed"):
+                    chunks = line_plugin.format_session_digest_chunks(run_res["session"])
+                    await line_plugin.send_message_objects(
+                        reply_token,
+                        sender_uid,
+                        [{"type": "text", "text": c} for c in chunks[:5]],
+                    )
             except BriefingInProgressError:
                 await line_plugin.send_chat_reply(
                     reply_token,

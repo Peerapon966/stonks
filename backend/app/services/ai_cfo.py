@@ -22,6 +22,7 @@ from app.database import (
     save_money_plan_digest,
 )
 from app.plugins.line_plugin import line_plugin
+from app.services.ai_news import post_openrouter_chat_with_retry
 from app.services.ai_prompts import build_cfo_system_prompt
 from app.services.concurrency import (
     CfoReviewInProgressError,
@@ -393,26 +394,12 @@ async def _call_openrouter_cfo_messages(
     if enable_reasoning:
         base_payload["reasoning"] = {"effort": "medium"}
 
-    async with httpx.AsyncClient(timeout=httpx.Timeout(90.0, connect=15.0)) as client:
-        for attempt in range(2):
-            resp = await client.post(
-                f"{OPENROUTER_BASE_URL}/chat/completions",
-                headers=headers,
-                json=base_payload,
-            )
-            if resp.status_code >= 400 and "reasoning" in base_payload and attempt == 0:
-                base_payload.pop("reasoning", None)
-                continue
-            if resp.status_code >= 400:
-                raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:300]}")
-            data = resp.json()
-            content = (
-                (data.get("choices") or [{}])[0].get("message", {}).get("content") or ""
-            ).strip()
-            if not content:
-                raise RuntimeError("Empty CFO response from OpenRouter.")
-            return content
-    raise RuntimeError("OpenRouter CFO request failed.")
+    return await post_openrouter_chat_with_retry(
+        payload=base_payload,
+        headers=headers,
+        timeout=httpx.Timeout(90.0, connect=15.0),
+        label=f"Personal CFO ({model_id})",
+    )
 
 
 async def _call_openrouter_cfo(
@@ -612,6 +599,7 @@ async def run_money_plan_cfo_review(
                 else "Perform a decisive, baht-for-baht Personal CFO Plan Review based strictly on the dossier below.\n\n"
             ) + dossier
 
+            ai_failed = False
             if not api_key:
                 markdown_out = _build_quantitative_cfo_fallback(dashboard, digest_type=digest_type)
                 model_used = "quantitative-cfo-fallback"
@@ -631,14 +619,30 @@ async def run_money_plan_cfo_review(
                     )
                     model_used = configured_model
                 except Exception as exc:
-                    logger.warning("OpenRouter CFO call failed, using quantitative fallback: %s", exc)
+                    ai_failed = True
+                    logger.warning(
+                        "OpenRouter CFO call failed after retries (digest_type=%s): %s",
+                        digest_type,
+                        exc,
+                    )
+                    if digest_type == "weekly":
+                        return {
+                            "digest": None,
+                            "ai_failed": True,
+                            "line_notification": {
+                                "ok": False,
+                                "skipped": True,
+                                "reason": "ai_failed",
+                            },
+                            "money_plan": dashboard,
+                        }
                     markdown_out = _build_quantitative_cfo_fallback(
                         dashboard, digest_type=digest_type
                     )
                     model_used = f"{configured_model} (fallback)"
 
             line_res: Dict[str, Any] = {"ok": False, "skipped": True}
-            if send_line:
+            if send_line and not ai_failed:
                 try:
                     line_res = await line_plugin.send_cfo_digest(
                         markdown_content=markdown_out,
@@ -662,12 +666,21 @@ async def run_money_plan_cfo_review(
             )
             dashboard["digests"] = list_money_plan_digests(limit=10)
 
+            if digest_type == "weekly" and not ai_failed:
+                try:
+                    from app.scheduler import cancel_weekly_digest_retry
+
+                    cancel_weekly_digest_retry()
+                except Exception:
+                    pass
+
             broadcast_event(
                 "money_plan_updated",
                 {"reason": "cfo_digest_created", "digest_id": saved["id"], "digest_type": digest_type},
             )
             return {
                 "digest": saved,
+                "ai_failed": ai_failed,
                 "line_notification": line_res,
                 "money_plan": dashboard,
             }
