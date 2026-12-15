@@ -124,10 +124,39 @@ def _compute_rsi(prices: List[float], period: int = 14) -> Optional[float]:
     return round(100.0 - (100.0 / (1.0 + rs)), 1)
 
 
+_YF_TO_TV_EXCHANGE: Dict[str, str] = {
+    "NMS": "NASDAQ",
+    "NGM": "NASDAQ",
+    "NCM": "NASDAQ",
+    "NAS": "NASDAQ",
+    "NASDAQ": "NASDAQ",
+    "NYQ": "NYSE",
+    "NYS": "NYSE",
+    "NYSE": "NYSE",
+    "PCX": "AMEX",
+    "ASE": "AMEX",
+    "BTS": "AMEX",
+    "ARCX": "AMEX",
+    "BATS": "AMEX",
+    "AMEX": "AMEX",
+    "OQB": "OTC",
+    "OQX": "OTC",
+    "PNK": "OTC",
+    "OTC": "OTC",
+}
+
+
+def _map_yf_exchange_to_tv(raw_exchange: Any) -> Optional[str]:
+    if not raw_exchange:
+        return None
+    return _YF_TO_TV_EXCHANGE.get(str(raw_exchange).strip().upper())
+
+
 def _fetch_single_ticker_yf_quant(symbol: str) -> Dict[str, Any]:
     """Fetch quote + high-signal technicals & catalysts from yfinance."""
     result: Dict[str, Any] = {
         "ticker": symbol,
+        "tv_exchange": None,
         "price": 0.0,
         "prev_close": 0.0,
         "change_1d_usd": 0.0,
@@ -236,6 +265,13 @@ def _fetch_single_ticker_yf_quant(symbol: str) -> Dict[str, Any]:
                 result["quote_type"] = str(info["quoteType"]).upper()
             if info.get("sector"):
                 result["sector"] = str(info["sector"]).strip()
+            raw_exch = info.get("exchange")
+            if not raw_exch:
+                fi = getattr(tk, "fast_info", None)
+                raw_exch = getattr(fi, "exchange", None) if fi is not None else None
+            tv_exch = _map_yf_exchange_to_tv(raw_exch)
+            if tv_exch:
+                result["tv_exchange"] = tv_exch
 
             rev_g = _safe_float(info.get("revenueGrowth"))
             if rev_g is not None:

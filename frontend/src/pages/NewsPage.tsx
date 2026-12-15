@@ -3,6 +3,7 @@ import { ExternalLink, Loader2, Newspaper, RefreshCw, Search, X } from 'lucide-r
 import {
   formatDateTimeInTz,
   getSentimentBadgeClass,
+  getTradingViewChartUrl,
   HoldingItem,
   isValidStrategyTag,
   matchesTickerQuery,
@@ -123,6 +124,16 @@ export const NewsPage: React.FC<NewsPageProps> = ({
     for (const h of holdings) {
       if (isValidStrategyTag(h.strategy_tag)) {
         map.set(h.ticker.toUpperCase(), h.strategy_tag);
+      }
+    }
+    return map;
+  }, [holdings]);
+
+  const holdingExchangeByTicker = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const h of holdings) {
+      if (h.quant?.tv_exchange) {
+        map.set(h.ticker.toUpperCase(), h.quant.tv_exchange);
       }
     }
     return map;
@@ -317,9 +328,10 @@ export const NewsPage: React.FC<NewsPageProps> = ({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2">
                       <a
-                        href={`https://www.tradingview.com/symbols/${encodeURIComponent(
-                          item.ticker
-                        )}/`}
+                        href={getTradingViewChartUrl(
+                          item.ticker,
+                          holdingExchangeByTicker.get(item.ticker.toUpperCase())
+                        )}
                         target="_blank"
                         rel="noopener noreferrer"
                         title={`Open ${item.ticker} on TradingView`}
