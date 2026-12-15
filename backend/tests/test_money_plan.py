@@ -886,3 +886,11 @@ def test_us_market_status_sessions_and_holidays():
     assert st_hol["state"] == "closed"
     assert st_hol["holiday_name"] == "Christmas Day"
     assert st_hol["reason"] == "Christmas Day"
+
+    # Yahoo Finance exchange -> TradingView Superchart exchange mapping
+    from app.services.market_data import _map_yf_exchange_to_tv
+
+    assert _map_yf_exchange_to_tv("NMS") == "NASDAQ"
+    assert _map_yf_exchange_to_tv("NYQ") == "NYSE"
+    assert _map_yf_exchange_to_tv("PCX") == "AMEX"
+    assert _map_yf_exchange_to_tv(None) is None

@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Compass, ExternalLink, Loader2, Plus, Search, X } from 'lucide-react';
-import { api, TickerSearchResult, WatchlistItem } from '../../api';
+import { api, getTradingViewChartUrl, TickerSearchResult, WatchlistItem } from '../../api';
 
 interface WatchlistEditorCardProps {
   watchlistProp?: WatchlistItem[];
@@ -28,6 +28,7 @@ export const WatchlistEditorCard: React.FC<WatchlistEditorCardProps> = ({
   }, [watchlistProp]);
 
   useEffect(() => {
+    if (watchlistProp) return;
     let active = true;
     api
       .getWatchlist()
@@ -38,7 +39,7 @@ export const WatchlistEditorCard: React.FC<WatchlistEditorCardProps> = ({
     return () => {
       active = false;
     };
-  }, []);
+  }, [watchlistProp]);
 
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
@@ -203,7 +204,7 @@ export const WatchlistEditorCard: React.FC<WatchlistEditorCardProps> = ({
               className="inline-flex items-center gap-2 rounded-lg border border-slate-800 bg-slate-900/90 px-2.5 py-1.5 text-xs"
             >
               <a
-                href={`https://www.tradingview.com/symbols/${encodeURIComponent(w.ticker)}/`}
+                href={getTradingViewChartUrl(w.ticker, w.tv_exchange)}
                 target="_blank"
                 rel="noopener noreferrer"
                 title={`Open ${w.ticker} chart on TradingView`}

@@ -168,3 +168,14 @@ export function getSentimentBadgeClass(sentiment: string): string {
   }
   return 'bg-slate-800 text-slate-300 border-slate-700';
 }
+
+export function getTradingViewChartUrl(
+  ticker: string,
+  tvExchange?: string | null
+): string {
+  const cleanTicker = (ticker || '').trim().toUpperCase().replace(/-/g, '.');
+  const cleanExch = (tvExchange || '').trim().toUpperCase();
+  const symbolParam =
+    cleanExch && !cleanTicker.includes(':') ? `${cleanExch}:${cleanTicker}` : cleanTicker;
+  return `https://www.tradingview.com/chart/?symbol=${encodeURIComponent(symbolParam)}`;
+}

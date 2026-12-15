@@ -67,6 +67,7 @@ export interface WatchlistItem {
   current_price_usd?: number;
   day_change_pct?: number;
   rsi_14?: number | null;
+  tv_exchange?: string | null;
 }
 
 export interface FxInfo {
@@ -84,6 +85,7 @@ export interface TickerSearchResult {
 
 export interface TickerQuant {
   ticker: string;
+  tv_exchange?: string | null;
   price: number;
   prev_close: number;
   change_1d_usd: number;

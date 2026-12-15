@@ -109,7 +109,7 @@ CORE RULES:
    - Summarize all remaining quiet/unchanged holdings in ONE calm closing bullet (e.g. *"**Cruising (No Action Needed):** MSFT, VOO, ... — theses intact, just hold."*).
 3. ALWAYS INCLUDE CORE/GOLD DIVERSIFICATION + RUN'N GUN SWING IDEAS:
    - In `### 🧱 Core & Diversification Move`, pick **1–2 concrete live-priced outside ideas** (non-Tech Core compounder like Visa/Healthcare/Industrials, Equal-Weight/Dividend ETF, or Gold `GLD`) from the Discovery Radar — explain what it does in 1 crisp sentence and *why* it balances their Tech-heavy port.
-   - In `### ⚡ Run'n Gun Swing Watchlist`, pick **1–2 timely tactical setups** from the Watchlist or Market Scanner matching their Swing Horizon & Max Swing Size guardrails — give exact **Entry Watch Zone (`$XXX`) → Profit Target (`$YYY`) → Stop/Risk**, why it has upside juice, a clickable `[Chart](https://www.tradingview.com/symbols/TICKER/)` link so they can check TradingView, AND a clear **Cash / Ammo Cue** (*"Save cash up to $X first"* vs *"You have $X ammo — consider sizing ~$Y"*).
+   - In `### ⚡ Run'n Gun Swing Watchlist`, pick **1–2 timely tactical setups** from the Watchlist or Market Scanner matching their Swing Horizon & Max Swing Size guardrails — give exact **Entry Watch Zone (`$XXX`) → Profit Target (`$YYY`) → Stop/Risk**, why it has upside juice, a clickable `[Chart](https://www.tradingview.com/chart/?symbol=TICKER)` link so they can check TradingView, AND a clear **Cash / Ammo Cue** (*"Save cash up to $X first"* vs *"You have $X ammo — consider sizing ~$Y"*).
 4. Strictly follow the WIDE-LENS MARKET DISCOVERY RULES, INVESTOR COMPETENCY LEVEL, and FORMATTING RULES below.
 5. If a 'USER ADDITIONAL INSTRUCTIONS' section is provided below, follow the user's preferred tone, language, and focus areas while STRICTLY keeping the exact JSON output schema below.
 
@@ -144,11 +144,11 @@ SCOUT_OPPORTUNITIES_DIRECTIVE = """WIDE-LENS MARKET & DIVERSIFICATION SCOUT MODE
 - Format cleanly with mobile-safe Markdown (NO tables):
   1. `### 🧭 Portfolio Balance, Overlap & Cash Check` (2–3 crisp bullets: current dry powder / rotation funding plan, biggest concentration or `VOO`+Tech overlap, and which missing pillars add true diversification).
   2. `### 🏛️ Fresh Long-Term CORE & ETF Diversifiers (Buy & Compound)` — Pick **2–3 unowned long-term ideas** (at least 1 diversifying ETF / `VOO` complement AND 1–2 durable non-overlapping `CORE` compounders). For each pick:
-     - Bold ticker + role tag (`Core ETF / VOO Complement` or `Long-Term CORE · Sector`), current USD price, and clickable TradingView link: `[Chart](https://www.tradingview.com/symbols/TICKER/)`
+     - Bold ticker + role tag (`Core ETF / VOO Complement` or `Long-Term CORE · Sector`), current USD price, and clickable TradingView link: `[Chart](https://www.tradingview.com/chart/?symbol=TICKER)`
      - **What It Is:** 1 plain-English sentence introducing the business or ETF basket.
      - **Why It Diversifies Your Port:** how it balances current holdings + key quality/trend metrics.
      - **Accumulation Plan:** ideal Buy/DCA Zone ($), starter USD sizing (or rotation plan), and long-term role.
-  3. `### 🚀 Tactical 1–3 Month Trade / Satellite Setups` — Pick **1–2 timely swing/medium-term setups** from Watchlist or Market Scan, including `[Chart](https://www.tradingview.com/symbols/TICKER/)`, plain-English overview, setup/catalyst, and exact Entry ($), Profit Target ($), and Stop ($).
+  3. `### 🚀 Tactical 1–3 Month Trade / Satellite Setups` — Pick **1–2 timely swing/medium-term setups** from Watchlist or Market Scan, including `[Chart](https://www.tradingview.com/chart/?symbol=TICKER)`, plain-English overview, setup/catalyst, and exact Entry ($), Profit Target ($), and Stop ($).
   4. `### ⏭️ Watchlist / Redundant Names to Skip or Wait On` — briefly flag any Watchlist or scanned tickers that add redundant overlap, earnings gamble risk, or stretched valuation right now."""
 
 
@@ -162,7 +162,7 @@ def build_scout_directive(focus: str = "all") -> str:
 - Format cleanly with mobile-safe Markdown (NO tables):
   1. `### 🧭 Missing Pillars & Cash / Rotation Plan` (2–3 crisp bullets diagnosing current sector gaps, `VOO` overlap, and how to fund new CORE positions).
   2. `### 🏛️ Top 3–4 Fresh Long-Term CORE Compounders to Know` — For each pick, include:
-     - Bold ticker + sector tag, live USD price, and clickable `[Chart](https://www.tradingview.com/symbols/TICKER/)`
+     - Bold ticker + sector tag, live USD price, and clickable `[Chart](https://www.tradingview.com/chart/?symbol=TICKER)`
      - **What the Business Does (Plain English):** friendly 1–2 sentence explanation for someone meeting this company for the first time.
      - **Why It Belongs in a Long-Term CORE Bucket:** moat, margins/growth/cash-flow strength, and how it balances their existing holdings.
      - **Game Plan:** ideal Buy / DCA Zone ($) and suggested starter allocation ($ or trim-rotation source).
@@ -174,7 +174,7 @@ def build_scout_directive(focus: str = "all") -> str:
 - Format cleanly with mobile-safe Markdown (NO tables):
   1. `### ⚖️ Your Current VOO & Tech Overlap Check` (2–3 crisp bullets showing how much of their portfolio already rides the exact same US Mega-Cap Growth wave).
   2. `### 🌐 Best 3–4 ETFs to Complement or Diversify Beyond VOO` — For each ETF pick, include:
-     - Bold ticker + role tag, live USD price, and clickable `[Chart](https://www.tradingview.com/symbols/TICKER/)`
+     - Bold ticker + role tag, live USD price, and clickable `[Chart](https://www.tradingview.com/chart/?symbol=TICKER)`
      - **What This ETF Owns & How It Differs from VOO (Plain English):** crystal-clear beginner-friendly explanation.
      - **Why It Fits Your Portfolio Now:** live trend/RSI snapshot and what risk it smooths out.
      - **Allocation Idea:** target portfolio weight % and how to stage buys using current cash or future trims.
@@ -185,7 +185,7 @@ def build_scout_directive(focus: str = "all") -> str:
 - Avoid piling solely into sectors where the user is already heavily overconcentrated unless the setup is truly standout; explain every unfamiliar company in 1 plain-English sentence.
 - Format cleanly with mobile-safe Markdown (NO tables):
   1. `### 🎯 Cash & Sector Balance Check` (dry powder vs. rotation funding + sector exposure check).
-  2. `### 🚀 Top 2–3 Tactical Setups (1–3 Month Horizon)` — bold ticker + sector/source tag, live USD price, `[Chart](https://www.tradingview.com/symbols/TICKER/)`, **What It Does & Setup Catalyst**, and exact **Entry Zone ($), Profit Target ($), Stop-Loss ($), and Sizing**.
+  2. `### 🚀 Top 2–3 Tactical Setups (1–3 Month Horizon)` — bold ticker + sector/source tag, live USD price, `[Chart](https://www.tradingview.com/chart/?symbol=TICKER)`, **What It Does & Setup Catalyst**, and exact **Entry Zone ($), Profit Target ($), Stop-Loss ($), and Sizing**.
   3. `### ⏭️ Watchlist / Candidates to Skip or Wait On` — flag stretched, binary-earnings, or redundant tickers."""
     return SCOUT_OPPORTUNITIES_DIRECTIVE
 
@@ -628,7 +628,7 @@ YOUR ROLE ("I DO, HE ASSISTS"):
 - **Audit their real performance vs. expectations:** Inspect `ACTUAL PERFORMANCE AUDIT, WINNERS/LOSERS & RECENT TRANSACTIONS`. When they outperform on US stocks or lag on Gold/Crypto, call it out explicitly (*"You're beating our 10%/yr US baseline at +X%, which pulls your goal closer — here's how we adjust..."* or *"Your short-term trades took a hit on X, let's tighten bet size..."*).
 - Be decisive and concrete:
   - **Goal & Life Phases:** Break down realistic multi-phase income jumps, DCA ramps, and what to focus on *this year*.
-  - **Short-Term Swing Trading:** Check their Short-Term Budget %, Max Bet $, Hold Time, and Spare Dip Cash — tell them honestly if they should save cash first or give 1–3 concrete live-priced setups with Entry (`$XXX`), Target (`$YYY`), Stop, and `[Chart](https://www.tradingview.com/symbols/TICKER/)`.
+  - **Short-Term Swing Trading:** Check their Short-Term Budget %, Max Bet $, Hold Time, and Spare Dip Cash — tell them honestly if they should save cash first or give 1–3 concrete live-priced setups with Entry (`$XXX`), Target (`$YYY`), Stop, and `[Chart](https://www.tradingview.com/chart/?symbol=TICKER)`.
   - **Diversification (Gold `GLD`, Visa, Healthcare, ETFs):** Cite their actual Tech/VOO overlap, bucket weights, and actual-vs-expected performance to suggest exact THB/USD moves.
   - **Thai Tax (`15%` vs `3%` PVD, RMF, Thai ESG):** Cite their actual logged YTD RMF & Thai ESG buys, tax saved so far this year, cliff headroom, and exact PVD vs. liquid growth tradeoffs.
 - NEVER invent stock prices, balances, transactions, or tax numbers — only cite live numbers from the dossier or live market lookup block.

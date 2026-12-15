@@ -1,4 +1,23 @@
 import React from 'react';
+import { getTradingViewChartUrl } from '../utils/format';
+
+function normalizeMarkdownLinkHref(rawUrl: string): string {
+  const tvSymMatch = rawUrl.match(
+    /^https?:\/\/(?:www\.)?tradingview\.com\/symbols\/([A-Za-z0-9._-]+)\/?$/i
+  );
+  if (tvSymMatch) {
+    const rawSym = tvSymMatch[1];
+    const dashParts = rawSym.split('-');
+    if (
+      dashParts.length === 2 &&
+      /^(NASDAQ|NYSE|AMEX|OTC)$/i.test(dashParts[0])
+    ) {
+      return getTradingViewChartUrl(dashParts[1], dashParts[0]);
+    }
+    return getTradingViewChartUrl(rawSym);
+  }
+  return rawUrl;
+}
 
 interface MarkdownRendererProps {
   content: string;
@@ -42,7 +61,7 @@ export function renderInline(text: string): React.ReactNode[] {
       return (
         <a
           key={idx}
-          href={linkMatch[2]}
+          href={normalizeMarkdownLinkHref(linkMatch[2])}
           target="_blank"
           rel="noopener noreferrer"
           className="text-emerald-400 underline decoration-emerald-500/40 underline-offset-2 hover:text-emerald-300"

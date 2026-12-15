@@ -14,6 +14,7 @@ import {
   formatSignedMoney,
   formatTimeInTz,
   FxInfo,
+  getTradingViewChartUrl,
   HoldingItem,
   isValidStrategyTag,
   matchesTickerQuery,
@@ -402,7 +403,7 @@ export const PortfolioOverviewCard: React.FC<PortfolioOverviewCardProps> = ({
                       return (
                         <a
                           key={w.ticker}
-                          href={`https://www.tradingview.com/symbols/${encodeURIComponent(w.ticker)}/`}
+                          href={getTradingViewChartUrl(w.ticker, w.tv_exchange)}
                           target="_blank"
                           rel="noopener noreferrer"
                           title={tipParts.join(' • ')}
@@ -600,9 +601,10 @@ export const PortfolioOverviewCard: React.FC<PortfolioOverviewCardProps> = ({
                                       <div className="min-w-0">
                                         <div className="flex items-baseline gap-2">
                                           <a
-                                            href={`https://www.tradingview.com/symbols/${encodeURIComponent(
-                                              h.ticker
-                                            )}/`}
+                                            href={getTradingViewChartUrl(
+                                              h.ticker,
+                                              q?.tv_exchange
+                                            )}
                                             target="_blank"
                                             rel="noopener noreferrer"
                                             title={`Open ${h.ticker} chart on TradingView`}

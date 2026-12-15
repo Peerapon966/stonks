@@ -230,6 +230,7 @@ async def get_enriched_portfolio(force_refresh: bool = False) -> Dict[str, Any]:
                 "current_price_usd": round(float(wq.get("price") or 0.0), 4),
                 "day_change_pct": round(float(wq.get("change_1d_pct") or 0.0), 2),
                 "rsi_14": wq.get("rsi_14"),
+                "tv_exchange": wq.get("tv_exchange"),
             }
         )
 
