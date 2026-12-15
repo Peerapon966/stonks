@@ -360,6 +360,21 @@ export interface MoneyPlanDigestScheduleStatus {
   next_run_digest_tz: string | null;
 }
 
+export type UsMarketSessionState = 'open' | 'pre_market' | 'after_hours' | 'closed';
+
+export interface UsMarketStatus {
+  market: string;
+  state: UsMarketSessionState;
+  is_open: boolean;
+  label: string;
+  reason: string;
+  holiday_name: string | null;
+  ny_date: string;
+  ny_time: string;
+  closes_at_iso: string | null;
+  next_open_iso: string | null;
+}
+
 export interface SchedulerStatus {
   enabled: boolean;
   minutes_before_open: number;
@@ -368,6 +383,7 @@ export interface SchedulerStatus {
   next_run_ny: string | null;
   next_run_localized: string | null;
   next_run_iso: string | null;
+  market_status?: UsMarketStatus;
   markets?: MarketSchedulerStatus[];
   money_plan_digest?: MoneyPlanDigestScheduleStatus;
 }

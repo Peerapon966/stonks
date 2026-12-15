@@ -1,5 +1,9 @@
-from datetime import date, timedelta
-from typing import Dict, Optional
+from datetime import date, datetime, time, timedelta, timezone
+from typing import Any, Dict, Optional
+from zoneinfo import ZoneInfo
+
+NY_TZ = ZoneInfo("America/New_York")
+UTC_TZ = timezone.utc
 
 
 def _nth_weekday_of_month(year: int, month: int, weekday: int, n: int) -> date:
@@ -109,3 +113,69 @@ def is_nyse_trading_day(target_date: date) -> bool:
     if target_date.weekday() >= 5:  # Saturday or Sunday
         return False
     return get_nyse_holiday_name(target_date) is None
+
+
+def _next_nyse_open_dt(now_ny: datetime) -> datetime:
+    """Return the next NYSE regular-session open (09:30 America/New_York) strictly after `now_ny`."""
+    candidate_date = now_ny.date()
+    today_open = datetime.combine(candidate_date, time(9, 30), tzinfo=NY_TZ)
+    if is_nyse_trading_day(candidate_date) and now_ny < today_open:
+        return today_open
+    for offset in range(1, 15):
+        d = candidate_date + timedelta(days=offset)
+        if is_nyse_trading_day(d):
+            return datetime.combine(d, time(9, 30), tzinfo=NY_TZ)
+    return datetime.combine(candidate_date + timedelta(days=1), time(9, 30), tzinfo=NY_TZ)
+
+
+def get_us_market_status(now_utc: Optional[datetime] = None) -> Dict[str, Any]:
+    """Return real-time NYSE/NASDAQ market session state (open/pre_market/after_hours/closed)."""
+    ref_utc = (now_utc or datetime.now(UTC_TZ)).astimezone(UTC_TZ)
+    now_ny = ref_utc.astimezone(NY_TZ)
+    today_ny = now_ny.date()
+    holiday_name = get_nyse_holiday_name(today_ny)
+    is_weekend = today_ny.weekday() >= 5
+    minutes = now_ny.hour * 60 + now_ny.minute
+
+    closes_at_iso: Optional[str] = None
+    if is_weekend:
+        state = "closed"
+        label = "Closed"
+        reason = "Weekend"
+    elif holiday_name:
+        state = "closed"
+        label = "Closed"
+        reason = holiday_name
+    elif 9 * 60 + 30 <= minutes < 16 * 60:
+        state = "open"
+        label = "Open"
+        reason = "Regular Session"
+        close_dt = datetime.combine(today_ny, time(16, 0), tzinfo=NY_TZ)
+        closes_at_iso = close_dt.astimezone(UTC_TZ).isoformat()
+    elif 4 * 60 <= minutes < 9 * 60 + 30:
+        state = "pre_market"
+        label = "Pre-Market"
+        reason = "Pre-Market"
+    elif 16 * 60 <= minutes < 20 * 60:
+        state = "after_hours"
+        label = "After-Hours"
+        reason = "After-Hours"
+    else:
+        state = "closed"
+        label = "Closed"
+        reason = "Overnight"
+
+    next_open_dt = _next_nyse_open_dt(now_ny)
+
+    return {
+        "market": "US",
+        "state": state,
+        "is_open": state == "open",
+        "label": label,
+        "reason": reason,
+        "holiday_name": holiday_name,
+        "ny_date": today_ny.isoformat(),
+        "ny_time": now_ny.strftime("%H:%M %Z"),
+        "closes_at_iso": closes_at_iso,
+        "next_open_iso": next_open_dt.astimezone(UTC_TZ).isoformat(),
+    }
