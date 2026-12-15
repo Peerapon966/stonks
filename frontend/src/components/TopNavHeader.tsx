@@ -12,11 +12,14 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { AppTabId, Currency } from '../api';
+import { AppTabId, Currency, UsMarketStatus } from '../api';
+import { MarketStatusBadge } from './MarketStatusBadge';
 
 interface TopNavHeaderProps {
   activeTab: AppTabId;
   currency: Currency;
+  marketStatus?: UsMarketStatus | null;
+  userTimezone?: string;
   isCashNegative?: boolean;
   newsCount?: number;
   hasHoldings: boolean;
@@ -39,6 +42,8 @@ const TAB_LABELS: Record<AppTabId, string> = {
 export const TopNavHeader: React.FC<TopNavHeaderProps> = ({
   activeTab,
   currency,
+  marketStatus,
+  userTimezone,
   isCashNegative = false,
   newsCount = 0,
   hasHoldings,
@@ -183,6 +188,8 @@ export const TopNavHeader: React.FC<TopNavHeaderProps> = ({
 
         {/* RIGHT (Desktop >= 768px): Full horizontal controls */}
         <div className="hidden md:flex items-center gap-2 shrink-0">
+          <MarketStatusBadge marketStatus={marketStatus} userTimezone={userTimezone} />
+
           <button
             type="button"
             onClick={onOpenTransactionModal}
@@ -248,8 +255,10 @@ export const TopNavHeader: React.FC<TopNavHeaderProps> = ({
           )}
         </div>
 
-        {/* RIGHT (Mobile < 768px): Spacious "+ Transaction" + Hamburger Menu Button */}
-        <div className="flex md:hidden items-center gap-2 shrink-0">
+        {/* RIGHT (Mobile < 768px): Market Icon + "+ Transaction" + Hamburger Menu Button */}
+        <div className="flex md:hidden items-center gap-1.5 shrink-0">
+          <MarketStatusBadge marketStatus={marketStatus} userTimezone={userTimezone} compact />
+
           <button
             type="button"
             onClick={() => {

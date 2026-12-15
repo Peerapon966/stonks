@@ -849,3 +849,40 @@ def test_openrouter_retry_and_no_line_notification_on_failure(isolated_db):
         mock_line_cfo.assert_not_called()
         mock_weekly_retry.assert_called_once_with(attempt=1)
         assert len(db_mod.list_money_plan_digests(limit=10)) == 0
+
+
+def test_us_market_status_sessions_and_holidays():
+    """Verify NYSE/NASDAQ open, pre-market, after-hours, weekend, and holiday detection."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from app.services.market_calendar import get_us_market_status
+
+    ny = ZoneInfo("America/New_York")
+
+    # Tuesday 2026-12-15 10:30 EST -> Regular session Open
+    st_open = get_us_market_status(datetime(2026, 12, 15, 10, 30, tzinfo=ny))
+    assert st_open["state"] == "open"
+    assert st_open["is_open"] is True
+    assert st_open["closes_at_iso"] is not None
+
+    # Tuesday 2026-12-15 08:00 EST -> Pre-Market
+    st_pre = get_us_market_status(datetime(2026, 12, 15, 8, 0, tzinfo=ny))
+    assert st_pre["state"] == "pre_market"
+    assert st_pre["is_open"] is False
+
+    # Tuesday 2026-12-15 17:30 EST -> After-Hours
+    st_after = get_us_market_status(datetime(2026, 12, 15, 17, 30, tzinfo=ny))
+    assert st_after["state"] == "after_hours"
+    assert st_after["is_open"] is False
+
+    # Saturday 2026-12-19 12:00 EST -> Weekend Closed
+    st_wknd = get_us_market_status(datetime(2026, 12, 19, 12, 0, tzinfo=ny))
+    assert st_wknd["state"] == "closed"
+    assert st_wknd["reason"] == "Weekend"
+
+    # Friday 2026-12-25 11:00 EST -> Christmas Day Holiday Closed
+    st_hol = get_us_market_status(datetime(2026, 12, 25, 11, 0, tzinfo=ny))
+    assert st_hol["state"] == "closed"
+    assert st_hol["holiday_name"] == "Christmas Day"
+    assert st_hol["reason"] == "Christmas Day"

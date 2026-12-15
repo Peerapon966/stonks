@@ -21,7 +21,11 @@ from app.database import (
 )
 from app.services.ai_cfo import run_money_plan_cfo_review
 from app.services.concurrency import BriefingInProgressError, CfoReviewInProgressError
-from app.services.market_calendar import get_nyse_holiday_name, is_nyse_trading_day
+from app.services.market_calendar import (
+    get_nyse_holiday_name,
+    get_us_market_status,
+    is_nyse_trading_day,
+)
 from app.services.pipeline import get_current_us_trading_date, run_daily_briefing_pipeline
 
 logger = logging.getLogger(__name__)
@@ -561,6 +565,7 @@ def get_scheduler_status() -> Dict[str, Any]:
         "next_run_ny": primary["next_run_market_tz"],
         "next_run_localized": primary["next_run_localized"],
         "next_run_iso": primary["next_run_iso"],
+        "market_status": get_us_market_status(),
         "markets": market_statuses,
         "money_plan_digest": {
             "enabled": mp_cfg["enabled"],
