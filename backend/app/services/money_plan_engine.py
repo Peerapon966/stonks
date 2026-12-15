@@ -1,7 +1,13 @@
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
-from app.db.constants import VALID_WEALTH_BUCKETS
+from app.db.constants import (
+    MODEL_BASELINE_INCOME_GROWTH_PCT,
+    MODEL_BASELINE_INFLATION_PCT,
+    MODEL_BASELINE_RETURN_PCT,
+    VALID_WEALTH_BUCKETS,
+)
+from app.services.money_plan_performance import compute_money_plan_performance
 from app.services.thai_tax_engine import calculate_thai_tax_summary
 
 STALE_CHECKIN_DAYS = 30
@@ -378,89 +384,38 @@ def _compute_allocation_and_next_dca(
     total_net_worth_thb: float,
     bucket_config: Dict[str, Dict[str, Any]],
     total_discretionary_dca_thb: float,
+    buckets_perf: Dict[str, Dict[str, Any]],
 ) -> Dict[str, Any]:
-    """
-    Compute current allocation %, optional target allocation %, drift, and an optimal
-    'Next Month DCA' rebalance-by-contribution plan (without selling anything).
-    """
-    targets: Dict[str, Optional[float]] = {
-        b: (bucket_config.get(b) or {}).get("target_allocation_pct")
-        for b in VALID_WEALTH_BUCKETS
-    }
-    configured_targets = [v for v in targets.values() if v is not None]
-    target_sum = round(sum(configured_targets), 2)
-    has_valid_targets = len(configured_targets) > 0 and 99.0 <= target_sum <= 101.0
-
-    current_pcts: Dict[str, float] = {}
+    """Summarize per-bucket weight, actual vs. model baseline pace, and monthly DCA split."""
+    rows: List[Dict[str, Any]] = []
     for b in VALID_WEALTH_BUCKETS:
-        current_pcts[b] = (
+        cur_pct = (
             round((bucket_totals_thb[b] / total_net_worth_thb) * 100.0, 2)
             if total_net_worth_thb > 0
             else 0.0
         )
-
-    # Rebalance-by-contribution math:
-    # Target balance after adding D = (Total + D) * target_weight
-    # Deficit_b = max(0, TargetBalance_b - CurrentBalance_b)
-    # Allocate D proportionally to Deficit_b!
-    next_dca_by_bucket: Dict[str, float] = {}
-    if has_valid_targets and total_discretionary_dca_thb > 0:
-        post_total = total_net_worth_thb + total_discretionary_dca_thb
-        deficits: Dict[str, float] = {}
-        for b in VALID_WEALTH_BUCKETS:
-            t_pct = float(targets[b] or 0.0)
-            target_val = post_total * (t_pct / target_sum)
-            deficits[b] = max(0.0, target_val - bucket_totals_thb[b])
-        total_deficit = sum(deficits.values())
-        if total_deficit > 0:
-            for b in VALID_WEALTH_BUCKETS:
-                next_dca_by_bucket[b] = round(
-                    total_discretionary_dca_thb * (deficits[b] / total_deficit), 2
-                )
-        else:
-            for b in VALID_WEALTH_BUCKETS:
-                t_pct = float(targets[b] or 0.0)
-                next_dca_by_bucket[b] = round(
-                    total_discretionary_dca_thb * (t_pct / target_sum), 2
-                )
-    else:
-        for b in VALID_WEALTH_BUCKETS:
-            next_dca_by_bucket[b] = round(
-                float((bucket_config.get(b) or {}).get("monthly_dca_thb", 0.0)), 2
-            )
-
-    rows: List[Dict[str, Any]] = []
-    for b in VALID_WEALTH_BUCKETS:
-        t_pct = targets[b]
-        drift = round(current_pcts[b] - float(t_pct), 2) if t_pct is not None else None
-        status = "unconfigured"
-        if drift is not None:
-            if drift <= -3.0:
-                status = "underweight"
-            elif drift >= 3.0:
-                status = "overweight"
-            else:
-                status = "on_target"
+        dca_m = round(float((bucket_config.get(b) or {}).get("monthly_dca_thb", 0.0)), 2)
+        bp = buckets_perf.get(b) or {}
         rows.append(
             {
                 "bucket": b,
                 "label": BUCKET_DISPLAY_META[b]["label"],
                 "short_label": BUCKET_DISPLAY_META[b]["short_label"],
                 "value_thb": round(bucket_totals_thb[b], 2),
-                "current_pct": current_pcts[b],
-                "target_pct": t_pct,
-                "drift_pct": drift,
-                "status": status,
-                "configured_monthly_dca_thb": round(
-                    float((bucket_config.get(b) or {}).get("monthly_dca_thb", 0.0)), 2
-                ),
-                "suggested_next_dca_thb": next_dca_by_bucket[b],
+                "current_pct": cur_pct,
+                "model_annual_return_pct": MODEL_BASELINE_RETURN_PCT[b],
+                "principal_invested_thb": float(bp.get("principal_invested_thb") or 0.0),
+                "total_pnl_thb": float(bp.get("total_pnl_thb") or 0.0),
+                "actual_return_pct": float(bp.get("actual_return_pct") or 0.0),
+                "expected_return_sofar_pct": float(bp.get("expected_return_sofar_pct") or 0.0),
+                "alpha_vs_expected_pct": float(bp.get("alpha_vs_expected_pct") or 0.0),
+                "status": str(bp.get("status") or "on_pace"),
+                "configured_monthly_dca_thb": dca_m,
+                "suggested_next_dca_thb": dca_m,
             }
         )
 
     return {
-        "has_valid_targets": has_valid_targets,
-        "target_sum_pct": target_sum,
         "total_monthly_dca_thb": round(total_discretionary_dca_thb, 2),
         "buckets": rows,
     }
@@ -473,6 +428,12 @@ def build_money_plan_dashboard(
     fx_info: Dict[str, Any],
     snapshots: List[Dict[str, Any]],
     digests: Optional[List[Dict[str, Any]]] = None,
+    us_holdings: Optional[List[Dict[str, Any]]] = None,
+    us_transactions: Optional[List[Dict[str, Any]]] = None,
+    wealth_transactions: Optional[List[Dict[str, Any]]] = None,
+    wealth_aggregates: Optional[Dict[int, Dict[str, Any]]] = None,
+    can_undo_wealth_tx: bool = False,
+    ytd_tax_totals: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Assemble the complete live Money Plan state (Net Worth, Buckets, Trajectory, Allocation, Tax)."""
     now_dt = datetime.now(timezone.utc)
@@ -541,17 +502,61 @@ def build_money_plan_dashboard(
     total_net_worth_thb = round(sum(bucket_totals_thb.values()), 2)
     total_net_worth_usd = round(total_net_worth_thb / fx_rate, 2)
 
-    # 3. Thai Tax & Cashflow Summary
+    # 2b. Actual vs. Model Baseline Performance & Transaction Audit
+    performance = compute_money_plan_performance(
+        us_portfolio_summary=us_portfolio_summary,
+        us_holdings=us_holdings,
+        us_transactions=us_transactions,
+        enriched_accounts=enriched_accounts,
+        wealth_transactions=wealth_transactions or [],
+        wealth_aggregates=wealth_aggregates or {},
+        can_undo_wealth_tx=can_undo_wealth_tx,
+        fx_rate=fx_rate,
+        now_dt=now_dt,
+    )
+
+    # 3. Thai Tax & Cashflow Summary (auto-deriving YTD RMF / Thai ESG from logged buys)
+    ytd = ytd_tax_totals or {}
+    ytd_rmf = float(ytd.get("rmf_bought_thb") or 0.0)
+    ytd_esg = float(ytd.get("thai_esg_bought_thb") or 0.0)
+    effective_rmf_thb = ytd_rmf if ytd_rmf > 0 else float(profile.get("annual_rmf_thb") or 0.0)
+    effective_esg_thb = ytd_esg if ytd_esg > 0 else float(profile.get("annual_thai_esg_thb") or 0.0)
+
     tax_summary = calculate_thai_tax_summary(
         monthly_gross_salary_thb=profile["monthly_gross_salary_thb"],
         annual_bonus_thb=profile["annual_bonus_thb"],
         pvd_employee_pct=profile["pvd_employee_pct"],
         pvd_employer_pct=profile["pvd_employer_pct"],
-        annual_rmf_thb=profile["annual_rmf_thb"],
-        annual_thai_esg_thb=profile["annual_thai_esg_thb"],
+        annual_rmf_thb=effective_rmf_thb,
+        annual_thai_esg_thb=effective_esg_thb,
         other_tax_deductions_thb=profile["other_tax_deductions_thb"],
         sso_annual_thb=profile["sso_annual_thb"],
     )
+    tax_without_ret_deductions = calculate_thai_tax_summary(
+        monthly_gross_salary_thb=profile["monthly_gross_salary_thb"],
+        annual_bonus_thb=profile["annual_bonus_thb"],
+        pvd_employee_pct=0.0,
+        pvd_employer_pct=profile["pvd_employer_pct"],
+        annual_rmf_thb=0.0,
+        annual_thai_esg_thb=0.0,
+        other_tax_deductions_thb=profile["other_tax_deductions_thb"],
+        sso_annual_thb=profile["sso_annual_thb"],
+    )
+    tax_summary["ytd_ledger"] = {
+        "tax_year": int(ytd.get("tax_year") or now_dt.year),
+        "rmf_bought_thb": round(effective_rmf_thb, 2),
+        "thai_esg_bought_thb": round(effective_esg_thb, 2),
+        "rmf_tx_count": int(ytd.get("rmf_tx_count") or 0),
+        "thai_esg_tx_count": int(ytd.get("thai_esg_tx_count") or 0),
+        "annual_tax_saved_from_pvd_rmf_esg_thb": round(
+            max(
+                0.0,
+                float(tax_without_ret_deductions["estimated_annual_tax_thb"])
+                - float(tax_summary["estimated_annual_tax_thb"]),
+            ),
+            2,
+        ),
+    }
 
     # 4. Guardrails & North-Star Metrics
     target_nw = max(1.0, float(profile["target_net_worth_thb"]))
@@ -622,10 +627,7 @@ def build_money_plan_dashboard(
     target_age = int(profile["target_age"])
     years = max(1, target_age - current_age)
 
-    annual_returns = {
-        b: float((bucket_cfg.get(b) or {}).get("expected_return_pct", 6.0))
-        for b in VALID_WEALTH_BUCKETS
-    }
+    annual_returns = dict(MODEL_BASELINE_RETURN_PCT)
     monthly_inflows = {
         b: discretionary_dca_by_bucket[b]
         + (auto_retirement_monthly_thb if b == "thai_retirement" else 0.0)
@@ -649,8 +651,8 @@ def build_money_plan_dashboard(
     # Net annual bonus after marginal tax rate
     marginal_r = float(tax_summary["marginal_tax_bracket_pct"]) / 100.0
     annual_bonus_net_thb = max(0.0, float(profile["annual_bonus_thb"]) * (1.0 - marginal_r))
-    growth_pct = float(profile["annual_income_growth_pct"])
-    inflation_pct = float(profile["inflation_rate_pct"])
+    growth_pct = MODEL_BASELINE_INCOME_GROWTH_PCT
+    inflation_pct = MODEL_BASELINE_INFLATION_PCT
     life_phases = profile.get("life_phases") or []
 
     nom_bear = _simulate_multi_bucket_path(
@@ -782,12 +784,13 @@ def build_money_plan_dashboard(
             2,
         )
 
-    # 6. Allocation Drift & Next DCA Guide
+    # 6. Allocation & Actual vs. Model Baseline Pace
     allocation = _compute_allocation_and_next_dca(
         bucket_totals_thb=bucket_totals_thb,
         total_net_worth_thb=total_net_worth_thb,
         bucket_config=bucket_cfg,
         total_discretionary_dca_thb=total_discretionary_dca_thb,
+        buckets_perf=performance["buckets"],
     )
 
     # 7. Bucket Cards Summary
@@ -805,9 +808,9 @@ def build_money_plan_dashboard(
                 "weight_pct": round((b_thb / total_net_worth_thb) * 100.0, 2)
                 if total_net_worth_thb > 0
                 else 0.0,
-                "expected_return_pct": float(cfg.get("expected_return_pct", 6.0)),
+                "expected_return_pct": MODEL_BASELINE_RETURN_PCT[b],
                 "monthly_dca_thb": float(cfg.get("monthly_dca_thb", 0.0)),
-                "target_allocation_pct": cfg.get("target_allocation_pct"),
+                "performance": performance["buckets"][b],
                 "accounts": b_accounts,
                 "account_count": (
                     int(us_portfolio_summary.get("holding_count") or 0)
@@ -885,7 +888,46 @@ def build_money_plan_dashboard(
         },
         "milestones": milestones,
         "trading_profile": trading_profile,
+        "performance": performance,
         "tax": tax_summary,
         "snapshots": snapshots,
         "digests": digests or [],
     }
+
+
+def assemble_money_plan_from_db(port: Dict[str, Any]) -> Dict[str, Any]:
+    """Load profile, accounts, auditable US + wealth ledgers, and YTD tax buys into a full dashboard."""
+    from zoneinfo import ZoneInfo
+    from app.database import (
+        can_undo_last_wealth_transaction,
+        get_money_plan_profile,
+        get_wealth_ledger_aggregates,
+        get_ytd_tax_deductible_totals,
+        list_money_plan_digests,
+        list_net_worth_snapshots,
+        list_transactions,
+        list_wealth_accounts,
+        list_wealth_transactions,
+    )
+
+    fx_info = port.get("fx") or {"rate": 34.5, "updated_at": None, "source": "default"}
+    fx_rate = float(fx_info.get("rate") or 34.5)
+    bkk_year = datetime.now(ZoneInfo("Asia/Bangkok")).year
+    us_txs = port.get("recent_transactions")
+    if us_txs is None:
+        us_txs = list_transactions(limit=40)
+
+    return build_money_plan_dashboard(
+        profile=get_money_plan_profile(),
+        accounts=list_wealth_accounts(),
+        us_portfolio_summary=port.get("summary") or {},
+        fx_info=fx_info,
+        snapshots=list_net_worth_snapshots(limit=180),
+        digests=list_money_plan_digests(limit=10),
+        us_holdings=port.get("holdings") or [],
+        us_transactions=us_txs,
+        wealth_transactions=list_wealth_transactions(limit=40),
+        wealth_aggregates=get_wealth_ledger_aggregates(),
+        can_undo_wealth_tx=can_undo_last_wealth_transaction(),
+        ytd_tax_totals=get_ytd_tax_deductible_totals(tax_year=bkk_year, fx_rate=fx_rate),
+    )

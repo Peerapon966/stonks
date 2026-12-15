@@ -7,9 +7,16 @@ from app.db.constants import (
     DEFAULT_MONEY_PLAN_BUCKET_CONFIG,
     DEFAULT_MONEY_PLAN_PROFILE,
     MANUAL_WEALTH_BUCKETS,
+    MODEL_BASELINE_INCOME_GROWTH_PCT,
+    MODEL_BASELINE_INFLATION_PCT,
+    MODEL_BASELINE_RETURN_PCT,
     VALID_ACCOUNT_CURRENCIES,
     VALID_SWING_HORIZONS,
     VALID_WEALTH_BUCKETS,
+)
+from app.db.wealth_ledger_repo import (
+    infer_or_validate_asset_type,
+    seed_opening_account_transaction,
 )
 
 
@@ -50,7 +57,7 @@ def normalize_life_phases(raw: Any) -> List[Dict[str, Any]]:
 
 
 def normalize_bucket_config(raw: Any) -> Dict[str, Dict[str, Any]]:
-    """Normalize per-bucket expected return, monthly DCA, and optional target allocation %."""
+    """Normalize per-bucket monthly DCA while locking internal model baseline returns."""
     defaults = copy.deepcopy(DEFAULT_MONEY_PLAN_BUCKET_CONFIG)
     if isinstance(raw, str):
         try:
@@ -58,36 +65,20 @@ def normalize_bucket_config(raw: Any) -> Dict[str, Dict[str, Any]]:
         except Exception:
             raw = {}
     if not isinstance(raw, dict):
-        return defaults
+        raw = {}
 
     normalized: Dict[str, Dict[str, Any]] = {}
     for bucket_id in VALID_WEALTH_BUCKETS:
         base = dict(defaults[bucket_id])
+        base["expected_return_pct"] = MODEL_BASELINE_RETURN_PCT[bucket_id]
+        base["target_allocation_pct"] = None
         incoming = raw.get(bucket_id)
         if isinstance(incoming, dict):
-            if "expected_return_pct" in incoming and incoming["expected_return_pct"] is not None:
-                try:
-                    base["expected_return_pct"] = max(
-                        -20.0, min(50.0, round(float(incoming["expected_return_pct"]), 2))
-                    )
-                except (TypeError, ValueError):
-                    pass
             if "monthly_dca_thb" in incoming and incoming["monthly_dca_thb"] is not None:
                 try:
                     base["monthly_dca_thb"] = max(0.0, round(float(incoming["monthly_dca_thb"]), 2))
                 except (TypeError, ValueError):
                     pass
-            if "target_allocation_pct" in incoming:
-                raw_target = incoming["target_allocation_pct"]
-                if raw_target is None or raw_target == "":
-                    base["target_allocation_pct"] = None
-                else:
-                    try:
-                        base["target_allocation_pct"] = max(
-                            0.0, min(100.0, round(float(raw_target), 2))
-                        )
-                    except (TypeError, ValueError):
-                        base["target_allocation_pct"] = None
         normalized[bucket_id] = base
     return normalized
 
@@ -116,8 +107,8 @@ def _row_to_profile(row: Any) -> Dict[str, Any]:
         "annual_thai_esg_thb": float(row["annual_thai_esg_thb"]),
         "other_tax_deductions_thb": float(row["other_tax_deductions_thb"]),
         "sso_annual_thb": float(row["sso_annual_thb"]),
-        "annual_income_growth_pct": float(row["annual_income_growth_pct"]),
-        "inflation_rate_pct": float(row["inflation_rate_pct"]),
+        "annual_income_growth_pct": MODEL_BASELINE_INCOME_GROWTH_PCT,
+        "inflation_rate_pct": MODEL_BASELINE_INFLATION_PCT,
         "trading_sleeve_pct": float(row["trading_sleeve_pct"]) if "trading_sleeve_pct" in row_keys else 25.0,
         "max_single_swing_pct": float(row["max_single_swing_pct"]) if "max_single_swing_pct" in row_keys else 10.0,
         "swing_horizon": swing_horizon,
@@ -152,8 +143,6 @@ def upsert_money_plan_profile(updates: Dict[str, Any]) -> Dict[str, Any]:
         "annual_thai_esg_thb",
         "other_tax_deductions_thb",
         "sso_annual_thb",
-        "annual_income_growth_pct",
-        "inflation_rate_pct",
         "trading_sleeve_pct",
         "max_single_swing_pct",
         "target_dry_powder_pct",
@@ -165,6 +154,8 @@ def upsert_money_plan_profile(updates: Dict[str, Any]) -> Dict[str, Any]:
     for key in float_fields:
         if key in updates and updates[key] is not None:
             merged[key] = float(updates[key])
+    merged["annual_income_growth_pct"] = MODEL_BASELINE_INCOME_GROWTH_PCT
+    merged["inflation_rate_pct"] = MODEL_BASELINE_INFLATION_PCT
 
     if "swing_horizon" in updates and updates["swing_horizon"] is not None:
         raw_h = str(updates["swing_horizon"]).strip().lower()
@@ -287,12 +278,23 @@ def _normalize_currency(raw: str) -> str:
 
 
 def _row_to_account(row: Any) -> Dict[str, Any]:
+    keys = set(row.keys())
+    bucket = row["bucket"]
+    raw_type = row["asset_type"] if "asset_type" in keys else None
+    bal = float(row["balance"])
+    cost = float(row["cost_basis"]) if "cost_basis" in keys else bal
+    realized = float(row["realized_pnl"]) if "realized_pnl" in keys else 0.0
+    yld = float(row["yield_earned"]) if "yield_earned" in keys else 0.0
     return {
         "id": int(row["id"]),
-        "bucket": row["bucket"],
+        "bucket": bucket,
+        "asset_type": infer_or_validate_asset_type(bucket, raw_type, row["name"]),
         "name": row["name"],
         "currency": row["currency"],
-        "balance": float(row["balance"]),
+        "balance": bal,
+        "cost_basis": cost,
+        "realized_pnl": realized,
+        "yield_earned": yld,
         "is_liquid": bool(row["is_liquid"]),
         "notes": row["notes"] or "",
         "last_checked_at": row["last_checked_at"],
@@ -314,15 +316,19 @@ def create_wealth_account(
     name: str,
     currency: str = "THB",
     balance: float = 0.0,
+    asset_type: Optional[str] = None,
     is_liquid: Optional[bool] = None,
     notes: str = "",
+    initial_event_type: str = "INIT",
+    tx_date: Optional[str] = None,
 ) -> Dict[str, Any]:
     norm_bucket = _normalize_manual_bucket(bucket)
     norm_currency = _normalize_currency(currency)
     clean_name = (name or "").strip()
     if not clean_name:
         raise ValueError("Account name is required.")
-    bal = float(balance)
+    resolved_type = infer_or_validate_asset_type(norm_bucket, asset_type, clean_name)
+    bal = round(float(balance), 2)
     if bal < 0:
         raise ValueError("Account balance cannot be negative.")
     liquid_flag = (norm_bucket != "thai_retirement") if is_liquid is None else bool(is_liquid)
@@ -332,15 +338,18 @@ def create_wealth_account(
         cur = conn.execute(
             """
             INSERT INTO wealth_accounts (
-                bucket, name, currency, balance, is_liquid, notes,
+                bucket, asset_type, name, currency, balance, cost_basis,
+                realized_pnl, yield_earned, is_liquid, notes,
                 last_checked_at, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, 0.0, 0.0, ?, ?, ?, ?, ?)
             """,
             (
                 norm_bucket,
+                resolved_type,
                 clean_name[:80],
                 norm_currency,
-                round(bal, 2),
+                bal,
+                bal,
                 1 if liquid_flag else 0,
                 (notes or "").strip()[:300],
                 ts,
@@ -352,12 +361,20 @@ def create_wealth_account(
             "SELECT * FROM wealth_accounts WHERE id = ?",
             (cur.lastrowid,),
         ).fetchone()
+        seed_opening_account_transaction(
+            conn=conn,
+            account_row=row,
+            initial_event_type=initial_event_type,
+            tx_date=tx_date,
+            notes=notes,
+        )
     return _row_to_account(row)
 
 
 def update_wealth_account(
     account_id: int,
     bucket: Optional[str] = None,
+    asset_type: Optional[str] = None,
     name: Optional[str] = None,
     currency: Optional[str] = None,
     balance: Optional[float] = None,
@@ -379,7 +396,12 @@ def update_wealth_account(
         new_name = (name if name is not None else existing["name"]).strip()
         if not new_name:
             raise ValueError("Account name is required.")
-        new_balance = float(balance) if balance is not None else float(existing["balance"])
+        raw_type = asset_type if asset_type is not None else (
+            existing["asset_type"] if new_bucket == existing["bucket"] else None
+        )
+        new_type = infer_or_validate_asset_type(new_bucket, raw_type, new_name)
+        old_balance = round(float(existing["balance"]), 2)
+        new_balance = round(float(balance), 2) if balance is not None else old_balance
         if new_balance < 0:
             raise ValueError("Account balance cannot be negative.")
         new_liquid = (
@@ -394,15 +416,16 @@ def update_wealth_account(
         conn.execute(
             """
             UPDATE wealth_accounts
-            SET bucket = ?, name = ?, currency = ?, balance = ?, is_liquid = ?,
+            SET bucket = ?, asset_type = ?, name = ?, currency = ?, balance = ?, is_liquid = ?,
                 notes = ?, last_checked_at = ?, updated_at = ?
             WHERE id = ?
             """,
             (
                 new_bucket,
+                new_type,
                 new_name[:80],
                 new_currency,
-                round(new_balance, 2),
+                new_balance,
                 new_liquid,
                 new_notes,
                 new_checked,
@@ -410,6 +433,43 @@ def update_wealth_account(
                 account_id,
             ),
         )
+        conn.execute(
+            """
+            UPDATE wealth_transactions
+            SET bucket = ?, asset_type = ?, account_name = ?, currency = ?
+            WHERE account_id = ?
+            """,
+            (new_bucket, new_type, new_name[:80], new_currency, account_id),
+        )
+        if balance is not None and abs(new_balance - old_balance) >= 0.01:
+            conn.execute(
+                """
+                INSERT INTO wealth_transactions (
+                    account_id, bucket, asset_type, account_name, currency,
+                    event_type, amount, resulting_balance, resulting_cost_basis,
+                    realized_pnl, valuation_delta, prev_balance, prev_cost_basis,
+                    prev_realized_pnl, prev_yield_earned, tx_date, notes, created_at
+                ) VALUES (?, ?, ?, ?, ?, 'VALUATION', ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    account_id,
+                    new_bucket,
+                    new_type,
+                    new_name[:80],
+                    new_currency,
+                    new_balance,
+                    new_balance,
+                    float(existing["cost_basis"] or 0.0),
+                    round(new_balance - old_balance, 2),
+                    old_balance,
+                    float(existing["cost_basis"] or 0.0),
+                    float(existing["realized_pnl"] or 0.0),
+                    float(existing["yield_earned"] or 0.0),
+                    ts[:10],
+                    "Market value updated",
+                    ts,
+                ),
+            )
         row = conn.execute(
             "SELECT * FROM wealth_accounts WHERE id = ?", (account_id,)
         ).fetchone()
@@ -420,40 +480,6 @@ def delete_wealth_account(account_id: int) -> bool:
     with get_db() as conn:
         cur = conn.execute("DELETE FROM wealth_accounts WHERE id = ?", (account_id,))
     return cur.rowcount > 0
-
-
-def bulk_update_account_balances(updates: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Atomically update multiple manual account balances during Monthly Check-In."""
-    ts = now_iso()
-    with get_db() as conn:
-        for item in updates:
-            acc_id = int(item["account_id"])
-            bal = float(item["balance"])
-            if bal < 0:
-                raise ValueError("Account balance cannot be negative.")
-            notes = item.get("notes")
-            if notes is not None:
-                conn.execute(
-                    """
-                    UPDATE wealth_accounts
-                    SET balance = ?, notes = ?, last_checked_at = ?, updated_at = ?
-                    WHERE id = ?
-                    """,
-                    (round(bal, 2), str(notes).strip()[:300], ts, ts, acc_id),
-                )
-            else:
-                conn.execute(
-                    """
-                    UPDATE wealth_accounts
-                    SET balance = ?, last_checked_at = ?, updated_at = ?
-                    WHERE id = ?
-                    """,
-                    (round(bal, 2), ts, ts, acc_id),
-                )
-        rows = conn.execute(
-            "SELECT * FROM wealth_accounts ORDER BY bucket ASC, id ASC"
-        ).fetchall()
-    return [_row_to_account(r) for r in rows]
 
 
 def record_net_worth_snapshot(

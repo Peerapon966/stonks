@@ -21,6 +21,37 @@ MANUAL_WEALTH_BUCKETS = (
 )
 VALID_ACCOUNT_CURRENCIES = ("THB", "USD")
 
+MODEL_BASELINE_RETURN_PCT: Dict[str, float] = {
+    "us_portfolio": 10.0,
+    "cash_emergency": 2.0,
+    "thai_retirement": 6.0,
+    "gold_crypto": 8.0,
+}
+MODEL_BASELINE_INCOME_GROWTH_PCT = 5.0
+MODEL_BASELINE_INFLATION_PCT = 2.5
+
+VALID_WEALTH_ASSET_TYPES = (
+    "CASH",
+    "PVD",
+    "RMF",
+    "THAI_ESG",
+    "SSF",
+    "GOLD",
+    "CRYPTO",
+    "OTHER",
+)
+DEFAULT_BUCKET_ASSET_TYPE: Dict[str, str] = {
+    "cash_emergency": "CASH",
+    "thai_retirement": "PVD",
+    "gold_crypto": "GOLD",
+}
+BUCKET_ALLOWED_ASSET_TYPES: Dict[str, tuple] = {
+    "cash_emergency": ("CASH",),
+    "thai_retirement": ("PVD", "RMF", "THAI_ESG", "SSF"),
+    "gold_crypto": ("GOLD", "CRYPTO", "OTHER"),
+}
+VALID_WEALTH_TX_EVENTS = ("INIT", "BUY", "SELL", "YIELD", "VALUATION")
+
 DEFAULT_MONEY_PLAN_BUCKET_CONFIG: Dict[str, Dict[str, Any]] = {
     "us_portfolio": {
         "label": "US Portfolio",

@@ -47,7 +47,7 @@ interface PortfolioOverviewCardProps {
   recentTransactions: TransactionRecord[];
   onRefreshFx: () => void;
   onOpenTransactionModal: (preset?: TransactionModalPreset) => void;
-  onNavigateSettingsWatchlist: () => void;
+  onOpenPortfolioManager: () => void;
   onPortfolioChanged: () => Promise<void>;
   onShowNotice?: (tone: 'amber' | 'rose' | 'emerald', message: string) => void;
 }
@@ -64,7 +64,7 @@ export const PortfolioOverviewCard: React.FC<PortfolioOverviewCardProps> = ({
   recentTransactions,
   onRefreshFx,
   onOpenTransactionModal,
-  onNavigateSettingsWatchlist,
+  onOpenPortfolioManager,
   onPortfolioChanged,
   onShowNotice,
 }) => {
@@ -207,7 +207,15 @@ export const PortfolioOverviewCard: React.FC<PortfolioOverviewCardProps> = ({
             )}
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={onOpenPortfolioManager}
+              title="Manage Watchlist, AI holding notes, or fix initial cost-basis typos"
+              className="rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 py-1.5 text-xs font-medium text-slate-300 hover:border-slate-600 hover:text-white transition"
+            >
+              Watchlist / Fix
+            </button>
             <button
               type="button"
               onClick={() => onOpenTransactionModal({ mode: 'cash', side: 'DEPOSIT' })}
@@ -375,11 +383,11 @@ export const PortfolioOverviewCard: React.FC<PortfolioOverviewCardProps> = ({
                 {watchlist.length === 0 ? (
                   <button
                     type="button"
-                    onClick={onNavigateSettingsWatchlist}
+                    onClick={onOpenPortfolioManager}
                     className="text-xs text-slate-500 hover:text-sky-300 transition"
                   >
                     No tickers yet —{' '}
-                    <span className="underline text-sky-400">add in Settings</span>
+                    <span className="underline text-sky-400">add watchlist</span>
                   </button>
                 ) : (
                   <>
@@ -421,10 +429,10 @@ export const PortfolioOverviewCard: React.FC<PortfolioOverviewCardProps> = ({
                     })}
                     <button
                       type="button"
-                      onClick={onNavigateSettingsWatchlist}
+                      onClick={onOpenPortfolioManager}
                       className="ml-auto text-[11px] font-semibold text-slate-500 hover:text-sky-300 transition"
                     >
-                      Edit
+                      Edit Watchlist
                     </button>
                   </>
                 )}

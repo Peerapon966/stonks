@@ -4,6 +4,7 @@ import {
   Calculator,
   CheckCircle2,
   Loader2,
+  Plus,
   Scale,
   Sparkles,
 } from 'lucide-react';
@@ -12,7 +13,6 @@ import {
   Currency,
   formatCompactThbMoney,
   formatSignedThbMoney,
-  formatThbMoney,
   MoneyPlanDashboard,
   TaxWhatIfResult,
 } from '../../api';
@@ -20,23 +20,25 @@ import {
 interface ThaiTaxPvdCardProps {
   data: MoneyPlanDashboard;
   currency: Currency;
+  onLogTaxBuy?: (assetType: 'THAI_ESG' | 'RMF') => void;
 }
 
-export const ThaiTaxPvdCard: React.FC<ThaiTaxPvdCardProps> = ({ data, currency }) => {
+export const ThaiTaxPvdCard: React.FC<ThaiTaxPvdCardProps> = ({
+  data,
+  currency,
+  onLogTaxBuy,
+}) => {
   const fxRate = data.fx.rate || 34.5;
   const { tax, profile } = data;
+  const ytdLedger = tax.ytd_ledger;
+  const currentRmfThb = ytdLedger?.rmf_bought_thb ?? profile.annual_rmf_thb;
+  const currentEsgThb = ytdLedger?.thai_esg_bought_thb ?? profile.annual_thai_esg_thb;
 
   const [candPvdPct, setCandPvdPct] = useState<number>(() =>
     profile.pvd_employee_pct > 3 ? 3 : 15
   );
-  const [candRmfThb, setCandRmfThb] = useState<number>(profile.annual_rmf_thb);
-  const [candThaiEsgThb, setCandThaiEsgThb] = useState<number>(profile.annual_thai_esg_thb);
-  const [redirectReturnPct, setRedirectReturnPct] = useState<number>(
-    profile.bucket_config.us_portfolio?.expected_return_pct ?? 10
-  );
-  const [pvdReturnPct, setPvdReturnPct] = useState<number>(
-    profile.bucket_config.thai_retirement?.expected_return_pct ?? 6
-  );
+  const [candRmfThb, setCandRmfThb] = useState<number>(currentRmfThb);
+  const [candThaiEsgThb, setCandThaiEsgThb] = useState<number>(currentEsgThb);
   const [simResult, setSimResult] = useState<TaxWhatIfResult | null>(null);
   const [isSimulating, setIsSimulating] = useState(false);
   const [simError, setSimError] = useState<string | null>(null);
@@ -45,14 +47,10 @@ export const ThaiTaxPvdCard: React.FC<ThaiTaxPvdCardProps> = ({ data, currency }
     pvdPct?: number;
     rmfThb?: number;
     esgThb?: number;
-    redirRet?: number;
-    pvdRet?: number;
   }) => {
     const pvd = overrides?.pvdPct ?? candPvdPct;
     const rmf = overrides?.rmfThb ?? candRmfThb;
     const esg = overrides?.esgThb ?? candThaiEsgThb;
-    const redir = overrides?.redirRet ?? redirectReturnPct;
-    const pvdR = overrides?.pvdRet ?? pvdReturnPct;
 
     setIsSimulating(true);
     setSimError(null);
@@ -62,8 +60,6 @@ export const ThaiTaxPvdCard: React.FC<ThaiTaxPvdCardProps> = ({ data, currency }
         candidate_pvd_employer_pct: profile.pvd_employer_pct,
         candidate_annual_rmf_thb: rmf,
         candidate_annual_thai_esg_thb: esg,
-        redirect_return_pct: redir,
-        pvd_return_pct: pvdR,
       });
       setSimResult(res);
     } catch (err) {
@@ -73,28 +69,24 @@ export const ThaiTaxPvdCard: React.FC<ThaiTaxPvdCardProps> = ({ data, currency }
     }
   };
 
-  // Auto-run initial comparison whenever the user's saved profile updates
+  // Auto-run initial comparison whenever the user's saved profile or YTD tax ledger updates
   useEffect(() => {
     const defaultCand = profile.pvd_employee_pct > 3 ? 3 : 15;
     setCandPvdPct(defaultCand);
-    setCandRmfThb(profile.annual_rmf_thb);
-    setCandThaiEsgThb(profile.annual_thai_esg_thb);
-    setRedirectReturnPct(profile.bucket_config.us_portfolio?.expected_return_pct ?? 10);
-    setPvdReturnPct(profile.bucket_config.thai_retirement?.expected_return_pct ?? 6);
+    setCandRmfThb(currentRmfThb);
+    setCandThaiEsgThb(currentEsgThb);
     runSimulation({
       pvdPct: defaultCand,
-      rmfThb: profile.annual_rmf_thb,
-      esgThb: profile.annual_thai_esg_thb,
-      redirRet: profile.bucket_config.us_portfolio?.expected_return_pct ?? 10,
-      pvdRet: profile.bucket_config.thai_retirement?.expected_return_pct ?? 6,
+      rmfThb: currentRmfThb,
+      esgThb: currentEsgThb,
     });
   }, [
     profile.monthly_gross_salary_thb,
     profile.annual_bonus_thb,
     profile.pvd_employee_pct,
     profile.pvd_employer_pct,
-    profile.annual_rmf_thb,
-    profile.annual_thai_esg_thb,
+    currentRmfThb,
+    currentEsgThb,
     profile.other_tax_deductions_thb,
     profile.target_age,
     profile.current_age,
@@ -175,6 +167,49 @@ export const ThaiTaxPvdCard: React.FC<ThaiTaxPvdCardProps> = ({ data, currency }
       </div>
 
       {/* Quota Bars (PVD+RMF vs Thai ESG) */}
+      {ytdLedger && (
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-3.5 py-2.5 text-xs">
+          <div className="flex flex-wrap items-center gap-2 text-slate-200">
+            <span className="font-bold text-emerald-300">
+              {ytdLedger.tax_year} Logged Tax Buys:
+            </span>
+            <span className="font-mono">
+              RMF ฿{ytdLedger.rmf_bought_thb.toLocaleString()} ({ytdLedger.rmf_tx_count})
+            </span>
+            <span className="text-slate-500">·</span>
+            <span className="font-mono">
+              Thai ESG ฿{ytdLedger.thai_esg_bought_thb.toLocaleString()} (
+              {ytdLedger.thai_esg_tx_count})
+            </span>
+            <span className="text-slate-500">·</span>
+            <span className="font-mono text-emerald-300 font-bold">
+              Tax Saved (PVD+RMF+ESG): ฿
+              {ytdLedger.annual_tax_saved_from_pvd_rmf_esg_thb.toLocaleString()}/yr
+            </span>
+          </div>
+          {onLogTaxBuy && (
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => onLogTaxBuy('THAI_ESG')}
+                className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-slate-950 px-2.5 py-1 text-[11px] font-bold text-emerald-300 hover:bg-emerald-500/20 transition"
+              >
+                <Plus className="h-3 w-3" />
+                <span>Buy Thai ESG</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onLogTaxBuy('RMF')}
+                className="inline-flex items-center gap-1 rounded-lg border border-violet-500/40 bg-slate-950 px-2.5 py-1 text-[11px] font-bold text-violet-300 hover:bg-violet-500/20 transition"
+              >
+                <Plus className="h-3 w-3" />
+                <span>Buy RMF</span>
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
       <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 text-xs">
         <div className="rounded-xl border border-slate-800/80 bg-slate-950/50 p-3">
           <div className="flex justify-between">
@@ -238,10 +273,10 @@ export const ThaiTaxPvdCard: React.FC<ThaiTaxPvdCardProps> = ({ data, currency }
           </div>
         </div>
 
-        {/* Inputs Row */}
-        <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-5 text-xs">
+        {/* Inputs Row (No CAGR guesswork — uses internal 6%/yr PVD/ESG vs 10%/yr US baselines) */}
+        <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3 text-xs">
           <label className="block">
-            <span className="text-[11px] text-slate-400">Candidate PVD %</span>
+            <span className="text-[11px] text-slate-400">Test Candidate PVD %</span>
             <input
               type="number"
               min={0}
@@ -253,7 +288,7 @@ export const ThaiTaxPvdCard: React.FC<ThaiTaxPvdCardProps> = ({ data, currency }
             />
           </label>
           <label className="block">
-            <span className="text-[11px] text-slate-400">Annual RMF (฿)</span>
+            <span className="text-[11px] text-slate-400">What-If RMF Buy (฿/yr)</span>
             <input
               type="number"
               min={0}
@@ -264,7 +299,7 @@ export const ThaiTaxPvdCard: React.FC<ThaiTaxPvdCardProps> = ({ data, currency }
             />
           </label>
           <label className="block">
-            <span className="text-[11px] text-slate-400">Annual Thai ESG (฿)</span>
+            <span className="text-[11px] text-slate-400">What-If Thai ESG Buy (฿/yr)</span>
             <input
               type="number"
               min={0}
@@ -274,29 +309,12 @@ export const ThaiTaxPvdCard: React.FC<ThaiTaxPvdCardProps> = ({ data, currency }
               className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono text-white focus:border-sky-500 focus:outline-none"
             />
           </label>
-          <label className="block">
-            <span className="text-[11px] text-slate-400">PVD/ESG CAGR %</span>
-            <input
-              type="number"
-              step="any"
-              value={pvdReturnPct}
-              onChange={(e) => setPvdReturnPct(Number(e.target.value))}
-              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono text-white focus:border-sky-500 focus:outline-none"
-            />
-          </label>
-          <label className="block">
-            <span className="text-[11px] text-slate-400">Redirect CAGR %</span>
-            <input
-              type="number"
-              step="any"
-              value={redirectReturnPct}
-              onChange={(e) => setRedirectReturnPct(Number(e.target.value))}
-              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono text-white focus:border-sky-500 focus:outline-none"
-            />
-          </label>
         </div>
 
-        <div className="mt-3 flex justify-end">
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+          <span className="text-[11px] text-slate-500 font-mono">
+            Model baselines: PVD/RMF/ESG 6%/yr vs. Liquid US Stocks 10%/yr
+          </span>
           <button
             type="button"
             onClick={() => runSimulation()}

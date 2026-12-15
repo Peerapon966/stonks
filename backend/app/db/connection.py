@@ -183,6 +183,7 @@ def init_db() -> None:
         ensure_ledger_baseline_seeded,
     )
     from app.db.sessions_repo import purge_old_sessions
+    from app.db.wealth_ledger_repo import ensure_wealth_ledger_seeded
 
     with get_db() as conn:
         conn.execute("PRAGMA journal_mode = WAL;")
@@ -331,14 +332,41 @@ def init_db() -> None:
             CREATE TABLE IF NOT EXISTS wealth_accounts (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 bucket TEXT NOT NULL CHECK(bucket IN ('cash_emergency', 'thai_retirement', 'gold_crypto')),
+                asset_type TEXT NOT NULL DEFAULT 'OTHER',
                 name TEXT NOT NULL,
                 currency TEXT NOT NULL DEFAULT 'THB' CHECK(currency IN ('THB', 'USD')),
                 balance REAL NOT NULL DEFAULT 0.0,
+                cost_basis REAL NOT NULL DEFAULT 0.0,
+                realized_pnl REAL NOT NULL DEFAULT 0.0,
+                yield_earned REAL NOT NULL DEFAULT 0.0,
                 is_liquid INTEGER NOT NULL DEFAULT 1,
                 notes TEXT NOT NULL DEFAULT '',
                 last_checked_at TEXT NOT NULL,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS wealth_transactions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                account_id INTEGER NOT NULL,
+                bucket TEXT NOT NULL,
+                asset_type TEXT NOT NULL DEFAULT 'OTHER',
+                account_name TEXT NOT NULL DEFAULT '',
+                currency TEXT NOT NULL DEFAULT 'THB',
+                event_type TEXT NOT NULL,
+                amount REAL NOT NULL DEFAULT 0.0,
+                resulting_balance REAL NOT NULL DEFAULT 0.0,
+                resulting_cost_basis REAL NOT NULL DEFAULT 0.0,
+                realized_pnl REAL NOT NULL DEFAULT 0.0,
+                valuation_delta REAL NOT NULL DEFAULT 0.0,
+                prev_balance REAL NOT NULL DEFAULT 0.0,
+                prev_cost_basis REAL NOT NULL DEFAULT 0.0,
+                prev_realized_pnl REAL NOT NULL DEFAULT 0.0,
+                prev_yield_earned REAL NOT NULL DEFAULT 0.0,
+                tx_date TEXT NOT NULL,
+                notes TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                FOREIGN KEY(account_id) REFERENCES wealth_accounts(id) ON DELETE CASCADE
             );
 
             CREATE TABLE IF NOT EXISTS net_worth_snapshots (
@@ -379,6 +407,8 @@ def init_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_chat_messages_session_id ON chat_messages(session_id);
             CREATE INDEX IF NOT EXISTS idx_auth_sessions_expires_at ON auth_sessions(expires_at);
             CREATE INDEX IF NOT EXISTS idx_wealth_accounts_bucket ON wealth_accounts(bucket);
+            CREATE INDEX IF NOT EXISTS idx_wealth_tx_account_id ON wealth_transactions(account_id);
+            CREATE INDEX IF NOT EXISTS idx_wealth_tx_date ON wealth_transactions(tx_date);
             CREATE INDEX IF NOT EXISTS idx_money_plan_digests_created_at ON money_plan_digests(created_at);
             CREATE INDEX IF NOT EXISTS idx_cfo_chat_messages_id ON cfo_chat_messages(id);
             """
@@ -414,6 +444,22 @@ def init_db() -> None:
                     f"ALTER TABLE money_plan_profile ADD COLUMN {col_name} {col_ddl}"
                 )
 
+        wa_cols = {
+            r["name"]
+            for r in conn.execute("PRAGMA table_info(wealth_accounts)").fetchall()
+        }
+        wa_migrations = [
+            ("asset_type", "TEXT NOT NULL DEFAULT 'OTHER'"),
+            ("cost_basis", "REAL NOT NULL DEFAULT 0.0"),
+            ("realized_pnl", "REAL NOT NULL DEFAULT 0.0"),
+            ("yield_earned", "REAL NOT NULL DEFAULT 0.0"),
+        ]
+        for col_name, col_ddl in wa_migrations:
+            if col_name not in wa_cols:
+                conn.execute(
+                    f"ALTER TABLE wealth_accounts ADD COLUMN {col_name} {col_ddl}"
+                )
+
         for k, v in DEFAULT_SETTINGS.items():
             conn.execute(
                 "INSERT OR IGNORE INTO settings (key, value_json) VALUES (?, ?)",
@@ -438,6 +484,7 @@ def init_db() -> None:
             pass
 
     ensure_ledger_baseline_seeded()
+    ensure_wealth_ledger_seeded()
     backfill_equity_snapshots_from_sessions()
     sync_admin_password_from_env()
     purge_old_sessions(days=7)

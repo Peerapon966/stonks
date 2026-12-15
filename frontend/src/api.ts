@@ -30,6 +30,9 @@ import {
   TransactionRecord,
   WatchlistItem,
   WealthAccount,
+  WealthAssetType,
+  WealthTransaction,
+  WealthTxEventType,
 } from './types';
 
 export * from './types';
@@ -430,11 +433,14 @@ export const api = {
 
   createWealthAccount: (payload: {
     bucket: ManualWealthBucketId;
+    asset_type?: WealthAssetType;
     name: string;
     currency: 'THB' | 'USD';
     balance: number;
     is_liquid?: boolean;
     notes?: string;
+    initial_event_type?: 'INIT' | 'BUY';
+    tx_date?: string;
   }) =>
     requestJson<{ account: WealthAccount; money_plan: MoneyPlanDashboard }>(
       '/api/money-plan/accounts',
@@ -448,6 +454,7 @@ export const api = {
     accountId: number,
     payload: Partial<{
       bucket: ManualWealthBucketId;
+      asset_type: WealthAssetType;
       name: string;
       currency: 'THB' | 'USD';
       balance: number;
@@ -466,6 +473,28 @@ export const api = {
   deleteWealthAccount: (accountId: number) =>
     requestJson<{ deleted: boolean; money_plan: MoneyPlanDashboard }>(
       `/api/money-plan/accounts/${accountId}`,
+      { method: 'DELETE' }
+    ),
+
+  createWealthTransaction: (payload: {
+    account_id: number;
+    event_type: Exclude<WealthTxEventType, 'INIT'>;
+    amount: number;
+    remaining_balance?: number;
+    tx_date?: string;
+    notes?: string;
+  }) =>
+    requestJson<{ transaction: WealthTransaction; money_plan: MoneyPlanDashboard }>(
+      '/api/money-plan/transactions',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  undoLastWealthTransaction: () =>
+    requestJson<{ undone_transaction: WealthTransaction; money_plan: MoneyPlanDashboard }>(
+      '/api/money-plan/transactions/last',
       { method: 'DELETE' }
     ),
 

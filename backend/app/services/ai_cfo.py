@@ -11,10 +11,12 @@ from app.database import (
     get_ledger_performance_stats,
     get_money_plan_profile,
     get_settings,
+    get_ytd_tax_deductible_totals,
     list_cfo_chat_messages,
     list_holdings,
     list_money_plan_digests,
     list_net_worth_snapshots,
+    list_transactions,
     list_wealth_accounts,
     record_net_worth_snapshot,
     save_money_plan_digest,
@@ -27,7 +29,10 @@ from app.services.concurrency import (
     get_cfo_lock,
     set_active_cfo_review,
 )
-from app.services.money_plan_engine import build_money_plan_dashboard
+from app.services.money_plan_engine import (
+    assemble_money_plan_from_db,
+    build_money_plan_dashboard,
+)
 from app.services.pipeline import get_enriched_portfolio
 from app.services.thai_tax_engine import simulate_pvd_tax_tradeoff
 
@@ -39,18 +44,28 @@ BKK_TZ = ZoneInfo("Asia/Bangkok")
 def build_cfo_context_packet(
     dashboard: Dict[str, Any],
     us_holdings: List[Dict[str, Any]],
+    us_transactions: List[Dict[str, Any]] | None = None,
 ) -> str:
-    """Serialize live Money Plan, Trajectory, Allocation, and Thai Tax/PVD math for the LLM."""
+    """Serialize live Money Plan, Auditable Performance vs. Baselines, and Thai Tax/PVD math for the LLM."""
     prof = dashboard["profile"]
     summ = dashboard["summary"]
     cf = dashboard["cashflow"]
     traj = dashboard["trajectory"]
     tax = dashboard["tax"]
     alloc = dashboard["allocation"]
+    perf = dashboard.get("performance") or {}
     fx_rate = float((dashboard.get("fx") or {}).get("rate") or 34.5)
 
+    ytd_ledger = tax.get("ytd_ledger") or {}
+    prof_for_tax = {
+        **prof,
+        "annual_rmf_thb": float(ytd_ledger.get("rmf_bought_thb") or prof.get("annual_rmf_thb") or 0.0),
+        "annual_thai_esg_thb": float(
+            ytd_ledger.get("thai_esg_bought_thb") or prof.get("annual_thai_esg_thb") or 0.0
+        ),
+    }
     alt_pvd_pct = 3.0 if float(prof["pvd_employee_pct"]) > 3.0 else 15.0
-    pvd_tradeoff = simulate_pvd_tax_tradeoff(prof, candidate_pvd_employee_pct=alt_pvd_pct)
+    pvd_tradeoff = simulate_pvd_tax_tradeoff(prof_for_tax, candidate_pvd_employee_pct=alt_pvd_pct)
     comp = pvd_tradeoff["comparison"]
 
     lines: List[str] = [
@@ -60,7 +75,7 @@ def build_cfo_context_packet(
         f"- North-Star Goal: ฿{summ['target_net_worth_thb']:,.0f} by Age {prof['target_age']}",
         f"- Current Total Net Worth: ฿{summ['total_net_worth_thb']:,.0f} (${summ['total_net_worth_usd']:,.2f}) — {summ['goal_progress_pct']:.2f}% of goal (Remaining gap: ฿{summ['gap_to_goal_thb']:,.0f})",
         f"- Liquidity Split: Liquid ฿{summ['liquid_net_worth_thb']:,.0f} ({summ['liquid_pct']:.1f}%) | Retirement-Locked ฿{summ['retirement_locked_thb']:,.0f}",
-        f"- Emergency Fund Runway (Cash Bucket Only): {summ['runway_months']:.1f} months vs {summ['target_runway_months']:.1f} months target (Cash: ฿{summ['emergency_cash_thb']:,.0f}, Gap: ฿{summ['emergency_gap_thb']:,.0f}, Status: {summ['runway_status'].upper()})",
+        f"- Emergency Fund Runway (Protected Cash Shield): {summ['runway_months']:.1f} months vs {summ['target_runway_months']:.1f} months target (Cash: ฿{summ['emergency_cash_thb']:,.0f}, Gap: ฿{summ['emergency_gap_thb']:,.0f}, Status: {summ['runway_status'].upper()})",
         f"- Stale Non-US Accounts (>30 days since check-in): {summ['stale_accounts_count']}"
         + (
             f" (oldest check-in: {summ['oldest_checkin_days']} days ago)"
@@ -68,19 +83,20 @@ def build_cfo_context_packet(
             else ""
         ),
         "",
-        "=== 4 WEALTH BUCKETS & ALLOCATION DRIFT ===",
+        "=== 4 WEALTH BUCKETS & ACTUAL VS. MODEL BASELINE PACE ===",
     ]
 
     for row in alloc["buckets"]:
-        b_detail = next((b for b in dashboard["buckets"] if b["id"] == row["bucket"]), {})
-        exp_r = b_detail.get("expected_return_pct", 6.0)
-        t_str = (
-            f"Target {row['target_pct']:.1f}% (Drift {row['drift_pct']:+.1f}%)"
-            if row["target_pct"] is not None
-            else "No target % set"
-        )
+        model_r = row.get("model_annual_return_pct", 6.0)
+        pnl_thb = float(row.get("total_pnl_thb") or 0.0)
+        act_pct = float(row.get("actual_return_pct") or 0.0)
+        exp_pct = float(row.get("expected_return_sofar_pct") or 0.0)
+        alpha_pct = float(row.get("alpha_vs_expected_pct") or 0.0)
+        st = str(row.get("status") or "on_pace").upper()
         lines.append(
-            f"- {row['label']}: ฿{row['value_thb']:,.0f} ({row['current_pct']:.1f}% | {t_str} | Exp CAGR {exp_r}% | Planned DCA ฿{row['configured_monthly_dca_thb']:,.0f}/mo | Suggested Next DCA ฿{row['suggested_next_dca_thb']:,.0f}/mo)"
+            f"- {row['label']}: ฿{row['value_thb']:,.0f} ({row['current_pct']:.1f}% weight | "
+            f"All-Time P&L ฿{pnl_thb:+,.0f} [{act_pct:+.1f}% actual vs {exp_pct:+.1f}% model pace @ {model_r}%/yr, alpha {alpha_pct:+.1f}% -> {st}] | "
+            f"Planned DCA ฿{row['configured_monthly_dca_thb']:,.0f}/mo)"
         )
 
     if us_holdings:
@@ -92,6 +108,68 @@ def build_cfo_context_packet(
             for h in top_us
         )
         lines.append(f"- US Portfolio Holdings: {us_str}")
+
+    if perf:
+        tot_prin = float(perf.get("total_principal_invested_thb") or 0.0)
+        tot_pnl = float(perf.get("total_investment_pnl_thb") or 0.0)
+        tot_ret = float(perf.get("total_actual_return_pct") or 0.0)
+        w_cnt = int(perf.get("closed_win_count") or 0)
+        l_cnt = int(perf.get("closed_loss_count") or 0)
+        wr = perf.get("closed_win_rate_pct")
+        wr_str = f"{w_cnt}W–{l_cnt}L ({wr:.0f}% win rate)" if wr is not None else "No closed exits yet"
+        lines.extend(
+            [
+                "",
+                "=== ACTUAL PERFORMANCE AUDIT, WINNERS/LOSERS & RECENT TRANSACTIONS ===",
+                f"- Overall Investment Scorecard: Principal Invested ฿{tot_prin:,.0f} -> Total All-Time P&L ฿{tot_pnl:+,.0f} ({tot_ret:+.2f}%) | Closed Exits: {wr_str}",
+            ]
+        )
+        winners = perf.get("top_winners") or []
+        if winners:
+            lines.append(
+                "- Top Winning Positions: "
+                + ", ".join(
+                    f"{w['name']} [{w['asset_type']}] ฿{w['pnl_thb']:+,.0f} ({w['return_pct']:+.1f}%)"
+                    for w in winners
+                )
+            )
+        laggards = perf.get("top_laggards") or []
+        if laggards:
+            lines.append(
+                "- Lagging / Drawdown Positions: "
+                + ", ".join(
+                    f"{l['name']} [{l['asset_type']}] ฿{l['pnl_thb']:+,.0f} ({l['return_pct']:+.1f}%)"
+                    for l in laggards
+                )
+            )
+
+        audit_entries: List[str] = []
+        for tx in (us_transactions if us_transactions is not None else list_transactions(limit=8))[:6]:
+            ev = tx.get("event_type") or tx.get("side")
+            if ev == "INIT":
+                continue
+            dt = str(tx.get("created_at") or "")[:10]
+            rpnl = float(tx.get("realized_pnl_usd") or 0.0)
+            rpnl_tag = f" [Realized ${rpnl:+,.2f}]" if ev == "SELL" else ""
+            audit_entries.append(
+                f"{dt} US {ev} {tx.get('ticker', '')} ${float(tx.get('amount_usd') or 0.0):,.2f}{rpnl_tag}"
+            )
+        for wtx in (perf.get("recent_wealth_transactions") or [])[:6]:
+            ev = wtx.get("event_type")
+            if ev == "INIT":
+                continue
+            dt = str(wtx.get("tx_date") or "")[:10]
+            sym = "$" if str(wtx.get("currency")).upper() == "USD" else "฿"
+            extra = ""
+            if ev == "SELL":
+                extra = f" [Realized {sym}{float(wtx.get('realized_pnl') or 0.0):+,.0f}]"
+            elif ev == "VALUATION":
+                extra = f" [Mark Delta {sym}{float(wtx.get('valuation_delta') or 0.0):+,.0f}]"
+            audit_entries.append(
+                f"{dt} {wtx.get('asset_type', '')} {ev} {wtx.get('account_name', '')} {sym}{float(wtx.get('amount') or 0.0):,.0f}{extra}"
+            )
+        if audit_entries:
+            lines.append("- Recent Auditable Transactions: " + " | ".join(audit_entries[:10]))
 
     tp = dashboard.get("trading_profile") or {}
     if tp:
@@ -157,6 +235,7 @@ def build_cfo_context_packet(
                 else "Already in top 35% bracket"
             ),
             f"- Current PVD Structure: Employee {tax['pvd']['employee_pct']:.1f}% (฿{tax['pvd']['employee_annual_thb']:,.0f}/yr) + Employer Free Match {tax['pvd']['employer_pct']:.1f}% (฿{tax['pvd']['employer_annual_thb']:,.0f}/yr)",
+            f"- This Year's Auditable Tax-Deductible Buys ({ytd_ledger.get('tax_year', 'YTD')}): RMF ฿{float(ytd_ledger.get('rmf_bought_thb') or 0.0):,.0f} ({int(ytd_ledger.get('rmf_tx_count') or 0)} buys) | Thai ESG ฿{float(ytd_ledger.get('thai_esg_bought_thb') or 0.0):,.0f} ({int(ytd_ledger.get('thai_esg_tx_count') or 0)} buys) | Annual Tax Saved from PVD+RMF+ESG: ฿{float(ytd_ledger.get('annual_tax_saved_from_pvd_rmf_esg_thb') or 0.0):,.0f}/yr",
             f"- Statutory Quotas Remaining: PVD+RMF Retirement Remaining ฿{tax['quotas']['remaining_retirement_quota_thb']:,.0f} (of ฿{tax['quotas']['retirement_cap_thb']:,.0f}) | Thai ESG Remaining ฿{tax['quotas']['remaining_thai_esg_quota_thb']:,.0f} (of ฿{tax['quotas']['thai_esg_cap_thb']:,.0f})",
             f"- Pre-Computed What-If ({tax['pvd']['employee_pct']:.1f}% Employee PVD vs {alt_pvd_pct:.1f}% Employee PVD, keeping {tax['pvd']['employer_pct']:.1f}% Employer Match, redirecting freed after-tax cash at {pvd_tradeoff['redirect_return_pct']}% vs PVD {pvd_tradeoff['pvd_return_pct']}%):",
             f"  • Annual Tax Delta: ฿{comp['annual_tax_delta_thb']:+,.0f}/yr (Marginal Band {comp['baseline_marginal_pct']:.0f}% -> {comp['candidate_marginal_pct']:.0f}%)",
@@ -196,6 +275,9 @@ def build_chat_money_plan_context() -> str:
         snaps = list_net_worth_snapshots(limit=1)
         fx_rate = float(snaps[-1]["usd_thb_rate"]) if snaps else 34.5
         approx_us_usd = max(0.0, cost_basis_usd + cash_usd)
+        ytd_tax = get_ytd_tax_deductible_totals(
+            tax_year=datetime.now(BKK_TZ).year, fx_rate=fx_rate
+        )
         dash = build_money_plan_dashboard(
             profile=prof,
             accounts=accounts,
@@ -205,6 +287,7 @@ def build_chat_money_plan_context() -> str:
             },
             fx_info={"rate": fx_rate, "updated_at": None, "source": "cached"},
             snapshots=snaps,
+            ytd_tax_totals=ytd_tax,
         )
         s = dash["summary"]
         cf = dash["cashflow"]
@@ -364,21 +447,12 @@ async def chat_with_cfo_strategist(
         raise ValueError("Message cannot be empty.")
 
     port = await get_enriched_portfolio(force_refresh=False)
-    profile = get_money_plan_profile()
-    accounts = list_wealth_accounts()
-    snapshots = list_net_worth_snapshots(limit=180)
-    dashboard = build_money_plan_dashboard(
-        profile=profile,
-        accounts=accounts,
-        us_portfolio_summary=port.get("summary") or {},
-        fx_info=port.get("fx") or {"rate": 34.5, "updated_at": None, "source": "default"},
-        snapshots=snapshots,
-        digests=list_money_plan_digests(limit=10),
-    )
+    dashboard = assemble_money_plan_from_db(port)
 
     dossier = build_cfo_context_packet(
         dashboard=dashboard,
         us_holdings=port.get("holdings") or [],
+        us_transactions=port.get("recent_transactions"),
     )
 
     settings = get_settings()
@@ -498,17 +572,7 @@ async def run_money_plan_cfo_review(
         set_active_cfo_review(True, source=digest_type)
         try:
             port = await get_enriched_portfolio(force_refresh=False)
-            profile = get_money_plan_profile()
-            accounts = list_wealth_accounts()
-            snapshots = list_net_worth_snapshots(limit=180)
-            dashboard = build_money_plan_dashboard(
-                profile=profile,
-                accounts=accounts,
-                us_portfolio_summary=port.get("summary") or {},
-                fx_info=port.get("fx") or {"rate": 34.5, "updated_at": None, "source": "default"},
-                snapshots=snapshots,
-                digests=list_money_plan_digests(limit=10),
-            )
+            dashboard = assemble_money_plan_from_db(port)
 
             # On scheduled weekly pulse, auto-record a weekly Net Worth snapshot
             if digest_type == "weekly":
@@ -540,6 +604,7 @@ async def run_money_plan_cfo_review(
             dossier = build_cfo_context_packet(
                 dashboard=dashboard,
                 us_holdings=port.get("holdings") or [],
+                us_transactions=port.get("recent_transactions"),
             )
             task_prompt = (
                 "Generate this week's calm 5–6 bullet Weekly Money Plan Pulse based strictly on the dossier below.\n\n"
