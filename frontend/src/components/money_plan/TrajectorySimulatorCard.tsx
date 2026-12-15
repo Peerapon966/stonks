@@ -368,6 +368,9 @@ export const TrajectorySimulatorCard: React.FC<TrajectorySimulatorCardProps> = (
             <div className="mt-0.5 font-mono text-sm font-black text-white">
               {formatCompactThbMoney(activePt.base, currency, fxRate)}
             </div>
+            <div className="mt-0.5 font-mono text-[10px] text-emerald-300/85">
+              ≈ {formatThbMoney((activePt.base * 0.04) / 12, currency, fxRate)}/mo @ 4% yield
+            </div>
           </div>
           <div className="rounded-xl border border-slate-800 bg-slate-950/70 px-3 py-2">
             <div className="text-[10px] font-bold uppercase text-slate-500">
@@ -523,6 +526,78 @@ export const TrajectorySimulatorCard: React.FC<TrajectorySimulatorCardProps> = (
             );
           })}
         </svg>
+      </div>
+
+      {/* Passive Lifestyle Translation & Concrete Ways to Close Any Gap */}
+      <div className="mt-3.5 rounded-xl border border-slate-800 bg-slate-950/75 p-3.5 text-xs space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-slate-300">
+            <strong className="text-white">Passive Lifestyle Check (4% Safe Yield):</strong>{' '}
+            Your Age-{profile.target_age} Base nest egg pays{' '}
+            <strong className="font-mono text-emerald-300">
+              {formatThbMoney((finalPoint.base * 0.04) / 12, currency, fxRate)}/mo
+            </strong>{' '}
+            forever without touching principal
+            {profile.monthly_living_burn_thb > 0 && (
+              <span className="text-slate-400">
+                {' '}
+                ({(((finalPoint.base * 0.04) / 12 / profile.monthly_living_burn_thb) * 100).toFixed(0)}% of your current living cost)
+              </span>
+            )}
+            .
+          </span>
+          <span className="font-mono text-[11px] text-amber-300">
+            Goal {formatCompactThbMoney(targetVal, currency, fxRate)} ={' '}
+            {formatThbMoney((targetVal * 0.04) / 12, currency, fxRate)}/mo
+          </span>
+        </div>
+
+        {finalPoint.base < targetVal && (
+          <div className="grid grid-cols-1 gap-2 border-t border-slate-800/80 pt-2.5 sm:grid-cols-3 text-[11px]">
+            <div className="rounded-lg border border-slate-800/90 bg-slate-900/60 px-2.5 py-2">
+              <div className="font-bold text-emerald-300">1. Monthly DCA Lever</div>
+              <div className="mt-0.5 text-slate-300">
+                Add{' '}
+                <strong className="font-mono text-white">
+                  +{formatThbMoney(Math.max(0, cashflow.monthly_dca_gap_thb), currency, fxRate)}/mo
+                </strong>{' '}
+                flat DCA (or build up via Life Phases above)
+              </div>
+            </div>
+            <div className="rounded-lg border border-slate-800/90 bg-slate-900/60 px-2.5 py-2">
+              <div className="font-bold text-sky-300">2. Career Step-Up Lever</div>
+              <div className="mt-0.5 text-slate-300">
+                {trajectory.required_annual_dca_ramp_pct != null ? (
+                  <>
+                    Grow your monthly DCA by{' '}
+                    <strong className="font-mono text-white">
+                      +{trajectory.required_annual_dca_ramp_pct.toFixed(1)}%/yr
+                    </strong>{' '}
+                    as income rises
+                  </>
+                ) : (
+                  <>Design multi-stage career jumps in Life Phases above</>
+                )}
+              </div>
+            </div>
+            <div className="rounded-lg border border-slate-800/90 bg-slate-900/60 px-2.5 py-2">
+              <div className="font-bold text-violet-300">3. Time Horizon Lever</div>
+              <div className="mt-0.5 text-slate-300">
+                {trajectory.eta_age_at_current_pace != null ? (
+                  <>
+                    Current pace reaches goal at{' '}
+                    <strong className="font-mono text-white">
+                      Age {trajectory.eta_age_at_current_pace}
+                    </strong>{' '}
+                    with zero extra effort
+                  </>
+                ) : (
+                  <>Combine career step-ups + a few extra compounding years</>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Interactive What-If Sliders */}

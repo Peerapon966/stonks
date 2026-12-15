@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Bot, CalendarClock, ChevronDown, Loader2, Send, Sparkles } from 'lucide-react';
+import { Bot, CalendarClock, ChevronDown, Loader2, Sparkles } from 'lucide-react';
 import {
   Currency,
   formatCompactThbMoney,
@@ -14,10 +14,9 @@ interface CfoDigestCardProps {
   currency: Currency;
   fxRate: number;
   userTimezone: string;
-  lineConfigured: boolean;
   weeklySchedule?: MoneyPlanDigestScheduleStatus;
   isRunning: boolean;
-  onRunReview: (sendLine: boolean) => Promise<void>;
+  onRunReview: () => Promise<void>;
   onOpenScheduleSettings: () => void;
 }
 
@@ -45,7 +44,6 @@ export const CfoDigestCard: React.FC<CfoDigestCardProps> = ({
   currency,
   fxRate,
   userTimezone,
-  lineConfigured,
   weeklySchedule,
   isRunning,
   onRunReview,
@@ -54,7 +52,6 @@ export const CfoDigestCard: React.FC<CfoDigestCardProps> = ({
   const [selectedId, setSelectedId] = useState<number | null>(
     digests.length > 0 ? digests[0].id : null
   );
-  const [alsoPushLine, setAlsoPushLine] = useState(false);
 
   // Automatically focus newest digest whenever a fresh one arrives
   useEffect(() => {
@@ -99,42 +96,24 @@ export const CfoDigestCard: React.FC<CfoDigestCardProps> = ({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          {lineConfigured && (
-            <label
-              title="One-time option: also send a copy to LINE when you click Run CFO Plan Review right now (your Sunday Weekly Pulse already sends to LINE automatically)"
-              className="inline-flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer select-none"
-            >
-              <input
-                type="checkbox"
-                checked={alsoPushLine}
-                onChange={(e) => setAlsoPushLine(e.target.checked)}
-                className="h-3.5 w-3.5 accent-emerald-500"
-              />
-              <Send className="h-3 w-3 text-emerald-400" />
-              <span>Also send this run to LINE</span>
-            </label>
+        <button
+          type="button"
+          disabled={isRunning}
+          onClick={() => onRunReview()}
+          className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500/15 border border-emerald-500/40 px-3.5 py-2 text-xs font-bold text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-50 transition"
+        >
+          {isRunning ? (
+            <>
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              <span>Running CFO Review...</span>
+            </>
+          ) : (
+            <>
+              <Sparkles className="h-3.5 w-3.5" />
+              <span>Run CFO Plan Review</span>
+            </>
           )}
-
-          <button
-            type="button"
-            disabled={isRunning}
-            onClick={() => onRunReview(lineConfigured && alsoPushLine)}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500/15 border border-emerald-500/40 px-3.5 py-2 text-xs font-bold text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-50 transition"
-          >
-            {isRunning ? (
-              <>
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                <span>Running CFO Review...</span>
-              </>
-            ) : (
-              <>
-                <Sparkles className="h-3.5 w-3.5" />
-                <span>Run CFO Plan Review</span>
-              </>
-            )}
-          </button>
-        </div>
+        </button>
       </div>
 
       {/* Live Running Banner */}

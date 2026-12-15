@@ -16,6 +16,7 @@ import {
 import { AdvisorBriefingCard } from '../components/overview/AdvisorBriefingCard';
 import { PerformanceChart } from '../components/overview/PerformanceChart';
 import { PortfolioOverviewCard } from '../components/overview/PortfolioOverviewCard';
+import { PortfolioXrayCard } from '../components/overview/PortfolioXrayCard';
 import { HoldingsOverrideSection } from './settings/HoldingsOverrideSection';
 
 interface OverviewPageProps {
@@ -169,6 +170,13 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
             onOpenPortfolioManager={() => setManagerOpen(true)}
             onPortfolioChanged={onPortfolioChanged}
             onShowNotice={onShowNotice}
+          />
+
+          <PortfolioXrayCard
+            summary={summary}
+            holdings={holdings}
+            currency={currency}
+            fxRate={fx.rate || 34.5}
           />
 
           <PerformanceChart

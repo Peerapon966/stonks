@@ -24,11 +24,10 @@ interface CfoCopilotPanelProps {
   currency: Currency;
   fxRate: number;
   userTimezone: string;
-  lineConfigured: boolean;
   weeklySchedule?: MoneyPlanDigestScheduleStatus;
   isRunningReview: boolean;
   liveChatSyncEvent?: { seq: number; messages: CfoChatMessage[] } | null;
-  onRunReview: (sendLine: boolean) => Promise<void>;
+  onRunReview: () => Promise<void>;
   onOpenScheduleSettings: () => void;
   onNotify: (tone: 'amber' | 'rose' | 'emerald', message: string) => void;
 }
@@ -61,7 +60,6 @@ export const CfoCopilotPanel: React.FC<CfoCopilotPanelProps> = ({
   currency,
   fxRate,
   userTimezone,
-  lineConfigured,
   weeklySchedule,
   isRunningReview,
   liveChatSyncEvent,
@@ -328,7 +326,6 @@ export const CfoCopilotPanel: React.FC<CfoCopilotPanelProps> = ({
             currency={currency}
             fxRate={fxRate}
             userTimezone={userTimezone}
-            lineConfigured={lineConfigured}
             weeklySchedule={weeklySchedule}
             isRunning={isRunningReview}
             onRunReview={onRunReview}
