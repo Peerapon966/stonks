@@ -97,6 +97,8 @@ export interface TickerQuant {
   sma_200?: number | null;
   rsi_14?: number | null;
   rel_volume?: number | null;
+  beta?: number | null;
+  sector?: string | null;
   next_earnings_date?: string | null;
   days_until_earnings?: number | null;
   forward_pe?: number | null;
@@ -143,6 +145,20 @@ export interface ClosedTradeStats {
   avg_loss_usd: number;
 }
 
+export interface PortfolioXray {
+  held_tickers: string[];
+  pillar_weights: Record<string, number>;
+  oversized_positions: Array<[string, number, string]>;
+  cap_weighted_index_syms: string[];
+  cap_weighted_index_weight_pct: number;
+  sp500_overlap_giants_held: string[];
+  direct_tech_growth_weight_pct: number;
+  lookthrough_tech_growth_pct: number;
+  missing_pillars: string[];
+  underweight_pillars: string[];
+  cash_pct_of_capital: number;
+}
+
 export interface PortfolioSummary {
   total_market_value_usd: number;
   total_market_value_thb: number;
@@ -175,6 +191,7 @@ export interface PortfolioSummary {
   total_capital_thb?: number;
   cash_pct_of_capital?: number;
   can_undo_last_transaction?: boolean;
+  xray?: PortfolioXray;
 }
 
 export interface EquitySnapshotPoint {

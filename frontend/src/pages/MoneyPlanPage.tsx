@@ -38,7 +38,6 @@ type StatusSubTab = 'buckets' | 'roadmap' | 'tax_dca';
 interface MoneyPlanPageProps {
   currency: Currency;
   userTimezone: string;
-  lineConfigured: boolean;
   weeklySchedule?: MoneyPlanDigestScheduleStatus;
   serverCfoRunning: boolean;
   liveCfoChatSyncEvent?: { seq: number; messages: CfoChatMessage[] } | null;
@@ -52,7 +51,6 @@ interface MoneyPlanPageProps {
 export const MoneyPlanPage: React.FC<MoneyPlanPageProps> = ({
   currency,
   userTimezone,
-  lineConfigured,
   weeklySchedule,
   serverCfoRunning,
   liveCfoChatSyncEvent,
@@ -415,20 +413,15 @@ export const MoneyPlanPage: React.FC<MoneyPlanPageProps> = ({
           currency={currency}
           fxRate={fxRate}
           userTimezone={userTimezone}
-          lineConfigured={lineConfigured}
           weeklySchedule={weeklySchedule}
           isRunningReview={isRunningCfo || serverCfoRunning}
           liveChatSyncEvent={liveCfoChatSyncEvent}
           onOpenScheduleSettings={onOpenScheduleSettings}
           onNotify={onNotify}
-          onRunReview={async (sendLine) => {
+          onRunReview={async () => {
             try {
-              const res = await runCfoReview(sendLine);
-              if (sendLine && res.line_notification?.ok) {
-                onNotify('emerald', 'CFO Plan Review generated & pushed to LINE.');
-              } else {
-                onNotify('emerald', 'Personal CFO Plan Review updated.');
-              }
+              await runCfoReview(false);
+              onNotify('emerald', 'Personal CFO Plan Review updated.');
             } catch (err) {
               if (err instanceof ApiHttpError && err.status === 409) {
                 onNotify('amber', 'A CFO Plan Review is already running — syncing live here.');

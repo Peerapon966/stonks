@@ -743,10 +743,6 @@ export const App: React.FC = () => {
             <MoneyPlanPage
               currency={currency}
               userTimezone={userTz}
-              lineConfigured={Boolean(
-                settings.line_enabled &&
-                  registeredChannels.find((c) => c.id === 'line')?.configured
-              )}
               weeklySchedule={scheduler?.money_plan_digest}
               serverCfoRunning={serverCfoRunning}
               liveCfoChatSyncEvent={liveCfoChatSyncEvent}

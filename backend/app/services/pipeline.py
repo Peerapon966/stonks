@@ -30,6 +30,7 @@ from app.services.concurrency import (
     set_active_news_refresh,
 )
 from app.services.market_calendar import get_nyse_holiday_name
+from app.services.market_catalog import analyze_portfolio_diversification
 from app.services.market_data import (
     fetch_macro_pulse,
     fetch_news_for_ticker,
@@ -266,6 +267,9 @@ async def get_enriched_portfolio(force_refresh: bool = False) -> Dict[str, Any]:
             "total_capital_thb": round(total_capital_usd * fx_rate, 2),
             "cash_pct_of_capital": cash_pct_of_capital,
             "can_undo_last_transaction": ledger_stats["can_undo_last"],
+            "xray": analyze_portfolio_diversification(
+                enriched, available_cash_usd=available_cash_usd
+            ),
         },
         "holdings": enriched,
         "watchlist": enriched_watchlist,
