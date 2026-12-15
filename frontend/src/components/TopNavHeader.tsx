@@ -19,7 +19,6 @@ interface TopNavHeaderProps {
   activeTab: AppTabId;
   currency: Currency;
   marketStatus?: UsMarketStatus | null;
-  userTimezone?: string;
   isCashNegative?: boolean;
   newsCount?: number;
   hasHoldings: boolean;
@@ -43,7 +42,6 @@ export const TopNavHeader: React.FC<TopNavHeaderProps> = ({
   activeTab,
   currency,
   marketStatus,
-  userTimezone,
   isCashNegative = false,
   newsCount = 0,
   hasHoldings,
@@ -92,21 +90,22 @@ export const TopNavHeader: React.FC<TopNavHeaderProps> = ({
           <button
             type="button"
             onClick={() => handleMobileNav('money_plan')}
-            className="flex items-center gap-2.5 text-left group shrink-0"
+            className="flex items-center gap-2 sm:gap-2.5 text-left group min-w-0"
           >
-            <div className="flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-xl bg-emerald-500 text-slate-950 shadow-md shadow-emerald-500/15 group-hover:bg-emerald-400 transition">
+            <div className="flex h-8 w-8 sm:h-9 sm:w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-500 text-slate-950 shadow-md shadow-emerald-500/15 group-hover:bg-emerald-400 transition">
               <TrendingUp className="h-4 w-4 sm:h-5 sm:w-5 stroke-[2.5]" />
             </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="text-base sm:text-lg font-black tracking-tight text-white leading-none">
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="text-base sm:text-lg font-black tracking-tight text-white leading-none shrink-0">
                   STONKS
                 </span>
+                <MarketStatusBadge marketStatus={marketStatus} />
                 {/* Subtle active page badge on mobile */}
-                <span className="inline-flex items-center gap-1 rounded-md border border-slate-800 bg-slate-900 px-1.5 py-0.5 text-[10px] font-bold text-slate-300 md:hidden">
-                  {TAB_LABELS[activeTab]}
+                <span className="inline-flex items-center gap-1 min-w-0 rounded-md border border-slate-800 bg-slate-900 px-1.5 py-0.5 text-[10px] font-bold text-slate-300 md:hidden">
+                  <span className="truncate">{TAB_LABELS[activeTab]}</span>
                   {isCashNegative && (
-                    <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
+                    <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-400" />
                   )}
                 </span>
               </div>
@@ -188,8 +187,6 @@ export const TopNavHeader: React.FC<TopNavHeaderProps> = ({
 
         {/* RIGHT (Desktop >= 768px): Full horizontal controls */}
         <div className="hidden md:flex items-center gap-2 shrink-0">
-          <MarketStatusBadge marketStatus={marketStatus} userTimezone={userTimezone} />
-
           <button
             type="button"
             onClick={onOpenTransactionModal}
@@ -255,10 +252,8 @@ export const TopNavHeader: React.FC<TopNavHeaderProps> = ({
           )}
         </div>
 
-        {/* RIGHT (Mobile < 768px): Market Icon + "+ Transaction" + Hamburger Menu Button */}
-        <div className="flex md:hidden items-center gap-1.5 shrink-0">
-          <MarketStatusBadge marketStatus={marketStatus} userTimezone={userTimezone} compact />
-
+        {/* RIGHT (Mobile < 768px): Spacious "+ Transaction" + Hamburger Menu Button */}
+        <div className="flex md:hidden items-center gap-2 shrink-0">
           <button
             type="button"
             onClick={() => {

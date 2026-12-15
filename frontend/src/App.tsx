@@ -679,7 +679,6 @@ export const App: React.FC = () => {
         activeTab={activeTab}
         currency={currency}
         marketStatus={scheduler?.market_status}
-        userTimezone={userTz}
         isCashNegative={Boolean(summary?.is_cash_negative)}
         newsCount={newsFeed.items.length}
         hasHoldings={holdings.length > 0}
