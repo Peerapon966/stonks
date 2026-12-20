@@ -138,6 +138,11 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "ai_provider": "openrouter",  # "openrouter" | "opencode" | "custom"
     "ai_custom_base_url": "",
     "ai_custom_api_key": "",
+    "ai_provider_keys": {
+        "openrouter": "",
+        "opencode": "",
+        "custom": "",
+    },
     "ai_flagship_model": "anthropic/claude-opus-4.6",
     "ai_news_model": "",
     "enable_reasoning": True,

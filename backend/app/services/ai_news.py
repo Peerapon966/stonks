@@ -80,7 +80,13 @@ def resolve_ai_provider_config(
     """Resolve active OpenAI-compatible AI provider (OpenRouter | OpenCode Zen | Custom)."""
     raw_provider = str(settings.get("ai_provider") or "openrouter").strip().lower()
     provider = raw_provider if raw_provider in VALID_AI_PROVIDERS else "openrouter"
-    custom_key = str(settings.get("ai_custom_api_key") or "").strip()
+    provider_keys = settings.get("ai_provider_keys")
+    per_provider_key = (
+        str(provider_keys.get(provider) or "").strip()
+        if isinstance(provider_keys, dict)
+        else ""
+    )
+    custom_key = per_provider_key or str(settings.get("ai_custom_api_key") or "").strip()
 
     if provider == "opencode":
         base_url = AI_PROVIDER_BASE_URLS["opencode"]
@@ -98,7 +104,8 @@ def resolve_ai_provider_config(
         label = "Custom AI Provider"
     else:
         base_url = OPENROUTER_BASE_URL
-        api_key = str(settings.get("openrouter_api_key") or "").strip() or custom_key
+        # Explicit saved OpenRouter override beats env key; otherwise uses server OPENROUTER_API_KEY
+        api_key = custom_key or str(settings.get("openrouter_api_key") or "").strip()
         label = "OpenRouter"
 
     headers: Dict[str, str] = {
@@ -116,6 +123,157 @@ def resolve_ai_provider_config(
         "api_key": api_key,
         "headers": headers,
     }
+
+
+def _extract_provider_error_text(resp: httpx.Response) -> str:
+    try:
+        body = resp.json()
+        if isinstance(body, dict):
+            err = body.get("error")
+            if isinstance(err, dict) and err.get("message"):
+                return str(err["message"]).strip()[:220]
+            if isinstance(err, str) and err.strip():
+                return err.strip()[:220]
+            if body.get("message"):
+                return str(body["message"]).strip()[:220]
+    except Exception:
+        pass
+    return (resp.text or "").strip()[:220]
+
+
+async def verify_ai_provider_connection(
+    provider: str,
+    base_url: str,
+    api_key: str,
+    model_id: str = "",
+) -> Dict[str, Any]:
+    """
+    Live-verify an AI provider API key & endpoint before accepting configuration.
+    - OpenRouter: GET /auth/key (zero tokens spent, instant auth check).
+    - OpenCode Zen / Custom: minimal POST /chat/completions (max_tokens=1) so auth & model are genuinely verified.
+    """
+    eff_provider = (provider or "openrouter").strip().lower()
+    clean_base = (base_url or "").strip().rstrip("/")
+    if clean_base.endswith("/chat/completions"):
+        clean_base = clean_base[: -len("/chat/completions")].rstrip("/")
+    clean_key = (api_key or "").strip()
+    clean_model = (model_id or "").strip()
+
+    if not clean_base:
+        return {
+            "ok": False,
+            "field": "ai_custom_base_url",
+            "error": "Base URL is required before testing this provider.",
+        }
+    if not clean_key:
+        return {
+            "ok": False,
+            "field": "ai_custom_api_key",
+            "error": "No API key is configured for this provider yet.",
+        }
+
+    headers: Dict[str, str] = {
+        "Authorization": f"Bearer {clean_key}",
+        "Content-Type": "application/json",
+    }
+    if eff_provider == "openrouter":
+        headers["HTTP-Referer"] = "https://stonks.local"
+        headers["X-Title"] = "Stonks Portfolio Advisor"
+
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(15.0, connect=8.0)) as client:
+            if eff_provider == "openrouter":
+                resp = await client.get(f"{clean_base}/auth/key", headers=headers)
+                if resp.status_code == 200:
+                    return {
+                        "ok": True,
+                        "message": "OpenRouter API key verified.",
+                    }
+                detail = _extract_provider_error_text(resp)
+                if resp.status_code in (401, 403):
+                    return {
+                        "ok": False,
+                        "field": "ai_custom_api_key",
+                        "error": f"Invalid OpenRouter API key: {detail or 'Authentication failed.'}",
+                    }
+                if resp.status_code == 402:
+                    return {
+                        "ok": False,
+                        "field": "ai_custom_api_key",
+                        "error": f"OpenRouter key has insufficient credits: {detail or 'Payment required.'}",
+                    }
+                return {
+                    "ok": False,
+                    "field": "ai_custom_api_key",
+                    "error": f"OpenRouter verification failed (HTTP {resp.status_code}): {detail or 'Unexpected response.'}",
+                }
+
+            # OpenCode Zen & Custom OpenAI-compatible providers: test /chat/completions directly
+            probe_model = clean_model or ("glm-5.3-flash" if eff_provider == "opencode" else "gpt-4o-mini")
+            resp = await client.post(
+                f"{clean_base}/chat/completions",
+                headers=headers,
+                json={
+                    "model": probe_model,
+                    "messages": [{"role": "user", "content": "hi"}],
+                    "max_tokens": 1,
+                    "stream": False,
+                },
+            )
+            if resp.status_code == 200:
+                label = "OpenCode Zen" if eff_provider == "opencode" else "Provider"
+                return {
+                    "ok": True,
+                    "message": f"{label} API key & model `{probe_model}` verified.",
+                }
+            detail = _extract_provider_error_text(resp)
+            if resp.status_code in (401, 403):
+                return {
+                    "ok": False,
+                    "field": "ai_custom_api_key",
+                    "error": f"Invalid API key: {detail or 'Authentication failed.'}",
+                }
+            if resp.status_code == 402:
+                return {
+                    "ok": False,
+                    "field": "ai_custom_api_key",
+                    "error": f"Insufficient credits / quota on this API key: {detail or 'Payment required.'}",
+                }
+            if resp.status_code == 429:
+                return {
+                    "ok": True,
+                    "message": "API key authenticated (model is currently rate-limited, try again shortly).",
+                }
+            if resp.status_code in (400, 404, 422):
+                low = detail.lower()
+                if "model" in low or "not found" in low:
+                    return {
+                        "ok": False,
+                        "field": "ai_flagship_model",
+                        "error": f"API key reached the provider, but model '{probe_model}' was rejected: {detail}",
+                    }
+                return {
+                    "ok": False,
+                    "field": "ai_custom_base_url" if eff_provider == "custom" else "ai_custom_api_key",
+                    "error": f"Provider rejected verification (HTTP {resp.status_code}): {detail or 'Check endpoint and key.'}",
+                }
+            return {
+                "ok": False,
+                "field": "ai_custom_api_key",
+                "error": f"Provider returned HTTP {resp.status_code}: {detail or 'Temporary error.'}",
+            }
+    except httpx.TimeoutException:
+        return {
+            "ok": False,
+            "field": "ai_custom_base_url" if eff_provider == "custom" else "ai_custom_api_key",
+            "error": "Connection timed out while verifying API key.",
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "field": "ai_custom_base_url" if eff_provider == "custom" else "ai_custom_api_key",
+            "error": f"Could not reach provider endpoint: {exc}",
+        }
 
 
 def sanitize_chat_images(images: Optional[List[str]]) -> List[str]:

@@ -15,7 +15,7 @@ from app.plugins.registry import get_all_plugins, get_plugin
 from app.routers.auth import require_auth
 from app.scheduler import VALID_WEEKLY_DAYS, get_scheduler_status, reschedule_briefing_job
 from app.services.ai_advisor import fetch_openrouter_models, get_core_system_prompt
-from app.services.ai_news import resolve_ai_provider_config
+from app.services.ai_news import resolve_ai_provider_config, verify_ai_provider_connection
 from app.services.concurrency import broadcast_event
 from app.services.event_notifier import (
     SUPPORTED_EVENTS,
@@ -80,6 +80,38 @@ async def validate_settings_payload(payload: Dict[str, Any]) -> Dict[str, str]:
             errors["ai_custom_api_key"] = "Provider API key must be text."
         elif isinstance(raw_k, str) and len(raw_k) > 400:
             errors["ai_custom_api_key"] = "Provider API key is too long."
+
+    # Live-verify new API key before accepting & saving config
+    new_key_submitted = (
+        isinstance(payload.get("ai_custom_api_key"), str)
+        and bool(payload["ai_custom_api_key"].strip())
+        and not bool(payload.get("clear_ai_custom_api_key"))
+    )
+    if new_key_submitted and not any(
+        k in errors for k in ("ai_provider", "ai_custom_base_url", "ai_custom_api_key")
+    ):
+        raw_full = get_settings(include_raw_secrets=True)
+        probe_settings = {
+            **raw_full,
+            "ai_provider": eff_provider,
+            "ai_custom_base_url": str(merged.get("ai_custom_base_url") or "").strip(),
+            "ai_provider_keys": {
+                **(raw_full.get("ai_provider_keys") or {}),
+                eff_provider: payload["ai_custom_api_key"].strip(),
+            },
+            "ai_custom_api_key": payload["ai_custom_api_key"].strip(),
+        }
+        probe_cfg = resolve_ai_provider_config(probe_settings)
+        probe_model = str(merged.get("ai_flagship_model") or "").strip()
+        ver = await verify_ai_provider_connection(
+            provider=eff_provider,
+            base_url=probe_cfg["base_url"],
+            api_key=probe_cfg["api_key"],
+            model_id=probe_model,
+        )
+        if not ver.get("ok"):
+            err_field = str(ver.get("field") or "ai_custom_api_key")
+            errors[err_field] = str(ver.get("error") or "API key verification failed.")
 
     # 1. AI Model validation (checked against live OpenRouter catalog when using OpenRouter)
     checking_models = "ai_flagship_model" in payload or "ai_news_model" in payload
@@ -391,6 +423,42 @@ async def get_openrouter_models_endpoint(
         "count": len(models),
         "models": models,
     }
+
+
+@router.post("/test-ai")
+async def test_ai_provider_endpoint(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Live-verify either the active saved/server API key or a newly entered API key."""
+    raw_settings = get_settings(include_raw_secrets=True)
+    raw_prov = str(payload.get("ai_provider") or raw_settings.get("ai_provider") or "openrouter").strip().lower()
+    eff_provider = raw_prov if raw_prov in VALID_AI_PROVIDERS else "openrouter"
+    candidate_key = str(payload.get("ai_custom_api_key") or "").strip()
+    candidate_url = str(
+        payload.get("ai_custom_base_url")
+        if payload.get("ai_custom_base_url") is not None
+        else raw_settings.get("ai_custom_base_url", "")
+    ).strip()
+    candidate_model = str(
+        payload.get("ai_flagship_model") or raw_settings.get("ai_flagship_model") or ""
+    ).strip()
+
+    provider_keys = dict(raw_settings.get("ai_provider_keys") or {})
+    if candidate_key:
+        provider_keys[eff_provider] = candidate_key
+
+    eff_settings = {
+        **raw_settings,
+        "ai_provider": eff_provider,
+        "ai_custom_base_url": candidate_url,
+        "ai_provider_keys": provider_keys,
+        "ai_custom_api_key": provider_keys.get(eff_provider, ""),
+    }
+    cfg = resolve_ai_provider_config(eff_settings)
+    return await verify_ai_provider_connection(
+        provider=eff_provider,
+        base_url=cfg["base_url"],
+        api_key=cfg["api_key"],
+        model_id=candidate_model,
+    )
 
 
 @router.post("/plugins/{plugin_id}/test")

@@ -105,26 +105,69 @@ def test_resolve_ai_provider_config_openrouter_opencode_and_custom():
     assert custom_cfg["api_key"] == "cust-secret"
 
 
-def test_settings_api_supports_opencode_and_hides_custom_api_key(isolated_env):
+def test_settings_api_supports_opencode_and_hides_custom_api_key(isolated_env, monkeypatch):
+    from app.routers import settings as settings_router
+
+    async def fake_verify(provider, base_url, api_key, model_id=""):
+        if api_key == "bad-invalid-key":
+            return {
+                "ok": False,
+                "field": "ai_custom_api_key",
+                "error": "Invalid API key: Invalid credential",
+            }
+        return {"ok": True, "message": f"{provider} key verified."}
+
+    monkeypatch.setattr(settings_router, "verify_ai_provider_connection", fake_verify)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-server-env-key")
+
     with TestClient(app) as client:
-        # Switch to OpenCode Zen with non-slash model ID + custom API key
+        # 1. Invalid new API key must be rejected BEFORE saving
+        rejected = client.put(
+            "/api/settings",
+            json={
+                "ai_provider": "opencode",
+                "ai_flagship_model": "glm-5.3-flash",
+                "ai_custom_api_key": "bad-invalid-key",
+            },
+        )
+        assert rejected.status_code == 422
+        assert "ai_custom_api_key" in rejected.json()["detail"]["field_errors"]
+
+        # 2. Valid OpenCode Zen key passes verification and saves independently of OpenRouter
         res = client.put(
             "/api/settings",
             json={
                 "ai_provider": "opencode",
-                "ai_flagship_model": "glm-5.3-flash-free",
+                "ai_flagship_model": "glm-5.3-flash",
                 "ai_custom_api_key": "oc-live-secret-key",
             },
         )
         assert res.status_code == 200, res.text
         pub = res.json()["settings"]
         assert pub["ai_provider"] == "opencode"
-        assert pub["ai_flagship_model"] == "glm-5.3-flash-free"
+        assert pub["ai_flagship_model"] == "glm-5.3-flash"
         assert pub["ai_custom_api_key_set"] is True
         assert pub["ai_server_ready"] is True
+        assert pub["ai_provider_key_status"]["openrouter"]["active"] is True
+        assert pub["ai_provider_key_status"]["openrouter"]["has_server_key"] is True
+        assert pub["ai_provider_key_status"]["opencode"]["active"] is True
+        assert pub["ai_provider_key_status"]["opencode"]["has_saved_override"] is True
         assert "ai_custom_api_key" not in pub
+        assert "ai_provider_keys" not in pub
 
-        # Custom provider without Base URL must fail validation with 422
+        # 3. POST /api/settings/test-ai verifies active saved key and rejects bad candidate key
+        ok_test = client.post("/api/settings/test-ai", json={"ai_provider": "opencode"})
+        assert ok_test.status_code == 200
+        assert ok_test.json()["ok"] is True
+
+        bad_test = client.post(
+            "/api/settings/test-ai",
+            json={"ai_provider": "openrouter", "ai_custom_api_key": "bad-invalid-key"},
+        )
+        assert bad_test.status_code == 200
+        assert bad_test.json()["ok"] is False
+
+        # 4. Custom provider without Base URL must fail validation with 422
         bad = client.put(
             "/api/settings",
             json={
@@ -136,14 +179,16 @@ def test_settings_api_supports_opencode_and_hides_custom_api_key(isolated_env):
         assert bad.status_code == 422
         assert "ai_custom_base_url" in bad.json()["detail"]["field_errors"]
 
-        # Clear saved API key explicitly
+        # 5. Clearing OpenCode saved key does NOT affect OpenRouter server key
         cleared = client.put(
             "/api/settings",
             json={"ai_provider": "opencode", "clear_ai_custom_api_key": True},
         )
         assert cleared.status_code == 200
-        assert cleared.json()["settings"]["ai_custom_api_key_set"] is False
-        assert cleared.json()["settings"]["ai_server_ready"] is False
+        pub_c = cleared.json()["settings"]
+        assert pub_c["ai_custom_api_key_set"] is False
+        assert pub_c["ai_server_ready"] is False
+        assert pub_c["ai_provider_key_status"]["openrouter"]["active"] is True
 
 
 def test_multimodal_image_validation_and_persistence(isolated_env):
