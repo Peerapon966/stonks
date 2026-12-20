@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   Bot,
@@ -100,13 +100,6 @@ export const AiAdvisorSection: React.FC<AiAdvisorSectionProps> = ({
   const [isEditingKey, setIsEditingKey] = useState(false);
   const [isTestingKey, setIsTestingKey] = useState(false);
   const [keyTestResult, setKeyTestResult] = useState<{ ok: boolean; text: string } | null>(null);
-  const providerModelDraftsRef = useRef<Partial<Record<AiProviderId, AiProviderModelPair>>>({});
-
-  useEffect(() => {
-    if (formSettings === savedSettings) {
-      providerModelDraftsRef.current = {};
-    }
-  }, [formSettings, savedSettings]);
 
   const filteredModels = useMemo(() => {
     const q = modelSearch.trim().toLowerCase();
@@ -164,43 +157,77 @@ export const AiAdvisorSection: React.FC<AiAdvisorSectionProps> = ({
     }
   };
 
+  const buildUpdatedProviderModelsMap = (
+    baseMap: Record<AiProviderId, AiProviderModelPair> | undefined,
+    provider: AiProviderId,
+    flagship: string,
+    news: string
+  ): Record<AiProviderId, AiProviderModelPair> => {
+    const seed = savedSettings.ai_provider_models;
+    return {
+      openrouter: baseMap?.openrouter || seed?.openrouter || { flagship: '', news: '' },
+      opencode: baseMap?.opencode || seed?.opencode || { flagship: '', news: '' },
+      custom: baseMap?.custom || seed?.custom || { flagship: '', news: '' },
+      [provider]: { flagship, news },
+    };
+  };
+
+  const handleModelFieldsChange = (nextFlagship: string, nextNews: string) => {
+    onChangeSettings({
+      ...formSettings,
+      ai_flagship_model: nextFlagship,
+      ai_news_model: nextNews,
+      ai_provider_models: buildUpdatedProviderModelsMap(
+        formSettings.ai_provider_models,
+        activeProvider,
+        nextFlagship,
+        nextNews
+      ),
+    });
+  };
+
+  // Auto-populate Custom provider's model from its live /models catalog if not yet chosen
+  useEffect(() => {
+    if (
+      activeProvider === 'custom' &&
+      !(formSettings.ai_flagship_model || '').trim() &&
+      models.length > 0
+    ) {
+      handleModelFieldsChange(models[0].id, formSettings.ai_news_model || '');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeProvider, models]);
+
   const handleSelectProvider = (nextProvider: AiProviderId) => {
     if (nextProvider === activeProvider) return;
 
-    // Remember outgoing provider's current model values so toggling back restores them exactly
-    providerModelDraftsRef.current[activeProvider] = {
-      flagship: formSettings.ai_flagship_model || '',
-      news: formSettings.ai_news_model || '',
-    };
+    const updatedMap = buildUpdatedProviderModelsMap(
+      formSettings.ai_provider_models,
+      activeProvider,
+      formSettings.ai_flagship_model || '',
+      formSettings.ai_news_model || ''
+    );
 
-    const draftForNext = providerModelDraftsRef.current[nextProvider];
-    const savedForNext = savedSettings.ai_provider_models?.[nextProvider];
+    const remembered =
+      updatedMap[nextProvider]?.flagship || updatedMap[nextProvider]?.news
+        ? updatedMap[nextProvider]
+        : savedSettings.ai_provider_models?.[nextProvider];
     const savedActiveProvider: AiProviderId = savedSettings.ai_provider || 'openrouter';
 
-    let nextFlagship = '';
-    let nextNews = '';
+    let nextFlagship = remembered?.flagship || '';
+    let nextNews = remembered?.news || '';
 
-    if (draftForNext && (draftForNext.flagship || draftForNext.news)) {
-      nextFlagship = draftForNext.flagship;
-      nextNews = draftForNext.news;
-    } else if (savedForNext && (savedForNext.flagship || savedForNext.news)) {
-      nextFlagship = savedForNext.flagship;
-      nextNews = savedForNext.news;
-    } else if (nextProvider === savedActiveProvider) {
-      nextFlagship = savedSettings.ai_flagship_model || '';
-      nextNews = savedSettings.ai_news_model || '';
-    } else if (nextProvider === 'opencode') {
-      nextFlagship = 'glm-5.3-flash';
-      nextNews = '';
-    } else if (nextProvider === 'openrouter') {
-      nextFlagship = formSettings.ai_flagship_model.includes('/')
-        ? formSettings.ai_flagship_model
-        : '';
-      nextNews = '';
-    } else {
-      // Custom provider with no saved model yet: leave blank instead of copying another provider's ID
-      nextFlagship = '';
-      nextNews = '';
+    if (!nextFlagship) {
+      if (nextProvider === savedActiveProvider && savedSettings.ai_flagship_model) {
+        nextFlagship = savedSettings.ai_flagship_model;
+        nextNews = savedSettings.ai_news_model || '';
+      } else if (nextProvider === 'opencode') {
+        nextFlagship = 'glm-5.3-flash';
+      } else if (nextProvider === 'openrouter') {
+        nextFlagship = 'anthropic/claude-opus-4.6';
+      } else {
+        nextFlagship = '';
+      }
     }
 
     setModelSearch('');
@@ -213,6 +240,10 @@ export const AiAdvisorSection: React.FC<AiAdvisorSectionProps> = ({
       clear_ai_custom_api_key: false,
       ai_flagship_model: nextFlagship,
       ai_news_model: nextNews,
+      ai_provider_models: {
+        ...updatedMap,
+        [nextProvider]: { flagship: nextFlagship, news: nextNews },
+      },
     });
   };
 
@@ -503,7 +534,7 @@ export const AiAdvisorSection: React.FC<AiAdvisorSectionProps> = ({
               value={formSettings.ai_flagship_model}
               onFocus={() => setActiveModelTarget('briefing')}
               onChange={(e) =>
-                onChangeSettings({ ...formSettings, ai_flagship_model: e.target.value })
+                handleModelFieldsChange(e.target.value, formSettings.ai_news_model || '')
               }
               placeholder={
                 activeProvider === 'opencode'
@@ -548,7 +579,7 @@ export const AiAdvisorSection: React.FC<AiAdvisorSectionProps> = ({
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
-                      onChangeSettings({ ...formSettings, ai_news_model: '' });
+                      handleModelFieldsChange(formSettings.ai_flagship_model, '');
                     }}
                     className="text-[10px] text-slate-400 hover:text-rose-300 underline"
                   >
@@ -567,7 +598,7 @@ export const AiAdvisorSection: React.FC<AiAdvisorSectionProps> = ({
               value={formSettings.ai_news_model || ''}
               onFocus={() => setActiveModelTarget('news')}
               onChange={(e) =>
-                onChangeSettings({ ...formSettings, ai_news_model: e.target.value })
+                handleModelFieldsChange(formSettings.ai_flagship_model, e.target.value)
               }
               placeholder="Same as Briefing & Chat (default)"
               className={`w-full rounded-lg border bg-slate-950 px-2.5 py-1.5 text-xs font-mono text-emerald-300 placeholder-slate-500 focus:outline-none ${
@@ -648,11 +679,9 @@ export const AiAdvisorSection: React.FC<AiAdvisorSectionProps> = ({
                     key={m.id}
                     type="button"
                     onClick={() =>
-                      onChangeSettings(
-                        activeModelTarget === 'briefing'
-                          ? { ...formSettings, ai_flagship_model: m.id }
-                          : { ...formSettings, ai_news_model: m.id }
-                      )
+                      activeModelTarget === 'briefing'
+                        ? handleModelFieldsChange(m.id, formSettings.ai_news_model || '')
+                        : handleModelFieldsChange(formSettings.ai_flagship_model, m.id)
                     }
                     className={`w-full flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition ${
                       isTargetSelected

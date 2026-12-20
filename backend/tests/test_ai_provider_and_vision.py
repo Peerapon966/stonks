@@ -213,6 +213,26 @@ def test_settings_api_supports_opencode_and_hides_custom_api_key(isolated_env, m
             "news": "my-fast-model",
         }
 
+        # 5b. Historical recovery: if ai_provider_models['openrouter'] was empty after switching to opencode,
+        # get_public_settings() recovers the user's real OpenRouter model from recent digests/sessions!
+        db.save_money_plan_digest(
+            digest_type="on_demand",
+            total_net_worth_thb=100000.0,
+            goal_progress_pct=1.0,
+            runway_months=6.0,
+            markdown_content="test",
+            model_used="nvidia/nemotron-3-ultra-550b-a55b:free",
+            sent_to_line=False,
+        )
+        with db.get_db() as conn:
+            conn.execute(
+                "UPDATE settings SET value_json = ? WHERE key = 'ai_provider_models'",
+                ('{"openrouter":{"flagship":"","news":""},"opencode":{"flagship":"glm-5.3-flash","news":""},"custom":{"flagship":"","news":""}}',),
+            )
+        recovered = db.get_public_settings()["ai_provider_models"]
+        assert recovered["openrouter"]["flagship"] == "nvidia/nemotron-3-ultra-550b-a55b:free"
+        assert recovered["opencode"]["flagship"] == "glm-5.3-flash"
+
         # 6. Clearing OpenCode saved key does NOT affect OpenRouter server key
         cleared = client.put(
             "/api/settings",

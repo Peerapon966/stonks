@@ -121,6 +121,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 }) => {
   const [formSettings, setFormSettings] = useState<AppSettings>(settings);
   const [models, setModels] = useState<OpenRouterModel[]>([]);
+  const [modelsProvider, setModelsProvider] = useState<string>('');
   const [loadingModels, setLoadingModels] = useState(false);
   const [isSavingSettings, setIsSavingSettings] = useState(false);
   const [settingsSavedMsg, setSettingsSavedMsg] = useState<string | null>(null);
@@ -146,6 +147,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     const prov = providerOverride || activeProvider;
     const baseUrl = baseUrlOverride ?? activeCustomBaseUrl;
     setLoadingModels(true);
+    if (modelsProvider && modelsProvider !== prov) {
+      setModels([]);
+      setModelsProvider('');
+    }
     try {
       const res = await api.getOpenRouterModels(
         force,
@@ -153,9 +158,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         prov === 'custom' ? baseUrl : undefined
       );
       setModels(res.models || []);
+      setModelsProvider(res.provider || prov);
     } catch (err) {
       console.error('Failed to load AI models:', err);
       setModels([]);
+      setModelsProvider(prov);
     } finally {
       setLoadingModels(false);
     }
@@ -164,6 +171,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   useEffect(() => {
     if (activeProvider === 'custom' && !VALID_BASE_URL_RE.test(activeCustomBaseUrl)) {
       setModels([]);
+      setModelsProvider('custom');
       return;
     }
     loadModels(false, activeProvider, activeCustomBaseUrl);
@@ -224,7 +232,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     return () => window.removeEventListener('beforeunload', handleBeforeUnload);
   }, [isDirty]);
 
-  const modelIdSet = useMemo(() => new Set(models.map((m) => m.id)), [models]);
+  const modelIdSet = useMemo(
+    () => (modelsProvider === activeProvider ? new Set(models.map((m) => m.id)) : new Set<string>()),
+    [models, modelsProvider, activeProvider]
+  );
 
   const clientValidationErrors = useMemo(() => {
     const errs: Record<string, string> = {};
