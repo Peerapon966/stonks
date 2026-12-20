@@ -127,8 +127,17 @@ def normalize_strategy_tag(raw: Optional[str], required: bool = False) -> str:
     return val
 
 
+VALID_AI_PROVIDERS = ("openrouter", "opencode", "custom")
+AI_PROVIDER_BASE_URLS: Dict[str, str] = {
+    "openrouter": "https://openrouter.ai/api/v1",
+    "opencode": "https://opencode.ai/zen/v1",
+}
+
 # Strictly USER CONFIG stored in SQLite (no system API keys or infrastructure secrets)
 DEFAULT_SETTINGS: Dict[str, Any] = {
+    "ai_provider": "openrouter",  # "openrouter" | "opencode" | "custom"
+    "ai_custom_base_url": "",
+    "ai_custom_api_key": "",
     "ai_flagship_model": "anthropic/claude-opus-4.6",
     "ai_news_model": "",
     "enable_reasoning": True,

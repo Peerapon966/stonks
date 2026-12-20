@@ -60,7 +60,10 @@ LINK_CMD_REGEX = re.compile(r"^LINK[-\s:]+(\d{6})$", re.IGNORECASE)
 
 
 class WebChatRequest(BaseModel):
-    message: str = Field(..., min_length=1, max_length=8000)
+    message: str = Field("", max_length=8000)
+    images: Optional[List[str]] = Field(
+        None, max_length=3, description="Optional base64 image data URIs (max 3) for vision models"
+    )
     session_id: Optional[int] = Field(
         None, description="Optional 7-day session ID to resume on Web; defaults to latest"
     )
@@ -248,6 +251,7 @@ async def web_chat_endpoint(payload: WebChatRequest, request: Request) -> Dict[s
             channel="web",
             is_disconnected_cb=request.is_disconnected,
             request_id=payload.request_id,
+            images=payload.images,
         )
         updated_session = get_session_by_id(target_session_id, channel="web")
         return {

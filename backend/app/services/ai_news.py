@@ -8,13 +8,216 @@ from typing import Any, Dict, List, Optional, Tuple
 import httpx
 
 from app.database import get_settings
+from app.db.constants import AI_PROVIDER_BASE_URLS, VALID_AI_PROVIDERS
 from app.services.ai_prompts import build_news_summary_system_prompt
 
 logger = logging.getLogger(__name__)
 
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
+OPENCODE_BASE_URL = "https://opencode.ai/zen/v1"
 RETRYABLE_HTTP_STATUS_CODES = {408, 429, 500, 502, 503, 504}
 DEFAULT_OPENROUTER_RETRY_DELAYS: Tuple[float, ...] = (3.0, 6.0, 12.0)
+
+MAX_CHAT_IMAGES = 3
+MAX_CHAT_IMAGE_DATA_URI_CHARS = 3_000_000  # ~2.2MB decoded
+VALID_IMAGE_DATA_URI_RE = re.compile(
+    r"^data:image/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\s]+$",
+    re.IGNORECASE,
+)
+
+OPENCODE_FALLBACK_MODELS: List[Dict[str, Any]] = [
+    {
+        "id": "glm-5.3-flash-free",
+        "name": "GLM-5.3-Flash (OpenCode Free Tier)",
+        "context_length": 1000000,
+        "prompt_price_per_m": 0.0,
+        "completion_price_per_m": 0.0,
+        "supports_reasoning": True,
+        "supports_vision": True,
+        "is_priority": True,
+        "created": 100,
+    },
+    {
+        "id": "glm-5.3-flash",
+        "name": "GLM-5.3-Flash (Multimodal Vision)",
+        "context_length": 1000000,
+        "prompt_price_per_m": 0.0,
+        "completion_price_per_m": 0.0,
+        "supports_reasoning": True,
+        "supports_vision": True,
+        "is_priority": True,
+        "created": 99,
+    },
+    {
+        "id": "glm-5.4",
+        "name": "GLM-5.4 (Flagship Reasoning & Vision)",
+        "context_length": 200000,
+        "prompt_price_per_m": 0.0,
+        "completion_price_per_m": 0.0,
+        "supports_reasoning": True,
+        "supports_vision": True,
+        "is_priority": True,
+        "created": 98,
+    },
+    {
+        "id": "glm-5",
+        "name": "GLM-5 (Text & Reasoning)",
+        "context_length": 200000,
+        "prompt_price_per_m": 0.0,
+        "completion_price_per_m": 0.0,
+        "supports_reasoning": True,
+        "supports_vision": False,
+        "is_priority": True,
+        "created": 97,
+    },
+]
+
+
+def resolve_ai_provider_config(
+    settings: Dict[str, Any],
+    app_title: str = "Stonks Portfolio Advisor",
+) -> Dict[str, Any]:
+    """Resolve active OpenAI-compatible AI provider (OpenRouter | OpenCode Zen | Custom)."""
+    raw_provider = str(settings.get("ai_provider") or "openrouter").strip().lower()
+    provider = raw_provider if raw_provider in VALID_AI_PROVIDERS else "openrouter"
+    custom_key = str(settings.get("ai_custom_api_key") or "").strip()
+
+    if provider == "opencode":
+        base_url = AI_PROVIDER_BASE_URLS["opencode"]
+        api_key = custom_key or str(settings.get("opencode_api_key") or "").strip()
+        label = "OpenCode Zen"
+    elif provider == "custom":
+        base_url = str(settings.get("ai_custom_base_url") or "").strip().rstrip("/")
+        if base_url.endswith("/chat/completions"):
+            base_url = base_url[: -len("/chat/completions")].rstrip("/")
+        api_key = (
+            custom_key
+            or str(settings.get("openai_compat_api_key") or "").strip()
+            or str(settings.get("openrouter_api_key") or "").strip()
+        )
+        label = "Custom AI Provider"
+    else:
+        base_url = OPENROUTER_BASE_URL
+        api_key = str(settings.get("openrouter_api_key") or "").strip() or custom_key
+        label = "OpenRouter"
+
+    headers: Dict[str, str] = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+    }
+    if provider == "openrouter":
+        headers["HTTP-Referer"] = "https://stonks.local"
+        headers["X-Title"] = app_title
+
+    return {
+        "provider": provider,
+        "provider_label": label,
+        "base_url": base_url,
+        "api_key": api_key,
+        "headers": headers,
+    }
+
+
+def sanitize_chat_images(images: Optional[List[str]]) -> List[str]:
+    """Validate and cap base64 image data URIs attached to a chat message."""
+    if not images:
+        return []
+    cleaned: List[str] = []
+    for raw in images:
+        if not isinstance(raw, str):
+            continue
+        uri = raw.strip()
+        if not uri:
+            continue
+        if len(uri) > MAX_CHAT_IMAGE_DATA_URI_CHARS:
+            raise ValueError("Attached image is too large (max ~2 MB per image after compression).")
+        if not VALID_IMAGE_DATA_URI_RE.match(uri):
+            raise ValueError("Only PNG, JPEG, WEBP, or GIF image attachments are supported.")
+        cleaned.append(uri)
+        if len(cleaned) >= MAX_CHAT_IMAGES:
+            break
+    return cleaned
+
+
+def build_multimodal_user_content(
+    text: str,
+    images: Optional[List[str]] = None,
+    default_image_prompt: str = "Analyze this attached image in the context of my portfolio and strategy.",
+) -> Any:
+    """Return plain string for text-only turns, or OpenAI multimodal content array when images exist."""
+    valid_images = sanitize_chat_images(images)
+    clean_text = (text or "").strip()
+    if not valid_images:
+        return clean_text
+    parts: List[Dict[str, Any]] = [
+        {"type": "text", "text": clean_text or default_image_prompt}
+    ]
+    for uri in valid_images:
+        parts.append({"type": "image_url", "image_url": {"url": uri}})
+    return parts
+
+
+def maybe_vision_unsupported_message(
+    model_id: str,
+    status_code: int,
+    body_text: str,
+    has_images: bool,
+) -> Optional[str]:
+    """Return a clear user-facing error if the provider rejected an image payload."""
+    if not has_images or status_code not in (400, 404, 415, 422):
+        return None
+    low = (body_text or "").lower()
+    if any(
+        kw in low
+        for kw in (
+            "image",
+            "vision",
+            "multimodal",
+            "image_url",
+            "media",
+            "unsupported content",
+            "input_image",
+        )
+    ):
+        return (
+            f"Your current model (`{model_id}`) does not support image inputs. "
+            "Switch to a vision-capable model (such as `glm-5.3-flash`, `glm-5.4`, Claude, Gemini, or GPT-4o) in Settings."
+        )
+    return None
+
+
+def _detect_supports_vision(mid: str, model_obj: Dict[str, Any]) -> bool:
+    arch = model_obj.get("architecture") or {}
+    in_mods = arch.get("input_modalities")
+    if isinstance(in_mods, list):
+        if any(str(x).lower() == "image" for x in in_mods):
+            return True
+        if in_mods:
+            return False
+    modality = str(arch.get("modality") or "").lower()
+    if "image" in modality:
+        return True
+    low = mid.lower()
+    return any(
+        k in low
+        for k in (
+            "glm-5.3",
+            "glm-5.4",
+            "glm-4.5v",
+            "glm-4v",
+            "claude-3",
+            "claude-4",
+            "claude-opus",
+            "claude-sonnet",
+            "gemini",
+            "gpt-4o",
+            "gpt-5",
+            "qwen-vl",
+            "qwen2.5-vl",
+            "qwen3-vl",
+            "vision",
+        )
+    )
 
 
 async def post_openrouter_chat_with_retry(
@@ -23,12 +226,15 @@ async def post_openrouter_chat_with_retry(
     timeout: Any = 120.0,
     retry_delays: Tuple[float, ...] = DEFAULT_OPENROUTER_RETRY_DELAYS,
     label: str = "OpenRouter",
+    base_url: Optional[str] = None,
+    has_images: bool = False,
 ) -> str:
     """
-    POST to OpenRouter /chat/completions with automatic retries + backoff for transient
-    provider errors (408/429/500/502/503/504, timeouts, network blips, empty responses),
+    POST to an OpenAI-compatible /chat/completions endpoint with automatic retries + backoff
+    for transient provider errors (408/429/500/502/503/504, timeouts, network blips, empty responses),
     plus one-shot stripping of `reasoning` if a model rejects it (400/422).
     """
+    endpoint_base = (base_url or OPENROUTER_BASE_URL).rstrip("/")
     req_payload = dict(payload)
     reasoning_stripped = False
     max_attempts = len(retry_delays) + 1
@@ -39,7 +245,7 @@ async def post_openrouter_chat_with_retry(
         while attempt < max_attempts:
             try:
                 resp = await client.post(
-                    f"{OPENROUTER_BASE_URL}/chat/completions",
+                    f"{endpoint_base}/chat/completions",
                     headers=headers,
                     json=req_payload,
                 )
@@ -54,9 +260,18 @@ async def post_openrouter_chat_with_retry(
 
                 if resp.status_code in RETRYABLE_HTTP_STATUS_CODES:
                     last_exc = RuntimeError(
-                        f"Server error '{resp.status_code}' from OpenRouter: {resp.text[:240]}"
+                        f"Server error '{resp.status_code}' from {label}: {resp.text[:240]}"
                     )
                 else:
+                    if resp.status_code >= 400:
+                        vision_msg = maybe_vision_unsupported_message(
+                            model_id=str(req_payload.get("model") or ""),
+                            status_code=resp.status_code,
+                            body_text=resp.text,
+                            has_images=has_images,
+                        )
+                        if vision_msg:
+                            raise RuntimeError(vision_msg)
                     resp.raise_for_status()
                     data = resp.json()
                     content = (
@@ -67,7 +282,7 @@ async def post_openrouter_chat_with_retry(
                     ).strip()
                     if content:
                         return content
-                    last_exc = RuntimeError(f"Empty {label} response from OpenRouter.")
+                    last_exc = RuntimeError(f"Empty {label} response.")
             except (
                 httpx.TimeoutException,
                 httpx.NetworkError,
@@ -96,17 +311,38 @@ async def post_openrouter_chat_with_retry(
 
     raise last_exc or RuntimeError(f"{label} request failed after {max_attempts} attempts.")
 
-_models_cache: List[Dict[str, Any]] = []
-_models_cache_ts: float = 0.0
+_models_cache_by_key: Dict[str, Tuple[float, List[Dict[str, Any]]]] = {}
 MODELS_CACHE_TTL = 900  # 15 minutes
 
 
-async def fetch_openrouter_models(force_refresh: bool = False) -> List[Dict[str, Any]]:
-    """Fetch live model catalog and $/1M token pricing directly from OpenRouter."""
-    global _models_cache, _models_cache_ts
+async def fetch_openrouter_models(
+    force_refresh: bool = False,
+    provider: Optional[str] = None,
+    base_url: Optional[str] = None,
+    api_key: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """Fetch live model catalog from OpenRouter, OpenCode Zen, or a Custom OpenAI-compatible provider."""
+    eff_provider = (provider or "openrouter").strip().lower()
+    if eff_provider not in VALID_AI_PROVIDERS:
+        eff_provider = "openrouter"
+
+    if eff_provider == "opencode":
+        eff_base = OPENCODE_BASE_URL
+    elif eff_provider == "custom":
+        eff_base = (base_url or "").strip().rstrip("/")
+        if eff_base.endswith("/chat/completions"):
+            eff_base = eff_base[: -len("/chat/completions")].rstrip("/")
+    else:
+        eff_base = OPENROUTER_BASE_URL
+
+    cache_key = f"{eff_provider}|{eff_base}"
     now_ts = time.time()
-    if not force_refresh and _models_cache and (now_ts - _models_cache_ts) < MODELS_CACHE_TTL:
-        return _models_cache
+    cached = _models_cache_by_key.get(cache_key)
+    if not force_refresh and cached and (now_ts - cached[0]) < MODELS_CACHE_TTL:
+        return cached[1]
+
+    if not eff_base:
+        return []
 
     priority_prefixes = (
         "anthropic/claude",
@@ -115,16 +351,26 @@ async def fetch_openrouter_models(force_refresh: bool = False) -> List[Dict[str,
         "openai/o",
         "deepseek/deepseek",
         "x-ai/grok",
+        "z-ai/glm",
+        "glm-",
+        "opencode/glm",
     )
+
+    req_headers: Dict[str, str] = {}
+    if api_key and api_key.strip():
+        req_headers["Authorization"] = f"Bearer {api_key.strip()}"
 
     try:
         async with httpx.AsyncClient(timeout=12.0) as client:
-            resp = await client.get(f"{OPENROUTER_BASE_URL}/models")
+            resp = await client.get(f"{eff_base}/models", headers=req_headers)
             if resp.status_code == 200:
-                raw_models = resp.json().get("data", [])
+                body = resp.json()
+                raw_models = body.get("data", []) if isinstance(body, dict) else (body if isinstance(body, list) else [])
                 parsed: List[Dict[str, Any]] = []
                 for m in raw_models:
-                    mid = m.get("id", "")
+                    if not isinstance(m, dict):
+                        continue
+                    mid = str(m.get("id") or "").strip()
                     if not mid:
                         continue
                     pricing = m.get("pricing") or {}
@@ -141,9 +387,10 @@ async def fetch_openrouter_models(force_refresh: bool = False) -> List[Dict[str,
                         or "include_reasoning" in supported_params
                         or any(
                             k in mid.lower()
-                            for k in ("opus", "sonnet", "gemini", "gpt-5", "gpt-6", "o3", "o4", "r1")
+                            for k in ("opus", "sonnet", "gemini", "gpt-5", "gpt-6", "o3", "o4", "r1", "glm-5", "glm-4.7")
                         )
                     )
+                    supports_vision = _detect_supports_vision(mid, m)
                     is_priority = mid.lower().startswith(priority_prefixes)
 
                     parsed.append(
@@ -154,24 +401,29 @@ async def fetch_openrouter_models(force_refresh: bool = False) -> List[Dict[str,
                             "prompt_price_per_m": prompt_per_m,
                             "completion_price_per_m": comp_per_m,
                             "supports_reasoning": supports_reasoning,
+                            "supports_vision": supports_vision,
                             "is_priority": is_priority,
                             "created": m.get("created") or 0,
                         }
                     )
 
-                parsed.sort(
-                    key=lambda x: (
-                        0 if x["is_priority"] else 1,
-                        -(x["created"] or 0),
+                if parsed:
+                    parsed.sort(
+                        key=lambda x: (
+                            0 if x["is_priority"] else 1,
+                            -(x["created"] or 0),
+                        )
                     )
-                )
-                _models_cache = parsed
-                _models_cache_ts = now_ts
-                return _models_cache
+                    _models_cache_by_key[cache_key] = (now_ts, parsed)
+                    return parsed
     except Exception as exc:
-        logger.warning("Failed to fetch OpenRouter models catalog: %s", exc)
+        logger.warning("Failed to fetch models catalog from %s: %s", eff_base, exc)
 
-    return _models_cache
+    if cached:
+        return cached[1]
+    if eff_provider == "opencode":
+        return list(OPENCODE_FALLBACK_MODELS)
+    return []
 
 
 def extract_json_object(raw_text: str) -> Optional[Dict[str, Any]]:
@@ -387,7 +639,9 @@ async def generate_news_summaries(
         return {"ticker_summaries": [], "model_used": ""}
 
     settings = get_settings()
-    api_key = (settings.get("openrouter_api_key") or "").strip()
+    provider_cfg = resolve_ai_provider_config(settings, app_title="Stonks News Summarizer")
+    api_key = provider_cfg["api_key"]
+    base_url = provider_cfg["base_url"]
     model_id = (
         (settings.get("ai_news_model") or "").strip()
         or (settings.get("ai_flagship_model") or "anthropic/claude-opus-4.6").strip()
@@ -395,7 +649,7 @@ async def generate_news_summaries(
     investor_level = (settings.get("investor_level") or "beginner").strip().lower()
     custom_prompt = (settings.get("custom_advisor_prompt") or "").strip()
 
-    if not api_key:
+    if not api_key or not base_url:
         return {
             "ticker_summaries": build_raw_fallback_news_summaries(
                 tickers, raw_news_by_ticker
@@ -435,33 +689,24 @@ async def generate_news_summaries(
         ],
         "temperature": 0.2,
     }
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type": "application/json",
-        "HTTP-Referer": "https://stonks.local",
-        "X-Title": "Stonks News Summarizer",
-    }
+    headers = provider_cfg["headers"]
 
     try:
-        async with httpx.AsyncClient(timeout=90.0) as client:
-            resp = await client.post(
-                f"{OPENROUTER_BASE_URL}/chat/completions",
-                headers=headers,
-                json=payload,
-            )
-            resp.raise_for_status()
-            data = resp.json()
-            raw_content = (
-                data.get("choices", [{}])[0].get("message", {}).get("content", "")
-            )
-            summaries = parse_news_summaries_ai_response(
-                raw_content=raw_content,
-                tickers=tickers,
-                raw_news_by_ticker=raw_news_by_ticker,
-            )
-            return {"ticker_summaries": summaries, "model_used": model_id}
+        raw_content = await post_openrouter_chat_with_retry(
+            payload=payload,
+            headers=headers,
+            timeout=90.0,
+            label=f"{provider_cfg['provider_label']} news ({model_id})",
+            base_url=base_url,
+        )
+        summaries = parse_news_summaries_ai_response(
+            raw_content=raw_content,
+            tickers=tickers,
+            raw_news_by_ticker=raw_news_by_ticker,
+        )
+        return {"ticker_summaries": summaries, "model_used": model_id}
     except Exception as exc:
-        logger.error("OpenRouter news summarization failed (falling back to raw headlines): %s", exc)
+        logger.error("AI news summarization failed (falling back to raw headlines): %s", exc)
         return {
             "ticker_summaries": build_raw_fallback_news_summaries(
                 tickers, raw_news_by_ticker

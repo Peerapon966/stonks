@@ -138,6 +138,7 @@ export interface CfoChatMessage {
   role: 'user' | 'assistant';
   channel: 'web' | 'line';
   content: string;
+  images?: string[];
   created_at: string;
 }
 

@@ -14,12 +14,16 @@ from app.database import (
 )
 from app.services.ai_news import (
     OPENROUTER_BASE_URL,
+    build_multimodal_user_content,
     build_raw_fallback_news_summaries,
     extract_json_object,
     fetch_openrouter_models,
     generate_news_summaries,
+    maybe_vision_unsupported_message,
     parse_news_summaries_ai_response,
     post_openrouter_chat_with_retry,
+    resolve_ai_provider_config,
+    sanitize_chat_images,
 )
 from app.services.ai_prompts import (
     ACTIONABLE_ADVISOR_RULES,
@@ -144,7 +148,9 @@ async def generate_daily_briefing(
 ) -> Dict[str, Any]:
     """Call the configured Flagship OpenRouter model to produce daily portfolio advice."""
     settings = get_settings()
-    api_key = (settings.get("openrouter_api_key") or "").strip()
+    provider_cfg = resolve_ai_provider_config(settings, app_title="Stonks Portfolio Advisor")
+    api_key = provider_cfg["api_key"]
+    base_url = provider_cfg["base_url"]
     model_id = (settings.get("ai_flagship_model") or "anthropic/claude-opus-4.6").strip()
     enable_reasoning = bool(settings.get("enable_reasoning", True))
     investor_level = (settings.get("investor_level") or "beginner").strip().lower()
@@ -169,7 +175,7 @@ async def generate_daily_briefing(
         discovery_context_markdown=discovery_context_markdown,
     )
 
-    if not api_key:
+    if not api_key or not base_url:
         fallback_summaries = []
         for h in enriched_holdings:
             sym = h["ticker"]
@@ -188,10 +194,9 @@ async def generate_daily_briefing(
                 }
             )
         fallback_advice = (
-            "### ⚙️ OpenRouter API Key Not Configured on Server\n\n"
+            f"### ⚙️ {provider_cfg['provider_label']} API Key Not Configured\n\n"
             "Your live portfolio valuation, technical indicators (`RSI`, `SMA`, `52W range`), and live news references have been aggregated below.\n\n"
-            "AI provider credentials are not configured on the server yet. "
-            "Ask your server administrator to enable AI briefings and chat."
+            "Configure your AI provider credentials in Settings to enable AI briefings and chat."
         )
         return {
             "market_status": "OPEN",
@@ -219,12 +224,7 @@ async def generate_daily_briefing(
     if enable_reasoning:
         payload["reasoning"] = {"effort": "high"}
 
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type": "application/json",
-        "HTTP-Referer": "https://stonks.local",
-        "X-Title": "Stonks Portfolio Advisor",
-    }
+    headers = provider_cfg["headers"]
 
     try:
         raw_content = await post_openrouter_chat_with_retry(
@@ -232,6 +232,7 @@ async def generate_daily_briefing(
             headers=headers,
             timeout=120.0,
             label=f"Daily briefing ({model_id})",
+            base_url=base_url,
         )
         parsed_out = parse_briefing_ai_response(
             raw_content=raw_content,
@@ -303,6 +304,7 @@ async def chat_with_advisor(
     extra_system_instruction: Optional[str] = None,
     mode: str = "chat",
     pre_registered_entry: Optional[ChatExecutionEntry] = None,
+    images: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """Continue conversation from the session's briefing context with FIFO queueing & atomic commit."""
     session = get_session_by_id(session_id)
@@ -310,6 +312,11 @@ async def chat_with_advisor(
         raise ValueError(f"Session {session_id} not found.")
     if not is_session_chat_ready(session):
         raise ValueError("Chat is disabled until a valid AI advice briefing has been generated.")
+
+    valid_images = sanitize_chat_images(images)
+    clean_user_text = (user_message or "").strip()
+    if not clean_user_text and not valid_images:
+        raise ValueError("Message or image attachment is required.")
 
     initial_created_at = session["created_at"]
     session_trading_date = session["trading_date"]
@@ -320,14 +327,17 @@ async def chat_with_advisor(
         )
 
     settings = get_settings()
-    api_key = (settings.get("openrouter_api_key") or "").strip()
-    if not api_key:
+    provider_cfg = resolve_ai_provider_config(settings, app_title="Stonks Portfolio Advisor")
+    if not provider_cfg["api_key"] or not provider_cfg["base_url"]:
         raise RuntimeError(
-            "AI provider credentials are not configured on the server yet."
+            f"{provider_cfg['provider_label']} credentials are not configured yet. Configure them in Settings."
         )
 
-    clean_user_text = user_message.strip()
-    persisted_user_text = (display_user_message or clean_user_text).strip()
+    persisted_user_text = (
+        display_user_message
+        or clean_user_text
+        or ("Attached chart/image" if len(valid_images) == 1 else f"Attached {len(valid_images)} images")
+    ).strip()
 
     if pre_registered_entry is not None:
         entry = pre_registered_entry
@@ -373,10 +383,12 @@ async def chat_with_advisor(
             raise ValueError("Chat is disabled until a valid AI advice briefing has been generated.")
 
         settings = get_settings()
-        api_key = (settings.get("openrouter_api_key") or "").strip()
-        if not api_key:
+        provider_cfg = resolve_ai_provider_config(settings, app_title="Stonks Portfolio Advisor")
+        api_key = provider_cfg["api_key"]
+        base_url = provider_cfg["base_url"]
+        if not api_key or not base_url:
             raise RuntimeError(
-                "AI provider credentials are not configured on the server yet."
+                f"{provider_cfg['provider_label']} credentials are not configured yet. Configure them in Settings."
             )
         model_id = (
             settings.get("ai_flagship_model")
@@ -401,7 +413,13 @@ async def chat_with_advisor(
             runtime_directive = f"{runtime_directive}\n\n{extra_system_instruction.strip()}"
 
         all_msgs = get_session_messages(session_id, include_system=True, channel=channel)
-        llm_messages = [{"role": m["role"], "content": m["content"]} for m in all_msgs]
+        llm_messages: List[Dict[str, Any]] = []
+        for m in all_msgs:
+            msg_text = m["content"]
+            prev_imgs = m.get("images") or []
+            if prev_imgs and m["role"] == "user":
+                msg_text = f"{msg_text}\n[User attached {len(prev_imgs)} image(s) in this earlier turn]"
+            llm_messages.append({"role": m["role"], "content": msg_text})
         existing_sys_prompt = llm_messages[0]["content"] if (llm_messages and llm_messages[0]["role"] == "system") else ""
         finnhub_key = (settings.get("finnhub_api_key") or "").strip()
 
@@ -411,7 +429,13 @@ async def chat_with_advisor(
             )
         else:
             llm_messages.insert(0, {"role": "system", "content": runtime_directive})
-        llm_messages.append({"role": "user", "content": clean_user_text})
+
+        user_content = build_multimodal_user_content(
+            text=clean_user_text,
+            images=valid_images,
+            default_image_prompt="Analyze this attached chart/image in the context of my portfolio and current strategy.",
+        )
+        llm_messages.append({"role": "user", "content": user_content})
 
         payload: Dict[str, Any] = {
             "model": model_id,
@@ -422,17 +446,12 @@ async def chat_with_advisor(
         if enable_reasoning:
             payload["reasoning"] = {"effort": "medium"}
 
-        headers = {
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-            "HTTP-Referer": "https://stonks.local",
-            "X-Title": "Stonks Portfolio Advisor",
-        }
+        headers = provider_cfg["headers"]
 
         async def _stream_openrouter_reply() -> str:
             req_payload = dict(payload)
             # Run live market lookup inside the cancellable task (skipped when httpx.AsyncClient is mocked in isolated unit tests)
-            if mode == "chat" and httpx.AsyncClient is _REAL_HTTPX_ASYNC_CLIENT:
+            if mode == "chat" and clean_user_text and httpx.AsyncClient is _REAL_HTTPX_ASYNC_CLIENT:
                 try:
                     from app.services.market_discovery import build_chat_market_enrichment
 
@@ -457,17 +476,34 @@ async def chat_with_advisor(
                 for attempt in range(2):
                     async with client.stream(
                         "POST",
-                        f"{OPENROUTER_BASE_URL}/chat/completions",
+                        f"{base_url}/chat/completions",
                         headers=headers,
                         json=req_payload,
                     ) as resp:
                         if resp.status_code >= 400 and "reasoning" in req_payload and attempt == 0:
-                            await resp.aread()
+                            body_bytes = await resp.aread()
+                            err_detail = body_bytes.decode("utf-8", errors="ignore")
+                            vision_msg = maybe_vision_unsupported_message(
+                                model_id=model_id,
+                                status_code=resp.status_code,
+                                body_text=err_detail,
+                                has_images=bool(valid_images),
+                            )
+                            if vision_msg:
+                                raise RuntimeError(vision_msg)
                             req_payload.pop("reasoning", None)
                             continue
                         if resp.status_code >= 400:
                             body_bytes = await resp.aread()
                             err_detail = body_bytes.decode("utf-8", errors="ignore")[:300]
+                            vision_msg = maybe_vision_unsupported_message(
+                                model_id=model_id,
+                                status_code=resp.status_code,
+                                body_text=err_detail,
+                                has_images=bool(valid_images),
+                            )
+                            if vision_msg:
+                                raise RuntimeError(vision_msg)
                             raise RuntimeError(f"HTTP {resp.status_code}: {err_detail}")
 
                         content_type = (resp.headers.get("content-type") or "").lower()
@@ -577,6 +613,7 @@ async def chat_with_advisor(
             user_content=persisted_user_text,
             assistant_content=reply_text,
             expected_session_created_at=initial_created_at,
+            user_images=valid_images,
         )
         if not committed:
             raise SessionConflictError(

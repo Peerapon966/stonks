@@ -5,6 +5,7 @@ import {
   ChevronDown,
   Compass,
   History,
+  ImagePlus,
   Loader2,
   Search,
   Send,
@@ -25,6 +26,12 @@ import {
   SessionListItem,
   WebSessionChatState,
 } from '../../api';
+import {
+  appendCompressedImages,
+  extractClipboardImageFiles,
+  MAX_CHAT_IMAGES,
+} from '../../utils/chatImages';
+import { ChatAttachmentStrip, ChatMessageImages } from '../ChatImageTray';
 import { LoadingSpinner } from '../LoadingSpinner';
 import { MarkdownRenderer } from '../MarkdownRenderer';
 
@@ -76,12 +83,16 @@ export const AdvisorBriefingCard: React.FC<AdvisorBriefingCardProps> = ({
   const [isSearching, setIsSearching] = useState(false);
 
   const [chatInput, setChatInput] = useState('');
+  const [attachedImages, setAttachedImages] = useState<string[]>([]);
   const [pendingUserMessage, setPendingUserMessage] = useState<string | null>(null);
+  const [pendingUserImages, setPendingUserImages] = useState<string[]>([]);
   const [isSendingChat, setIsSendingChat] = useState(false);
   const [isScoutingIdeas, setIsScoutingIdeas] = useState(false);
   const [activeChatReqId, setActiveChatReqId] = useState<string | null>(null);
   const [deletingMsgId, setDeletingMsgId] = useState<number | null>(null);
   const [chatError, setChatError] = useState<string | null>(null);
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const abortControllerRef = useRef<AbortController | null>(null);
   const activeChatRequestIdRef = useRef<string | null>(null);
@@ -208,9 +219,30 @@ export const AdvisorBriefingCard: React.FC<AdvisorBriefingCardProps> = ({
     }
   };
 
-  const submitChatText = async (rawText: string, restoreInputOnFail = true) => {
+  const handleAttachFiles = async (files: FileList | File[] | null) => {
+    const { images, warning } = await appendCompressedImages(attachedImages, files);
+    setAttachedImages(images);
+    if (warning) setChatError(warning);
+  };
+
+  const handlePasteImages = async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const pasted = extractClipboardImageFiles(e.clipboardData);
+    if (pasted.length > 0) {
+      e.preventDefault();
+      await handleAttachFiles(pasted);
+    }
+  };
+
+  const submitChatText = async (
+    rawText: string,
+    restoreInputOnFail = true,
+    rawImages: string[] = []
+  ) => {
     const text = rawText.trim();
-    if (!text || isSendingChat || !chatReady || !activeSession) return;
+    const imagesToSend = rawImages;
+    if ((!text && imagesToSend.length === 0) || isSendingChat || !chatReady || !activeSession) {
+      return;
+    }
 
     const controller = new AbortController();
     const reqId =
@@ -222,8 +254,17 @@ export const AdvisorBriefingCard: React.FC<AdvisorBriefingCardProps> = ({
     setActiveChatReqId(reqId);
     userCancelledChatRef.current = false;
 
-    if (restoreInputOnFail) setChatInput('');
-    setPendingUserMessage(text);
+    if (restoreInputOnFail) {
+      setChatInput('');
+      setAttachedImages([]);
+    }
+    setPendingUserMessage(
+      text ||
+        (imagesToSend.length === 1
+          ? 'Attached chart/image'
+          : `Attached ${imagesToSend.length} images`)
+    );
+    setPendingUserImages(imagesToSend);
     setChatError(null);
     setIsSendingChat(true);
 
@@ -232,8 +273,15 @@ export const AdvisorBriefingCard: React.FC<AdvisorBriefingCardProps> = ({
     }, 50);
 
     try {
-      const res = await api.sendChatMessage(text, activeSession.id, controller.signal, reqId);
+      const res = await api.sendChatMessage(
+        text,
+        activeSession.id,
+        controller.signal,
+        reqId,
+        imagesToSend
+      );
       setPendingUserMessage(null);
+      setPendingUserImages([]);
       setActiveSession(res.session);
       onSessionUpdated(res.session);
       setTimeout(() => {
@@ -241,7 +289,11 @@ export const AdvisorBriefingCard: React.FC<AdvisorBriefingCardProps> = ({
       }, 80);
     } catch (err: unknown) {
       setPendingUserMessage(null);
-      if (restoreInputOnFail) setChatInput(text);
+      setPendingUserImages([]);
+      if (restoreInputOnFail) {
+        setChatInput(text);
+        setAttachedImages(imagesToSend);
+      }
       const isAbort =
         userCancelledChatRef.current ||
         controller.signal.aborted ||
@@ -267,7 +319,7 @@ export const AdvisorBriefingCard: React.FC<AdvisorBriefingCardProps> = ({
 
   const handleSendChat = async (e: React.FormEvent) => {
     e.preventDefault();
-    await submitChatText(chatInput, true);
+    await submitChatText(chatInput, true, attachedImages);
   };
 
   const handleScoutIdeas = async (focus: ScoutFocus = 'all') => {
@@ -670,6 +722,7 @@ export const AdvisorBriefingCard: React.FC<AdvisorBriefingCardProps> = ({
                     </button>
                   </div>
                 </div>
+                {msg.role === 'user' && <ChatMessageImages images={msg.images} />}
                 {msg.role === 'assistant' ? (
                   <MarkdownRenderer content={msg.content} />
                 ) : (
@@ -697,6 +750,7 @@ export const AdvisorBriefingCard: React.FC<AdvisorBriefingCardProps> = ({
                       : 'You (Sending...)'}
                   </span>
                 </div>
+                <ChatMessageImages images={pendingUserImages} />
                 <p className="select-text whitespace-pre-wrap opacity-85">
                   {pendingUserMessage}
                 </p>
@@ -810,12 +864,31 @@ export const AdvisorBriefingCard: React.FC<AdvisorBriefingCardProps> = ({
             </button>
           </div>
         )}
-        <div className="flex items-end gap-2">
+        <ChatAttachmentStrip
+          images={attachedImages}
+          disabled={!chatReady || isSendingChat || isBriefingOnCurrentView}
+          onRemove={(idx) =>
+            setAttachedImages((prev) => prev.filter((_, i) => i !== idx))
+          }
+        />
+        <div className="rounded-xl border border-slate-700/80 bg-slate-900 focus-within:border-emerald-500 transition overflow-hidden">
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/png,image/jpeg,image/webp,image/gif"
+            multiple
+            className="hidden"
+            onChange={(e) => {
+              void handleAttachFiles(e.target.files);
+              e.target.value = '';
+            }}
+          />
           <textarea
             rows={2}
             disabled={!chatReady || isSendingChat || isBriefingOnCurrentView}
             value={chatInput}
             onChange={(e) => setChatInput(e.target.value)}
+            onPaste={(e) => void handlePasteImages(e)}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
@@ -824,31 +897,54 @@ export const AdvisorBriefingCard: React.FC<AdvisorBriefingCardProps> = ({
             }}
             placeholder={
               chatReady
-                ? 'Ask how to diversify, explore VOO alternatives & new long-term stocks, or ask about any ticker... (Enter to send)'
+                ? 'Ask about any stock, how to diversify, or paste a TradingView chart screenshot... (Enter to send)'
                 : 'Chat is locked until daily AI advice has been generated.'
             }
-            className="flex-1 resize-none rounded-xl border border-slate-700/80 bg-slate-900 px-3 py-2 text-xs sm:text-sm text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+            className="block w-full resize-none bg-transparent px-3 pt-2.5 pb-1.5 text-xs sm:text-sm text-white placeholder-slate-500 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
           />
-          {isSendingChat ? (
+          <div className="flex items-center justify-between gap-2 border-t border-slate-800/80 px-2.5 py-1.5">
             <button
               type="button"
-              onClick={handleCancelChat}
-              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-rose-500 text-white hover:bg-rose-400 transition"
-              title="Cancel"
-              aria-label="Cancel"
+              disabled={
+                !chatReady ||
+                isSendingChat ||
+                isBriefingOnCurrentView ||
+                attachedImages.length >= MAX_CHAT_IMAGES
+              }
+              onClick={() => fileInputRef.current?.click()}
+              title="Attach chart screenshot or image (or paste with Ctrl+V)"
+              className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold text-slate-300 hover:bg-slate-800 hover:text-emerald-300 disabled:opacity-35 disabled:cursor-not-allowed transition"
             >
-              <Square className="h-3.5 w-3.5 fill-current" />
+              <ImagePlus className="h-3.5 w-3.5 shrink-0" />
+              <span>
+                {attachedImages.length > 0
+                  ? `Image (${attachedImages.length}/${MAX_CHAT_IMAGES})`
+                  : 'Image'}
+              </span>
             </button>
-          ) : (
-            <button
-              type="submit"
-              disabled={!chatReady || !chatInput.trim()}
-              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-500 text-slate-950 hover:bg-emerald-400 disabled:opacity-35 disabled:cursor-not-allowed transition"
-              title={chatReady ? 'Send message' : 'Generate AI advice first to enable chat'}
-            >
-              <Send className="h-4 w-4" />
-            </button>
-          )}
+            {isSendingChat ? (
+              <button
+                type="button"
+                onClick={handleCancelChat}
+                className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg bg-rose-500 px-3.5 text-xs font-bold text-white hover:bg-rose-400 transition"
+                title="Cancel"
+                aria-label="Cancel"
+              >
+                <Square className="h-3 w-3 fill-current" />
+                <span>Stop</span>
+              </button>
+            ) : (
+              <button
+                type="submit"
+                disabled={!chatReady || (!chatInput.trim() && attachedImages.length === 0)}
+                className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 text-xs font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-35 disabled:cursor-not-allowed transition"
+                title={chatReady ? 'Send message' : 'Generate AI advice first to enable chat'}
+              >
+                <span>Send</span>
+                <Send className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
         </div>
       </form>
     </div>

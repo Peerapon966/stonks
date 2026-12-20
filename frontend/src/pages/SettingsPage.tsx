@@ -23,12 +23,17 @@ import { ScheduleSection } from './settings/ScheduleSection';
 import { SecurityAlertsSection } from './settings/SecurityAlertsSection';
 
 const MODEL_ID_FORMAT_RE = /^[a-zA-Z0-9._-]+\/[a-zA-Z0-9._:@/-]+$/;
+const FLEX_MODEL_ID_FORMAT_RE = /^[a-zA-Z0-9._:@/-]+$/;
+const VALID_BASE_URL_RE = /^https?:\/\/[^\s/$.?#].[^\s]*$/i;
 const LINE_USER_ID_RE = /^U[0-9a-fA-F]{32}$/;
 const MAX_CUSTOM_PROMPT_LEN = 4000;
 
 export type SettingsSectionId = 'ai' | 'channels' | 'general' | 'security';
 
 const FIELD_TO_SECTION: Record<string, SettingsSectionId> = {
+  ai_provider: 'ai',
+  ai_custom_base_url: 'ai',
+  ai_custom_api_key: 'ai',
   ai_flagship_model: 'ai',
   ai_news_model: 'ai',
   enable_reasoning: 'ai',
@@ -130,24 +135,45 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     setServerFieldErrors({});
   }, [formSettings]);
 
-  const loadModels = async (force = false) => {
+  const activeProvider = formSettings.ai_provider || 'openrouter';
+  const activeCustomBaseUrl = (formSettings.ai_custom_base_url || '').trim();
+
+  const loadModels = async (
+    force = false,
+    providerOverride?: string,
+    baseUrlOverride?: string
+  ) => {
+    const prov = providerOverride || activeProvider;
+    const baseUrl = baseUrlOverride ?? activeCustomBaseUrl;
     setLoadingModels(true);
     try {
-      const res = await api.getOpenRouterModels(force);
+      const res = await api.getOpenRouterModels(
+        force,
+        prov,
+        prov === 'custom' ? baseUrl : undefined
+      );
       setModels(res.models || []);
     } catch (err) {
-      console.error('Failed to load OpenRouter models:', err);
+      console.error('Failed to load AI models:', err);
+      setModels([]);
     } finally {
       setLoadingModels(false);
     }
   };
 
   useEffect(() => {
-    loadModels(false);
-  }, []);
+    if (activeProvider === 'custom' && !VALID_BASE_URL_RE.test(activeCustomBaseUrl)) {
+      setModels([]);
+      return;
+    }
+    loadModels(false, activeProvider, activeCustomBaseUrl);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeProvider]);
 
   const hasUnsavedConfigChanges = useMemo(() => {
     const scalarKeys: (keyof AppSettings)[] = [
+      'ai_provider',
+      'ai_custom_base_url',
       'ai_flagship_model',
       'ai_news_model',
       'enable_reasoning',
@@ -163,7 +189,12 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       'money_plan_weekly_minute',
       'money_plan_timezone',
     ];
-    const scalarChanged = scalarKeys.some((k) => formSettings[k] !== settings[k]);
+    const scalarChanged = scalarKeys.some(
+      (k) => (formSettings[k] ?? '') !== (settings[k] ?? '')
+    );
+    const keyChanged =
+      Boolean((formSettings.ai_custom_api_key || '').trim()) ||
+      Boolean(formSettings.clear_ai_custom_api_key);
     const evChanged =
       JSON.stringify([...(formSettings.subscribed_events || [])].sort()) !==
       JSON.stringify([...(settings.subscribed_events || [])].sort());
@@ -173,7 +204,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     const mktChanged =
       JSON.stringify(formSettings.market_schedules || {}) !==
       JSON.stringify(settings.market_schedules || {});
-    return scalarChanged || evChanged || chChanged || mktChanged;
+    return scalarChanged || keyChanged || evChanged || chChanged || mktChanged;
   }, [formSettings, settings]);
 
   const isDirty = hasUnsavedConfigChanges;
@@ -197,23 +228,40 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
   const clientValidationErrors = useMemo(() => {
     const errs: Record<string, string> = {};
+    const prov = formSettings.ai_provider || 'openrouter';
+    const isOpenRouter = prov === 'openrouter';
+    const modelRe = isOpenRouter ? MODEL_ID_FORMAT_RE : FLEX_MODEL_ID_FORMAT_RE;
+
+    const customUrl = (formSettings.ai_custom_base_url || '').trim();
+    if (prov === 'custom') {
+      if (!customUrl) {
+        errs.ai_custom_base_url =
+          'Base URL is required for a Custom OpenAI-compatible provider (e.g. https://api.example.com/v1).';
+      } else if (!VALID_BASE_URL_RE.test(customUrl)) {
+        errs.ai_custom_base_url = 'Base URL must start with https:// or http://.';
+      }
+    } else if (customUrl && !VALID_BASE_URL_RE.test(customUrl)) {
+      errs.ai_custom_base_url = 'Base URL must start with https:// or http://.';
+    }
 
     const flagship = (formSettings.ai_flagship_model || '').trim();
     if (!flagship) {
       errs.ai_flagship_model = 'Briefing & Chat model ID is required.';
-    } else if (!MODEL_ID_FORMAT_RE.test(flagship)) {
-      errs.ai_flagship_model =
-        "Invalid model ID format (expected 'provider/model-name', e.g. 'anthropic/claude-opus-4.6').";
-    } else if (modelIdSet.size > 0 && !modelIdSet.has(flagship)) {
+    } else if (!modelRe.test(flagship)) {
+      errs.ai_flagship_model = isOpenRouter
+        ? "Invalid model ID format (expected 'provider/model-name', e.g. 'anthropic/claude-opus-4.6')."
+        : 'Invalid model ID format (letters, numbers, ".", "_", "-", ":", "/", "@" only).';
+    } else if (isOpenRouter && modelIdSet.size > 0 && !modelIdSet.has(flagship)) {
       errs.ai_flagship_model = `Model '${flagship}' was not found in OpenRouter's live catalog.`;
     }
 
     const newsModel = (formSettings.ai_news_model || '').trim();
     if (newsModel) {
-      if (!MODEL_ID_FORMAT_RE.test(newsModel)) {
-        errs.ai_news_model =
-          "Invalid model ID format (expected 'provider/model-name', or leave blank to reuse Briefing model).";
-      } else if (modelIdSet.size > 0 && !modelIdSet.has(newsModel)) {
+      if (!modelRe.test(newsModel)) {
+        errs.ai_news_model = isOpenRouter
+          ? "Invalid model ID format (expected 'provider/model-name', or leave blank to reuse Briefing model)."
+          : 'Invalid model ID format (or leave blank to reuse Briefing model).';
+      } else if (isOpenRouter && modelIdSet.size > 0 && !modelIdSet.has(newsModel)) {
         errs.ai_news_model = `Model '${newsModel}' was not found in OpenRouter's live catalog.`;
       }
     }
@@ -277,7 +325,14 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     setSettingsSavedMsg(null);
     setServerFieldErrors({});
     try {
-      const res = await api.updateSettings(formSettings);
+      const payloadToSave: Partial<AppSettings> = { ...formSettings };
+      if (!payloadToSave.ai_custom_api_key?.trim()) {
+        delete payloadToSave.ai_custom_api_key;
+      }
+      if (!payloadToSave.clear_ai_custom_api_key) {
+        delete payloadToSave.clear_ai_custom_api_key;
+      }
+      const res = await api.updateSettings(payloadToSave);
       onSettingsChanged(
         res.settings,
         res.scheduler,
@@ -414,7 +469,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               coreSystemPrompt={coreSystemPrompt}
               validationErrors={validationErrors}
               onChangeSettings={setFormSettings}
-              onRefreshModels={() => loadModels(true)}
+              onRefreshModels={() =>
+                loadModels(true, activeProvider, activeCustomBaseUrl)
+              }
               onSubmit={handleSaveSettings}
             />
           )}

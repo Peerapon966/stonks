@@ -210,7 +210,11 @@ def _format_session_row(
 
 
 def purge_stale_no_key_sessions() -> int:
-    if not get_env_var("OPENROUTER_API_KEY"):
+    if not (
+        get_env_var("OPENROUTER_API_KEY")
+        or get_env_var("OPENCODE_API_KEY")
+        or get_env_var("OPENAI_COMPAT_API_KEY")
+    ):
         return 0
     with get_db() as conn:
         cur = conn.execute(
@@ -306,6 +310,17 @@ def list_recent_sessions(days: int = 7, max_sessions: int = 7) -> List[Dict[str,
         return results
 
 
+def _format_chat_row(row: sqlite3.Row) -> Dict[str, Any]:
+    d = dict(row)
+    raw_imgs = d.pop("images_json", "[]")
+    try:
+        imgs = json.loads(raw_imgs or "[]")
+        d["images"] = [str(x) for x in imgs if isinstance(x, str)] if isinstance(imgs, list) else []
+    except Exception:
+        d["images"] = []
+    return d
+
+
 def get_session_messages(
     session_id: int, include_system: bool = False, channel: str = "web"
 ) -> List[Dict[str, Any]]:
@@ -313,7 +328,7 @@ def get_session_messages(
         if include_system:
             rows = conn.execute(
                 """
-                SELECT id, session_id, role, channel, content, created_at
+                SELECT id, session_id, role, channel, content, images_json, created_at
                 FROM chat_messages
                 WHERE session_id = ? AND (role = 'system' OR channel = ?)
                 ORDER BY id ASC
@@ -323,35 +338,40 @@ def get_session_messages(
         else:
             rows = conn.execute(
                 """
-                SELECT id, session_id, role, channel, content, created_at
+                SELECT id, session_id, role, channel, content, images_json, created_at
                 FROM chat_messages
                 WHERE session_id = ? AND role != 'system' AND channel = ?
                 ORDER BY id ASC
                 """,
                 (session_id, channel),
             ).fetchall()
-        return [dict(r) for r in rows]
+        return [_format_chat_row(r) for r in rows]
 
 
 def add_chat_message(
-    session_id: int, role: str, channel: str, content: str
+    session_id: int,
+    role: str,
+    channel: str,
+    content: str,
+    images: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     ts = now_iso()
+    imgs_json = json.dumps(images or [])
     with get_db() as conn:
         cur = conn.execute(
             """
-            INSERT INTO chat_messages (session_id, role, channel, content, created_at)
-            VALUES (?, ?, ?, ?, ?)
+            INSERT INTO chat_messages (session_id, role, channel, content, images_json, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
             """,
-            (session_id, role, channel, content, ts),
+            (session_id, role, channel, content, imgs_json, ts),
         )
         msg_id = cur.lastrowid
         row = conn.execute(
-            "SELECT id, session_id, role, channel, content, created_at "
+            "SELECT id, session_id, role, channel, content, images_json, created_at "
             "FROM chat_messages WHERE id = ?",
             (msg_id,),
         ).fetchone()
-        return dict(row)
+        return _format_chat_row(row)
 
 
 def add_chat_turn_atomic(
@@ -360,9 +380,11 @@ def add_chat_turn_atomic(
     user_content: str,
     assistant_content: str,
     expected_session_created_at: str,
+    user_images: Optional[List[str]] = None,
 ) -> Optional[Dict[str, Dict[str, Any]]]:
     ts_user = now_iso()
     ts_assistant = now_iso()
+    imgs_json = json.dumps(user_images or [])
     with get_db() as conn:
         row = conn.execute(
             "SELECT created_at FROM daily_sessions WHERE id = ?",
@@ -373,31 +395,34 @@ def add_chat_turn_atomic(
 
         cur_u = conn.execute(
             """
-            INSERT INTO chat_messages (session_id, role, channel, content, created_at)
-            VALUES (?, 'user', ?, ?, ?)
+            INSERT INTO chat_messages (session_id, role, channel, content, images_json, created_at)
+            VALUES (?, 'user', ?, ?, ?, ?)
             """,
-            (session_id, channel, user_content, ts_user),
+            (session_id, channel, user_content, imgs_json, ts_user),
         )
         u_id = cur_u.lastrowid
         cur_a = conn.execute(
             """
-            INSERT INTO chat_messages (session_id, role, channel, content, created_at)
-            VALUES (?, 'assistant', ?, ?, ?)
+            INSERT INTO chat_messages (session_id, role, channel, content, images_json, created_at)
+            VALUES (?, 'assistant', ?, ?, '[]', ?)
             """,
             (session_id, channel, assistant_content, ts_assistant),
         )
         a_id = cur_a.lastrowid
         u_row = conn.execute(
-            "SELECT id, session_id, role, channel, content, created_at "
+            "SELECT id, session_id, role, channel, content, images_json, created_at "
             "FROM chat_messages WHERE id = ?",
             (u_id,),
         ).fetchone()
         a_row = conn.execute(
-            "SELECT id, session_id, role, channel, content, created_at "
+            "SELECT id, session_id, role, channel, content, images_json, created_at "
             "FROM chat_messages WHERE id = ?",
             (a_id,),
         ).fetchone()
-        return {"user_message": dict(u_row), "assistant_message": dict(a_row)}
+        return {
+            "user_message": _format_chat_row(u_row),
+            "assistant_message": _format_chat_row(a_row),
+        }
 
 
 def delete_chat_turn(

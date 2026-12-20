@@ -31,6 +31,7 @@ export const LifePhasesCard: React.FC<LifePhasesCardProps> = ({
 }) => {
   const fxRate = data.fx.rate || 34.5;
   const { profile, trajectory, milestones = [] } = data;
+  const targetGoalLabel = formatCompactThbMoney(profile.target_net_worth_thb, currency, fxRate);
   const [phases, setPhases] = useState<LifePhase[]>(profile.life_phases || []);
   const [dirty, setDirty] = useState(false);
 
@@ -59,13 +60,15 @@ export const LifePhasesCard: React.FC<LifePhasesCardProps> = ({
     setDirty(true);
   };
 
-  const loadSamplePathTo40M = () => {
+  const loadSampleRoadmap = () => {
     const a0 = profile.current_age;
     const aT = profile.target_age;
     const span = Math.max(4, aT - a0);
     const p1End = Math.min(aT, a0 + Math.max(1, Math.floor(span * 0.2)));
     const p2End = Math.min(aT, p1End + Math.max(2, Math.floor(span * 0.25)));
     const p3End = Math.min(aT, p2End + Math.max(2, Math.floor(span * 0.3)));
+    const goalScale = Math.max(0.4, Math.min(4.0, profile.target_net_worth_thb / 40_000_000));
+    const roundStep = (val: number, step = 5000) => Math.max(step, Math.round(val / step) * step);
 
     const sample: LifePhase[] = [
       {
@@ -82,8 +85,8 @@ export const LifePhasesCard: React.FC<LifePhasesCardProps> = ({
         label: 'Career Jump / Senior',
         start_age: Math.min(aT, p1End + 1),
         end_age: p2End,
-        monthly_dca_thb: 80000,
-        annual_bonus_thb: 150000,
+        monthly_dca_thb: roundStep(80000 * goalScale),
+        annual_bonus_thb: roundStep(150000 * goalScale, 25000),
         notes: 'Job hop or remote USD role + active swing sleeve',
       },
       {
@@ -91,17 +94,17 @@ export const LifePhasesCard: React.FC<LifePhasesCardProps> = ({
         label: 'Lead + Side Income',
         start_age: Math.min(aT, p2End + 1),
         end_age: p3End,
-        monthly_dca_thb: 180000,
-        annual_bonus_thb: 400000,
+        monthly_dca_thb: roundStep(180000 * goalScale),
+        annual_bonus_thb: roundStep(400000 * goalScale, 25000),
         notes: 'High-income role + consulting/SaaS/business cashflow',
       },
       {
         id: 'p4',
-        label: 'Scale to ฿40M',
+        label: `Scale to ${targetGoalLabel}`,
         start_age: Math.min(aT, p3End + 1),
         end_age: aT,
-        monthly_dca_thb: 320000,
-        annual_bonus_thb: 800000,
+        monthly_dca_thb: roundStep(320000 * goalScale),
+        annual_bonus_thb: roundStep(800000 * goalScale, 50000),
         notes: 'Peak earning + compounding takes over',
       },
     ];
@@ -202,7 +205,7 @@ export const LifePhasesCard: React.FC<LifePhasesCardProps> = ({
               </h3>
             </div>
             <p className="mt-0.5 text-xs text-slate-400">
-              Flat salaries rarely hit ฿40M — map out your career jumps, remote USD roles, or side-income phases so the trajectory graph reflects your real plan.
+              Flat salaries rarely hit {targetGoalLabel} — map out your career jumps, remote USD roles, or side-income phases so the trajectory graph reflects your real plan.
             </p>
           </div>
 
@@ -210,11 +213,11 @@ export const LifePhasesCard: React.FC<LifePhasesCardProps> = ({
             {phases.length === 0 && (
               <button
                 type="button"
-                onClick={loadSamplePathTo40M}
+                onClick={loadSampleRoadmap}
                 className="inline-flex items-center gap-1.5 rounded-xl border border-sky-500/40 bg-sky-500/15 px-3 py-1.5 text-xs font-bold text-sky-300 hover:bg-sky-500/25 transition"
               >
                 <Sparkles className="h-3.5 w-3.5" />
-                <span>Load Sample ฿40M Roadmap</span>
+                <span>Load Sample {targetGoalLabel} Roadmap</span>
               </button>
             )}
             <button
@@ -231,7 +234,7 @@ export const LifePhasesCard: React.FC<LifePhasesCardProps> = ({
         {phases.length === 0 ? (
           <div className="mt-3 rounded-xl border border-dashed border-slate-800 bg-slate-950/50 p-4 text-xs text-slate-400">
             Currently using flat monthly DCA + {profile.annual_income_growth_pct}%/yr growth. Click{' '}
-            <strong className="text-sky-300">Load Sample ฿40M Roadmap</strong> or{' '}
+            <strong className="text-sky-300">Load Sample {targetGoalLabel} Roadmap</strong> or{' '}
             <strong className="text-slate-200">Add Phase</strong> to model career jumps &amp; side income, or ask your Co-Pilot on the right to design one with you!
           </div>
         ) : (
