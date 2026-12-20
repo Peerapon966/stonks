@@ -1,6 +1,8 @@
 import copy
 import json
-from typing import Any, Dict
+import re
+import sqlite3
+from typing import Any, Dict, Optional
 
 from app.db.connection import get_db, get_env_var
 from app.db.constants import (
@@ -8,6 +10,46 @@ from app.db.constants import (
     VALID_AI_PROVIDERS,
     normalize_market_schedules,
 )
+
+_OPENROUTER_MODEL_RE = re.compile(r"^[a-zA-Z0-9._-]+/[a-zA-Z0-9._:@/-]+$")
+_NON_SLASH_MODEL_RE = re.compile(r"^[a-zA-Z0-9._:@-]+$")
+_NON_MODEL_MARKERS = ("no api key", "quantitative-", "raw headlines")
+
+
+def _clean_recorded_model_id(raw: Any) -> str:
+    txt = str(raw or "").strip()
+    for suffix in (" (error)", " (fallback)"):
+        if txt.lower().endswith(suffix):
+            txt = txt[: -len(suffix)].strip()
+    low = txt.lower()
+    if not txt or any(m in low for m in _NON_MODEL_MARKERS):
+        return ""
+    return txt
+
+
+def _infer_historical_provider_models(conn: sqlite3.Connection) -> Dict[str, str]:
+    """Recover the user's most recently used OpenRouter / OpenCode model IDs from DB history."""
+    found: Dict[str, str] = {"openrouter": "", "opencode": ""}
+    queries = [
+        "SELECT model_used FROM money_plan_digests ORDER BY id DESC LIMIT 15",
+        "SELECT model_used FROM daily_sessions ORDER BY id DESC LIMIT 15",
+        "SELECT model_used FROM ticker_news_snapshots ORDER BY updated_at DESC LIMIT 15",
+    ]
+    for sql in queries:
+        try:
+            for row in conn.execute(sql).fetchall():
+                mid = _clean_recorded_model_id(row["model_used"])
+                if not mid:
+                    continue
+                if not found["openrouter"] and _OPENROUTER_MODEL_RE.match(mid):
+                    found["openrouter"] = mid
+                elif not found["opencode"] and "/" not in mid and _NON_SLASH_MODEL_RE.match(mid):
+                    found["opencode"] = mid
+                if found["openrouter"] and found["opencode"]:
+                    return found
+        except Exception:
+            continue
+    return found
 
 
 def _normalize_ai_provider(raw: Any) -> str:
@@ -41,6 +83,7 @@ def _normalize_provider_models(
     provider: str,
     current_flagship: str,
     current_news: str,
+    historical: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Dict[str, str]]:
     models: Dict[str, Dict[str, str]] = {
         p: {"flagship": "", "news": ""} for p in VALID_AI_PROVIDERS
@@ -60,11 +103,21 @@ def _normalize_provider_models(
         models[provider]["flagship"] = clean_flagship
     if clean_news and not models[provider]["news"]:
         models[provider]["news"] = clean_news
+
+    hist = historical or {}
+    if not models["openrouter"]["flagship"]:
+        models["openrouter"]["flagship"] = (
+            hist.get("openrouter")
+            or str(DEFAULT_SETTINGS.get("ai_flagship_model") or "anthropic/claude-opus-4.6")
+        )
+    if not models["opencode"]["flagship"]:
+        models["opencode"]["flagship"] = hist.get("opencode") or "glm-5.3-flash"
     return models
 
 
 def get_settings(include_raw_secrets: bool = True) -> Dict[str, Any]:
     result = copy.deepcopy(DEFAULT_SETTINGS)
+    historical_models: Dict[str, str] = {"openrouter": "", "opencode": ""}
     with get_db() as conn:
         rows = conn.execute("SELECT key, value_json FROM settings").fetchall()
         for row in rows:
@@ -74,6 +127,7 @@ def get_settings(include_raw_secrets: bool = True) -> Dict[str, Any]:
                 result[row["key"]] = json.loads(row["value_json"])
             except Exception:
                 result[row["key"]] = row["value_json"]
+        historical_models = _infer_historical_provider_models(conn)
 
     provider = _normalize_ai_provider(result.get("ai_provider"))
     result["ai_provider"] = provider
@@ -87,6 +141,7 @@ def get_settings(include_raw_secrets: bool = True) -> Dict[str, Any]:
         provider,
         str(result.get("ai_flagship_model") or ""),
         str(result.get("ai_news_model") or ""),
+        historical=historical_models,
     )
 
     result["market_schedules"] = normalize_market_schedules(
@@ -167,6 +222,17 @@ def update_settings(updates: Dict[str, Any]) -> Dict[str, Any]:
         provider_models[prev_provider]["news"] = str(current.get("ai_news_model") or "").strip()
 
     models_dirty = False
+    incoming_pm = updates.get("ai_provider_models")
+    if isinstance(incoming_pm, dict):
+        for p in VALID_AI_PROVIDERS:
+            entry = incoming_pm.get(p)
+            if isinstance(entry, dict):
+                f_val = str(entry.get("flagship") or "").strip()
+                n_val = str(entry.get("news") or "").strip()
+                if f_val or n_val:
+                    provider_models[p] = {"flagship": f_val, "news": n_val}
+                    models_dirty = True
+
     if "ai_flagship_model" in updates or "ai_news_model" in updates or "ai_provider" in updates:
         eff_flagship = str(
             updates.get("ai_flagship_model", current.get("ai_flagship_model")) or ""
