@@ -419,6 +419,20 @@ export const api = {
     );
   },
 
+  testAiProvider: (payload: {
+    ai_provider: string;
+    ai_custom_base_url?: string;
+    ai_custom_api_key?: string;
+    ai_flagship_model?: string;
+  }) =>
+    requestJson<{ ok: boolean; message?: string; error?: string; field?: string }>(
+      '/api/settings/test-ai',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
   testPluginNotification: (pluginId: string) =>
     requestJson<{ ok: boolean; error?: string }>(
       `/api/settings/plugins/${encodeURIComponent(pluginId)}/test`,

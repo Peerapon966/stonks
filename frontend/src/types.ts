@@ -430,12 +430,19 @@ export interface AuthSessionItem {
 export type InvestorLevel = 'beginner' | 'intermediate' | 'pro';
 export type AiProviderId = 'openrouter' | 'opencode' | 'custom';
 
+export interface AiProviderKeyStatus {
+  active: boolean;
+  has_saved_override: boolean;
+  has_server_key: boolean;
+}
+
 export interface AppSettings {
   ai_provider?: AiProviderId;
   ai_custom_base_url?: string;
   ai_custom_api_key?: string;
   clear_ai_custom_api_key?: boolean;
   ai_custom_api_key_set?: boolean;
+  ai_provider_key_status?: Record<AiProviderId, AiProviderKeyStatus>;
   openrouter_server_ready?: boolean;
   opencode_server_ready?: boolean;
   ai_flagship_model: string;

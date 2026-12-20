@@ -1,6 +1,18 @@
-import React, { useMemo, useState } from 'react';
-import { Bot, Check, Eye, KeyRound, RefreshCw, Search, Server } from 'lucide-react';
-import { AiProviderId, AppSettings, InvestorLevel, OpenRouterModel } from '../../api';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  AlertCircle,
+  Bot,
+  Check,
+  CheckCircle2,
+  Eye,
+  KeyRound,
+  Loader2,
+  Pencil,
+  RefreshCw,
+  Search,
+  Server,
+} from 'lucide-react';
+import { AiProviderId, api, AppSettings, InvestorLevel, OpenRouterModel } from '../../api';
 import { LoadingSpinner } from '../../components/LoadingSpinner';
 
 const MAX_CUSTOM_PROMPT_LEN = 4000;
@@ -76,6 +88,9 @@ export const AiAdvisorSection: React.FC<AiAdvisorSectionProps> = ({
 }) => {
   const [modelSearch, setModelSearch] = useState('');
   const [activeModelTarget, setActiveModelTarget] = useState<'briefing' | 'news'>('briefing');
+  const [isEditingKey, setIsEditingKey] = useState(false);
+  const [isTestingKey, setIsTestingKey] = useState(false);
+  const [keyTestResult, setKeyTestResult] = useState<{ ok: boolean; text: string } | null>(null);
 
   const filteredModels = useMemo(() => {
     const q = modelSearch.trim().toLowerCase();
@@ -86,14 +101,52 @@ export const AiAdvisorSection: React.FC<AiAdvisorSectionProps> = ({
   }, [models, modelSearch]);
 
   const activeProvider: AiProviderId = formSettings.ai_provider || 'openrouter';
-  const hasSavedKey =
-    Boolean(formSettings.ai_custom_api_key_set) && !formSettings.clear_ai_custom_api_key;
-  const hasServerKeyForProvider =
-    activeProvider === 'openrouter'
-      ? Boolean(formSettings.openrouter_server_ready)
-      : activeProvider === 'opencode'
-      ? Boolean(formSettings.opencode_server_ready)
-      : false;
+  const providerKeyStatus = formSettings.ai_provider_key_status?.[activeProvider];
+  const hasSavedOverride =
+    Boolean(providerKeyStatus?.has_saved_override ?? formSettings.ai_custom_api_key_set) &&
+    !formSettings.clear_ai_custom_api_key;
+  const hasServerKey = Boolean(
+    providerKeyStatus?.has_server_key ??
+      (activeProvider === 'openrouter'
+        ? formSettings.openrouter_server_ready
+        : activeProvider === 'opencode'
+        ? formSettings.opencode_server_ready
+        : false)
+  );
+  const isKeyActive = hasSavedOverride || hasServerKey;
+  const showKeyInput = !isKeyActive || isEditingKey || Boolean(validationErrors.ai_custom_api_key);
+
+  useEffect(() => {
+    setIsEditingKey(false);
+    setKeyTestResult(null);
+  }, [activeProvider, formSettings.ai_provider_key_status]);
+
+  const handleTestKey = async () => {
+    if (isTestingKey) return;
+    setIsTestingKey(true);
+    setKeyTestResult(null);
+    try {
+      const res = await api.testAiProvider({
+        ai_provider: activeProvider,
+        ai_custom_base_url: formSettings.ai_custom_base_url || '',
+        ai_custom_api_key: (formSettings.ai_custom_api_key || '').trim() || undefined,
+        ai_flagship_model: (formSettings.ai_flagship_model || '').trim() || undefined,
+      });
+      setKeyTestResult({
+        ok: Boolean(res.ok),
+        text: res.ok
+          ? res.message || 'API key verified.'
+          : res.error || 'API key verification failed.',
+      });
+    } catch (err) {
+      setKeyTestResult({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Failed to test API key.',
+      });
+    } finally {
+      setIsTestingKey(false);
+    }
+  };
 
   const handleSelectProvider = (nextProvider: AiProviderId) => {
     if (nextProvider === activeProvider) return;
@@ -109,13 +162,34 @@ export const AiAdvisorSection: React.FC<AiAdvisorSectionProps> = ({
     }
 
     setModelSearch('');
+    setIsEditingKey(false);
+    setKeyTestResult(null);
     onChangeSettings({
       ...formSettings,
       ai_provider: nextProvider,
+      ai_custom_api_key: '',
+      clear_ai_custom_api_key: false,
       ai_flagship_model: nextFlagship,
       ai_news_model: nextNews,
     });
   };
+
+  const providerEndpointLabel =
+    activeProvider === 'openrouter'
+      ? 'OpenRouter Endpoint'
+      : activeProvider === 'opencode'
+      ? 'OpenCode Zen Endpoint'
+      : 'Custom OpenAI-Compatible Base URL';
+  const providerEndpointUrl =
+    activeProvider === 'openrouter'
+      ? 'https://openrouter.ai/api/v1'
+      : 'https://opencode.ai/zen/v1';
+  const providerKeyLabel =
+    activeProvider === 'openrouter'
+      ? 'OpenRouter API Key'
+      : activeProvider === 'opencode'
+      ? 'OpenCode API Key'
+      : 'Provider API Key';
 
   return (
     <form
@@ -137,6 +211,7 @@ export const AiAdvisorSection: React.FC<AiAdvisorSectionProps> = ({
         <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
           {AI_PROVIDER_OPTIONS.map((opt) => {
             const active = activeProvider === opt.id;
+            const optActive = Boolean(formSettings.ai_provider_key_status?.[opt.id]?.active);
             return (
               <button
                 key={opt.id}
@@ -150,7 +225,12 @@ export const AiAdvisorSection: React.FC<AiAdvisorSectionProps> = ({
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-bold">{opt.label}</span>
-                  {active && <Check className="h-3.5 w-3.5 text-emerald-400 shrink-0" />}
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {optActive && (
+                      <span className="h-2 w-2 rounded-full bg-emerald-400" title="API key active" />
+                    )}
+                    {active && <Check className="h-3.5 w-3.5 text-emerald-400 shrink-0" />}
+                  </div>
                 </div>
                 <div className="mt-0.5 font-mono text-[10px] text-emerald-300/80 truncate">
                   {opt.endpointHint}
@@ -161,116 +241,198 @@ export const AiAdvisorSection: React.FC<AiAdvisorSectionProps> = ({
           })}
         </div>
 
-        {/* Provider Endpoint & API Key Box (shown cleanly for OpenCode / Custom) */}
-        {activeProvider !== 'openrouter' && (
-          <div className="rounded-xl border border-slate-800 bg-slate-950/75 p-3.5 space-y-3">
-            {activeProvider === 'custom' ? (
-              <div>
-                <label className="mb-1 flex items-center gap-1.5 text-xs font-bold text-slate-200">
-                  <Server className="h-3.5 w-3.5 text-sky-400" />
-                  Custom OpenAI-Compatible Base URL
-                </label>
-                <input
-                  type="url"
-                  value={formSettings.ai_custom_base_url || ''}
-                  onChange={(e) =>
-                    onChangeSettings({
-                      ...formSettings,
-                      ai_custom_base_url: e.target.value,
-                    })
-                  }
-                  placeholder="https://api.example.com/v1"
-                  className={`w-full rounded-lg border bg-slate-950 px-3 py-2 text-xs font-mono text-sky-300 placeholder-slate-500 focus:outline-none ${
-                    validationErrors.ai_custom_base_url
-                      ? 'border-rose-500/80 focus:border-rose-400'
-                      : 'border-slate-700 focus:border-sky-400'
-                  }`}
-                />
-                {validationErrors.ai_custom_base_url ? (
-                  <p className="mt-1 text-[11px] font-medium text-rose-400">
-                    {validationErrors.ai_custom_base_url}
-                  </p>
+        {/* Provider Endpoint & API Key Card (all 3 providers) */}
+        <div className="rounded-xl border border-slate-800 bg-slate-950/75 p-3.5 space-y-3">
+          {activeProvider === 'custom' ? (
+            <div>
+              <label className="mb-1 flex items-center gap-1.5 text-xs font-bold text-slate-200">
+                <Server className="h-3.5 w-3.5 text-sky-400" />
+                {providerEndpointLabel}
+              </label>
+              <input
+                type="url"
+                value={formSettings.ai_custom_base_url || ''}
+                onChange={(e) => {
+                  setKeyTestResult(null);
+                  onChangeSettings({
+                    ...formSettings,
+                    ai_custom_base_url: e.target.value,
+                  });
+                }}
+                placeholder="https://api.example.com/v1"
+                className={`w-full rounded-lg border bg-slate-950 px-3 py-2 text-xs font-mono text-sky-300 placeholder-slate-500 focus:outline-none ${
+                  validationErrors.ai_custom_base_url
+                    ? 'border-rose-500/80 focus:border-rose-400'
+                    : 'border-slate-700 focus:border-sky-400'
+                }`}
+              />
+              {validationErrors.ai_custom_base_url ? (
+                <p className="mt-1 text-[11px] font-medium text-rose-400">
+                  {validationErrors.ai_custom_base_url}
+                </p>
+              ) : (
+                <p className="mt-1 text-[10px] text-slate-500">
+                  Enter the base URL ending in <code className="text-slate-300">/v1</code> (Stonks calls <code className="text-slate-300">/chat/completions</code> and <code className="text-slate-300">/models</code>).
+                </p>
+              )}
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="inline-flex items-center gap-1.5 font-semibold text-slate-200">
+                <Server className="h-3.5 w-3.5 text-emerald-400" />
+                {providerEndpointLabel}
+              </span>
+              <code className="rounded bg-slate-900 px-2 py-0.5 font-mono text-[11px] text-emerald-300 border border-slate-800">
+                {providerEndpointUrl}
+              </code>
+            </div>
+          )}
+
+          {/* Clean API Key Row: Active badge + Test + Edit key (expands input on click) */}
+          <div className="border-t border-slate-800/80 pt-3 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <KeyRound className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+                <span className="text-xs font-bold text-slate-200">{providerKeyLabel}</span>
+                {isKeyActive ? (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
+                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                    Active
+                  </span>
                 ) : (
-                  <p className="mt-1 text-[10px] text-slate-500">
-                    Enter the base URL ending in <code className="text-slate-300">/v1</code> (Stonks calls <code className="text-slate-300">/chat/completions</code> and <code className="text-slate-300">/models</code>).
-                  </p>
+                  <span className="rounded-full border border-amber-500/35 bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold text-amber-300">
+                    Not set
+                  </span>
                 )}
               </div>
-            ) : (
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <span className="inline-flex items-center gap-1.5 font-semibold text-slate-200">
-                  <Server className="h-3.5 w-3.5 text-emerald-400" />
-                  OpenCode Zen Endpoint
-                </span>
-                <code className="rounded bg-slate-900 px-2 py-0.5 font-mono text-[11px] text-emerald-300 border border-slate-800">
-                  https://opencode.ai/zen/v1
-                </code>
-              </div>
-            )}
 
-            <div>
-              <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
-                <label className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-200">
-                  <KeyRound className="h-3.5 w-3.5 text-amber-400" />
-                  {activeProvider === 'opencode' ? 'OpenCode API Key' : 'Provider API Key'}
-                </label>
-                <div className="flex items-center gap-2 text-[10px]">
-                  {hasSavedKey ? (
-                    <>
-                      <span className="rounded-full border border-emerald-500/35 bg-emerald-500/15 px-2 py-0.5 font-bold text-emerald-300">
-                        Saved key active
-                      </span>
+              <div className="flex flex-wrap items-center gap-2">
+                {(isKeyActive || Boolean((formSettings.ai_custom_api_key || '').trim())) && (
+                  <button
+                    type="button"
+                    disabled={isTestingKey}
+                    onClick={handleTestKey}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-slate-200 hover:border-emerald-500/50 hover:text-emerald-300 disabled:opacity-50 transition"
+                  >
+                    {isTestingKey ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <CheckCircle2 className="h-3 w-3 text-emerald-400" />
+                    )}
+                    <span>{isTestingKey ? 'Testing...' : 'Test key'}</span>
+                  </button>
+                )}
+
+                {isKeyActive && !showKeyInput && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsEditingKey(true);
+                      setKeyTestResult(null);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-slate-200 hover:border-slate-500 hover:text-white transition"
+                  >
+                    <Pencil className="h-3 w-3" />
+                    <span>Edit key</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {showKeyInput && (
+              <div className="space-y-2">
+                <input
+                  type="password"
+                  autoComplete="off"
+                  value={formSettings.ai_custom_api_key || ''}
+                  onChange={(e) => {
+                    setKeyTestResult(null);
+                    onChangeSettings({
+                      ...formSettings,
+                      ai_custom_api_key: e.target.value,
+                      clear_ai_custom_api_key: false,
+                    });
+                  }}
+                  placeholder={
+                    activeProvider === 'openrouter'
+                      ? 'Paste your OpenRouter API key (sk-or-...)...'
+                      : activeProvider === 'opencode'
+                      ? 'Paste your OpenCode Console API key...'
+                      : 'Paste your provider API key...'
+                  }
+                  className={`w-full rounded-lg border bg-slate-950 px-3 py-2 text-xs font-mono text-white placeholder-slate-500 focus:outline-none ${
+                    validationErrors.ai_custom_api_key
+                      ? 'border-rose-500/80 focus:border-rose-400'
+                      : 'border-slate-700 focus:border-emerald-400'
+                  }`}
+                />
+                {validationErrors.ai_custom_api_key && (
+                  <p className="text-[11px] font-medium text-rose-400">
+                    {validationErrors.ai_custom_api_key}
+                  </p>
+                )}
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <span className="text-[10px] text-slate-500">
+                    Verified automatically before saving — stored securely on your private server.
+                  </span>
+                  <div className="flex items-center gap-3">
+                    {hasSavedOverride && (
                       <button
                         type="button"
-                        onClick={() =>
+                        onClick={() => {
+                          setKeyTestResult(null);
+                          setIsEditingKey(false);
                           onChangeSettings({
                             ...formSettings,
                             ai_custom_api_key: '',
                             clear_ai_custom_api_key: true,
-                          })
-                        }
-                        className="text-slate-400 hover:text-rose-300 underline"
+                          });
+                        }}
+                        className="text-rose-400 hover:text-rose-300 underline"
                       >
-                        Clear key
+                        {hasServerKey ? 'Revert to server key' : 'Remove key'}
                       </button>
-                    </>
-                  ) : hasServerKeyForProvider ? (
-                    <span className="rounded-full border border-sky-500/35 bg-sky-500/15 px-2 py-0.5 font-bold text-sky-300">
-                      Server key active
-                    </span>
-                  ) : (
-                    <span className="rounded-full border border-amber-500/35 bg-amber-500/15 px-2 py-0.5 font-bold text-amber-300">
-                      API key required
-                    </span>
-                  )}
+                    )}
+                    {isKeyActive && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsEditingKey(false);
+                          setKeyTestResult(null);
+                          onChangeSettings({
+                            ...formSettings,
+                            ai_custom_api_key: '',
+                            clear_ai_custom_api_key: false,
+                          });
+                        }}
+                        className="text-slate-400 hover:text-slate-200 underline"
+                      >
+                        Cancel
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
-              <input
-                type="password"
-                autoComplete="off"
-                value={formSettings.ai_custom_api_key || ''}
-                onChange={(e) =>
-                  onChangeSettings({
-                    ...formSettings,
-                    ai_custom_api_key: e.target.value,
-                    clear_ai_custom_api_key: false,
-                  })
-                }
-                placeholder={
-                  hasSavedKey || hasServerKeyForProvider
-                    ? 'Leave blank to keep existing key, or paste a new key to replace it'
-                    : activeProvider === 'opencode'
-                    ? 'Paste your OpenCode Console API key...'
-                    : 'Paste your provider API key...'
-                }
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs font-mono text-white placeholder-slate-500 focus:border-emerald-400 focus:outline-none"
-              />
-              <p className="mt-1 text-[10px] text-slate-500">
-                Stored securely on your private server and never exposed back to the browser.
-              </p>
-            </div>
+            )}
+
+            {keyTestResult && (
+              <div
+                className={`flex items-start gap-2 rounded-lg border px-2.5 py-2 text-[11px] ${
+                  keyTestResult.ok
+                    ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-200'
+                    : 'border-rose-500/40 bg-rose-500/10 text-rose-200'
+                }`}
+              >
+                {keyTestResult.ok ? (
+                  <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0 mt-0.5" />
+                ) : (
+                  <AlertCircle className="h-3.5 w-3.5 text-rose-400 shrink-0 mt-0.5" />
+                )}
+                <span>{keyTestResult.text}</span>
+              </div>
+            )}
           </div>
-        )}
+        </div>
       </div>
 
       <div className="space-y-3">
