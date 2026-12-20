@@ -464,6 +464,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           {activeSection === 'ai' && (
             <AiAdvisorSection
               formSettings={formSettings}
+              savedSettings={settings}
               models={models}
               loadingModels={loadingModels}
               coreSystemPrompt={coreSystemPrompt}

@@ -143,6 +143,11 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
         "opencode": "",
         "custom": "",
     },
+    "ai_provider_models": {
+        "openrouter": {"flagship": "", "news": ""},
+        "opencode": {"flagship": "", "news": ""},
+        "custom": {"flagship": "", "news": ""},
+    },
     "ai_flagship_model": "anthropic/claude-opus-4.6",
     "ai_news_model": "",
     "enable_reasoning": True,
