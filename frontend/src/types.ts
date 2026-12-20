@@ -436,6 +436,11 @@ export interface AiProviderKeyStatus {
   has_server_key: boolean;
 }
 
+export interface AiProviderModelPair {
+  flagship: string;
+  news: string;
+}
+
 export interface AppSettings {
   ai_provider?: AiProviderId;
   ai_custom_base_url?: string;
@@ -443,6 +448,7 @@ export interface AppSettings {
   clear_ai_custom_api_key?: boolean;
   ai_custom_api_key_set?: boolean;
   ai_provider_key_status?: Record<AiProviderId, AiProviderKeyStatus>;
+  ai_provider_models?: Record<AiProviderId, AiProviderModelPair>;
   openrouter_server_ready?: boolean;
   opencode_server_ready?: boolean;
   ai_flagship_model: string;

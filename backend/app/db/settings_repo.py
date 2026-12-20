@@ -36,6 +36,33 @@ def _normalize_provider_keys(raw: Any, legacy_key: str, provider: str) -> Dict[s
     return keys
 
 
+def _normalize_provider_models(
+    raw: Any,
+    provider: str,
+    current_flagship: str,
+    current_news: str,
+) -> Dict[str, Dict[str, str]]:
+    models: Dict[str, Dict[str, str]] = {
+        p: {"flagship": "", "news": ""} for p in VALID_AI_PROVIDERS
+    }
+    if isinstance(raw, dict):
+        for p in VALID_AI_PROVIDERS:
+            entry = raw.get(p)
+            if isinstance(entry, dict):
+                models[p] = {
+                    "flagship": str(entry.get("flagship") or "").strip(),
+                    "news": str(entry.get("news") or "").strip(),
+                }
+    # Always keep the active provider's slot seeded with its active configured models
+    clean_flagship = str(current_flagship or "").strip()
+    clean_news = str(current_news or "").strip()
+    if clean_flagship and not models[provider]["flagship"]:
+        models[provider]["flagship"] = clean_flagship
+    if clean_news and not models[provider]["news"]:
+        models[provider]["news"] = clean_news
+    return models
+
+
 def get_settings(include_raw_secrets: bool = True) -> Dict[str, Any]:
     result = copy.deepcopy(DEFAULT_SETTINGS)
     with get_db() as conn:
@@ -54,6 +81,12 @@ def get_settings(include_raw_secrets: bool = True) -> Dict[str, Any]:
     legacy_key = str(result.get("ai_custom_api_key") or "").strip()
     provider_keys = _normalize_provider_keys(
         result.get("ai_provider_keys"), legacy_key, provider
+    )
+    result["ai_provider_models"] = _normalize_provider_models(
+        result.get("ai_provider_models"),
+        provider,
+        str(result.get("ai_flagship_model") or ""),
+        str(result.get("ai_news_model") or ""),
     )
 
     result["market_schedules"] = normalize_market_schedules(
@@ -123,6 +156,30 @@ def update_settings(updates: Dict[str, Any]) -> Dict[str, Any]:
         updates.get("ai_provider", current.get("ai_provider"))
     )
     provider_keys = copy.deepcopy(current.get("ai_provider_keys") or {p: "" for p in VALID_AI_PROVIDERS})
+    provider_models = copy.deepcopy(
+        current.get("ai_provider_models")
+        or {p: {"flagship": "", "news": ""} for p in VALID_AI_PROVIDERS}
+    )
+    # Preserve outgoing provider's saved models before switching providers
+    prev_provider = _normalize_ai_provider(current.get("ai_provider"))
+    if prev_provider in provider_models and not provider_models[prev_provider]["flagship"]:
+        provider_models[prev_provider]["flagship"] = str(current.get("ai_flagship_model") or "").strip()
+        provider_models[prev_provider]["news"] = str(current.get("ai_news_model") or "").strip()
+
+    models_dirty = False
+    if "ai_flagship_model" in updates or "ai_news_model" in updates or "ai_provider" in updates:
+        eff_flagship = str(
+            updates.get("ai_flagship_model", current.get("ai_flagship_model")) or ""
+        ).strip()
+        eff_news = str(
+            updates.get("ai_news_model", current.get("ai_news_model")) or ""
+        ).strip()
+        provider_models[target_provider] = {
+            "flagship": eff_flagship,
+            "news": eff_news,
+        }
+        models_dirty = True
+
     clear_custom_key = bool(updates.get("clear_ai_custom_api_key"))
     keys_dirty = False
 
@@ -136,6 +193,12 @@ def update_settings(updates: Dict[str, Any]) -> Dict[str, Any]:
             keys_dirty = True
 
     with get_db() as conn:
+        if models_dirty:
+            conn.execute(
+                "INSERT INTO settings (key, value_json) VALUES ('ai_provider_models', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+                (json.dumps(provider_models),),
+            )
         if keys_dirty:
             conn.execute(
                 "INSERT INTO settings (key, value_json) VALUES ('ai_provider_keys', ?) "
@@ -150,7 +213,7 @@ def update_settings(updates: Dict[str, Any]) -> Dict[str, Any]:
             )
         for k, v in updates.items():
             if k in DEFAULT_SETTINGS:
-                if k in ("ai_custom_api_key", "ai_provider_keys"):
+                if k in ("ai_custom_api_key", "ai_provider_keys", "ai_provider_models"):
                     continue
                 elif k == "ai_provider":
                     v = _normalize_ai_provider(v)

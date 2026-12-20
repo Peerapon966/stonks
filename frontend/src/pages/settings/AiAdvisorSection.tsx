@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Bot,
@@ -12,7 +12,14 @@ import {
   Search,
   Server,
 } from 'lucide-react';
-import { AiProviderId, api, AppSettings, InvestorLevel, OpenRouterModel } from '../../api';
+import {
+  AiProviderId,
+  AiProviderModelPair,
+  api,
+  AppSettings,
+  InvestorLevel,
+  OpenRouterModel,
+} from '../../api';
 import { LoadingSpinner } from '../../components/LoadingSpinner';
 
 const MAX_CUSTOM_PROMPT_LEN = 4000;
@@ -67,6 +74,7 @@ const INVESTOR_LEVEL_OPTIONS: {
 
 interface AiAdvisorSectionProps {
   formSettings: AppSettings;
+  savedSettings: AppSettings;
   models: OpenRouterModel[];
   loadingModels: boolean;
   coreSystemPrompt: string;
@@ -78,6 +86,7 @@ interface AiAdvisorSectionProps {
 
 export const AiAdvisorSection: React.FC<AiAdvisorSectionProps> = ({
   formSettings,
+  savedSettings,
   models,
   loadingModels,
   coreSystemPrompt,
@@ -91,6 +100,13 @@ export const AiAdvisorSection: React.FC<AiAdvisorSectionProps> = ({
   const [isEditingKey, setIsEditingKey] = useState(false);
   const [isTestingKey, setIsTestingKey] = useState(false);
   const [keyTestResult, setKeyTestResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const providerModelDraftsRef = useRef<Partial<Record<AiProviderId, AiProviderModelPair>>>({});
+
+  useEffect(() => {
+    if (formSettings === savedSettings) {
+      providerModelDraftsRef.current = {};
+    }
+  }, [formSettings, savedSettings]);
 
   const filteredModels = useMemo(() => {
     const q = modelSearch.trim().toLowerCase();
@@ -150,14 +166,40 @@ export const AiAdvisorSection: React.FC<AiAdvisorSectionProps> = ({
 
   const handleSelectProvider = (nextProvider: AiProviderId) => {
     if (nextProvider === activeProvider) return;
-    let nextFlagship = formSettings.ai_flagship_model;
-    let nextNews = formSettings.ai_news_model || '';
 
-    if (nextProvider === 'opencode' && nextFlagship.includes('/')) {
+    // Remember outgoing provider's current model values so toggling back restores them exactly
+    providerModelDraftsRef.current[activeProvider] = {
+      flagship: formSettings.ai_flagship_model || '',
+      news: formSettings.ai_news_model || '',
+    };
+
+    const draftForNext = providerModelDraftsRef.current[nextProvider];
+    const savedForNext = savedSettings.ai_provider_models?.[nextProvider];
+    const savedActiveProvider: AiProviderId = savedSettings.ai_provider || 'openrouter';
+
+    let nextFlagship = '';
+    let nextNews = '';
+
+    if (draftForNext && (draftForNext.flagship || draftForNext.news)) {
+      nextFlagship = draftForNext.flagship;
+      nextNews = draftForNext.news;
+    } else if (savedForNext && (savedForNext.flagship || savedForNext.news)) {
+      nextFlagship = savedForNext.flagship;
+      nextNews = savedForNext.news;
+    } else if (nextProvider === savedActiveProvider) {
+      nextFlagship = savedSettings.ai_flagship_model || '';
+      nextNews = savedSettings.ai_news_model || '';
+    } else if (nextProvider === 'opencode') {
       nextFlagship = 'glm-5.3-flash';
       nextNews = '';
-    } else if (nextProvider === 'openrouter' && !nextFlagship.includes('/')) {
-      nextFlagship = 'anthropic/claude-opus-4.6';
+    } else if (nextProvider === 'openrouter') {
+      nextFlagship = formSettings.ai_flagship_model.includes('/')
+        ? formSettings.ai_flagship_model
+        : '';
+      nextNews = '';
+    } else {
+      // Custom provider with no saved model yet: leave blank instead of copying another provider's ID
+      nextFlagship = '';
       nextNews = '';
     }
 

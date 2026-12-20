@@ -179,7 +179,41 @@ def test_settings_api_supports_opencode_and_hides_custom_api_key(isolated_env, m
         assert bad.status_code == 422
         assert "ai_custom_base_url" in bad.json()["detail"]["field_errors"]
 
-        # 5. Clearing OpenCode saved key does NOT affect OpenRouter server key
+        # 5. Per-provider models are remembered independently across OpenRouter, OpenCode, and Custom
+        db.update_settings(
+            {
+                "ai_provider": "openrouter",
+                "ai_flagship_model": "nvidia/nemotron-3-ultra-550b-a55b:free",
+                "ai_news_model": "google/gemini-2.5-flash",
+            }
+        )
+        db.update_settings(
+            {
+                "ai_provider": "opencode",
+                "ai_flagship_model": "glm-5.3-flash",
+                "ai_news_model": "",
+            }
+        )
+        db.update_settings(
+            {
+                "ai_provider": "custom",
+                "ai_custom_base_url": "https://api.example.com/v1",
+                "ai_flagship_model": "my-custom-model",
+                "ai_news_model": "my-fast-model",
+            }
+        )
+        pub_models = db.get_public_settings()["ai_provider_models"]
+        assert pub_models["openrouter"] == {
+            "flagship": "nvidia/nemotron-3-ultra-550b-a55b:free",
+            "news": "google/gemini-2.5-flash",
+        }
+        assert pub_models["opencode"] == {"flagship": "glm-5.3-flash", "news": ""}
+        assert pub_models["custom"] == {
+            "flagship": "my-custom-model",
+            "news": "my-fast-model",
+        }
+
+        # 6. Clearing OpenCode saved key does NOT affect OpenRouter server key
         cleared = client.put(
             "/api/settings",
             json={"ai_provider": "opencode", "clear_ai_custom_api_key": True},
