@@ -410,6 +410,8 @@ export const MoneyPlanPage: React.FC<MoneyPlanPageProps> = ({
       <div className="xl:col-span-5 min-w-0">
         <CfoCopilotPanel
           digests={data.digests || []}
+          targetNetWorthThb={data.profile.target_net_worth_thb}
+          targetAge={data.profile.target_age}
           currency={currency}
           fxRate={fxRate}
           userTimezone={userTimezone}

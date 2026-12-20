@@ -328,7 +328,8 @@ export const api = {
     message: string,
     sessionId?: number,
     signal?: AbortSignal,
-    requestId?: string
+    requestId?: string,
+    images?: string[]
   ) =>
     requestJson<{
       session_id: number;
@@ -339,6 +340,7 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({
         message,
+        images: images && images.length > 0 ? images : undefined,
         session_id: sessionId,
         request_id: requestId,
       }),
@@ -404,10 +406,18 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  getOpenRouterModels: (forceRefresh = false) =>
-    requestJson<{ count: number; models: OpenRouterModel[] }>(
-      `/api/settings/models?force_refresh=${forceRefresh}`
-    ),
+  getOpenRouterModels: (
+    forceRefresh = false,
+    provider?: string,
+    baseUrl?: string
+  ) => {
+    const params = new URLSearchParams({ force_refresh: String(forceRefresh) });
+    if (provider) params.set('provider', provider);
+    if (baseUrl) params.set('base_url', baseUrl);
+    return requestJson<{ provider?: string; count: number; models: OpenRouterModel[] }>(
+      `/api/settings/models?${params.toString()}`
+    );
+  },
 
   testPluginNotification: (pluginId: string) =>
     requestJson<{ ok: boolean; error?: string }>(
@@ -535,14 +545,17 @@ export const api = {
   getCfoChat: (limit = 60) =>
     requestJson<{ messages: CfoChatMessage[] }>(`/api/money-plan/chat?limit=${limit}`),
 
-  sendCfoChat: (message: string) =>
+  sendCfoChat: (message: string, images?: string[]) =>
     requestJson<{
       user_message: CfoChatMessage;
       assistant_message: CfoChatMessage;
       messages: CfoChatMessage[];
     }>('/api/money-plan/chat', {
       method: 'POST',
-      body: JSON.stringify({ message }),
+      body: JSON.stringify({
+        message,
+        images: images && images.length > 0 ? images : undefined,
+      }),
     }),
 
   clearCfoChat: () =>

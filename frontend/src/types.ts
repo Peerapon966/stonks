@@ -292,6 +292,7 @@ export interface ChatMessage {
   role: 'user' | 'assistant';
   channel: 'web' | 'line';
   content: string;
+  images?: string[];
   created_at: string;
 }
 
@@ -427,8 +428,16 @@ export interface AuthSessionItem {
 }
 
 export type InvestorLevel = 'beginner' | 'intermediate' | 'pro';
+export type AiProviderId = 'openrouter' | 'opencode' | 'custom';
 
 export interface AppSettings {
+  ai_provider?: AiProviderId;
+  ai_custom_base_url?: string;
+  ai_custom_api_key?: string;
+  clear_ai_custom_api_key?: boolean;
+  ai_custom_api_key_set?: boolean;
+  openrouter_server_ready?: boolean;
+  opencode_server_ready?: boolean;
   ai_flagship_model: string;
   ai_news_model: string;
   enable_reasoning: boolean;
@@ -459,6 +468,7 @@ export interface OpenRouterModel {
   prompt_price_per_m: number;
   completion_price_per_m: number;
   supports_reasoning: boolean;
+  supports_vision?: boolean;
   is_priority: boolean;
 }
 

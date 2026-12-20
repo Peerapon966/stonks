@@ -1,9 +1,35 @@
 import React, { useMemo, useState } from 'react';
-import { Bot, Check, RefreshCw, Search } from 'lucide-react';
-import { AppSettings, InvestorLevel, OpenRouterModel } from '../../api';
+import { Bot, Check, Eye, KeyRound, RefreshCw, Search, Server } from 'lucide-react';
+import { AiProviderId, AppSettings, InvestorLevel, OpenRouterModel } from '../../api';
 import { LoadingSpinner } from '../../components/LoadingSpinner';
 
 const MAX_CUSTOM_PROMPT_LEN = 4000;
+
+const AI_PROVIDER_OPTIONS: {
+  id: AiProviderId;
+  label: string;
+  endpointHint: string;
+  description: string;
+}[] = [
+  {
+    id: 'openrouter',
+    label: 'OpenRouter',
+    endpointHint: 'openrouter.ai/api/v1',
+    description: '200+ models (Claude, Gemini, GPT, DeepSeek, Nemotron) via one key.',
+  },
+  {
+    id: 'opencode',
+    label: 'OpenCode Zen',
+    endpointHint: 'opencode.ai/zen/v1',
+    description: 'GLM-5.3-Flash (Vision + 1M context), GLM-5.4 & Zen catalog.',
+  },
+  {
+    id: 'custom',
+    label: 'Custom OpenAI API',
+    endpointHint: 'Any /v1 endpoint',
+    description: 'Bring your own OpenAI-compatible provider (Z.ai, DeepSeek, vLLM, Ollama).',
+  },
+];
 
 const INVESTOR_LEVEL_OPTIONS: {
   id: InvestorLevel;
@@ -59,6 +85,38 @@ export const AiAdvisorSection: React.FC<AiAdvisorSectionProps> = ({
       .slice(0, 80);
   }, [models, modelSearch]);
 
+  const activeProvider: AiProviderId = formSettings.ai_provider || 'openrouter';
+  const hasSavedKey =
+    Boolean(formSettings.ai_custom_api_key_set) && !formSettings.clear_ai_custom_api_key;
+  const hasServerKeyForProvider =
+    activeProvider === 'openrouter'
+      ? Boolean(formSettings.openrouter_server_ready)
+      : activeProvider === 'opencode'
+      ? Boolean(formSettings.opencode_server_ready)
+      : false;
+
+  const handleSelectProvider = (nextProvider: AiProviderId) => {
+    if (nextProvider === activeProvider) return;
+    let nextFlagship = formSettings.ai_flagship_model;
+    let nextNews = formSettings.ai_news_model || '';
+
+    if (nextProvider === 'opencode' && nextFlagship.includes('/')) {
+      nextFlagship = 'glm-5.3-flash';
+      nextNews = '';
+    } else if (nextProvider === 'openrouter' && !nextFlagship.includes('/')) {
+      nextFlagship = 'anthropic/claude-opus-4.6';
+      nextNews = '';
+    }
+
+    setModelSearch('');
+    onChangeSettings({
+      ...formSettings,
+      ai_provider: nextProvider,
+      ai_flagship_model: nextFlagship,
+      ai_news_model: nextNews,
+    });
+  };
+
   return (
     <form
       onSubmit={onSubmit}
@@ -67,11 +125,152 @@ export const AiAdvisorSection: React.FC<AiAdvisorSectionProps> = ({
       <div>
         <h2 className="text-base sm:text-lg font-bold text-white flex items-center gap-2">
           <Bot className="h-5 w-5 text-emerald-400" />
-          AI Advisor Model Preferences
+          AI Advisor Provider &amp; Models
         </h2>
         <p className="text-xs text-slate-400 mt-0.5">
-          Select which frontier reasoning model analyzes your portfolio and powers your daily briefings and chats.
+          Choose your AI provider and reasoning/vision model for daily briefings, Money Plan reviews, and interactive chat.
         </p>
+      </div>
+
+      {/* AI Provider Selector */}
+      <div className="space-y-3">
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+          {AI_PROVIDER_OPTIONS.map((opt) => {
+            const active = activeProvider === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => handleSelectProvider(opt.id)}
+                className={`rounded-xl border p-3 text-left transition ${
+                  active
+                    ? 'border-emerald-500/60 bg-emerald-500/12 text-white'
+                    : 'border-slate-800 bg-slate-950/70 text-slate-300 hover:border-slate-700 hover:text-white'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold">{opt.label}</span>
+                  {active && <Check className="h-3.5 w-3.5 text-emerald-400 shrink-0" />}
+                </div>
+                <div className="mt-0.5 font-mono text-[10px] text-emerald-300/80 truncate">
+                  {opt.endpointHint}
+                </div>
+                <p className="mt-1 text-[11px] leading-snug text-slate-400">{opt.description}</p>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Provider Endpoint & API Key Box (shown cleanly for OpenCode / Custom) */}
+        {activeProvider !== 'openrouter' && (
+          <div className="rounded-xl border border-slate-800 bg-slate-950/75 p-3.5 space-y-3">
+            {activeProvider === 'custom' ? (
+              <div>
+                <label className="mb-1 flex items-center gap-1.5 text-xs font-bold text-slate-200">
+                  <Server className="h-3.5 w-3.5 text-sky-400" />
+                  Custom OpenAI-Compatible Base URL
+                </label>
+                <input
+                  type="url"
+                  value={formSettings.ai_custom_base_url || ''}
+                  onChange={(e) =>
+                    onChangeSettings({
+                      ...formSettings,
+                      ai_custom_base_url: e.target.value,
+                    })
+                  }
+                  placeholder="https://api.example.com/v1"
+                  className={`w-full rounded-lg border bg-slate-950 px-3 py-2 text-xs font-mono text-sky-300 placeholder-slate-500 focus:outline-none ${
+                    validationErrors.ai_custom_base_url
+                      ? 'border-rose-500/80 focus:border-rose-400'
+                      : 'border-slate-700 focus:border-sky-400'
+                  }`}
+                />
+                {validationErrors.ai_custom_base_url ? (
+                  <p className="mt-1 text-[11px] font-medium text-rose-400">
+                    {validationErrors.ai_custom_base_url}
+                  </p>
+                ) : (
+                  <p className="mt-1 text-[10px] text-slate-500">
+                    Enter the base URL ending in <code className="text-slate-300">/v1</code> (Stonks calls <code className="text-slate-300">/chat/completions</code> and <code className="text-slate-300">/models</code>).
+                  </p>
+                )}
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-slate-200">
+                  <Server className="h-3.5 w-3.5 text-emerald-400" />
+                  OpenCode Zen Endpoint
+                </span>
+                <code className="rounded bg-slate-900 px-2 py-0.5 font-mono text-[11px] text-emerald-300 border border-slate-800">
+                  https://opencode.ai/zen/v1
+                </code>
+              </div>
+            )}
+
+            <div>
+              <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+                <label className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-200">
+                  <KeyRound className="h-3.5 w-3.5 text-amber-400" />
+                  {activeProvider === 'opencode' ? 'OpenCode API Key' : 'Provider API Key'}
+                </label>
+                <div className="flex items-center gap-2 text-[10px]">
+                  {hasSavedKey ? (
+                    <>
+                      <span className="rounded-full border border-emerald-500/35 bg-emerald-500/15 px-2 py-0.5 font-bold text-emerald-300">
+                        Saved key active
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onChangeSettings({
+                            ...formSettings,
+                            ai_custom_api_key: '',
+                            clear_ai_custom_api_key: true,
+                          })
+                        }
+                        className="text-slate-400 hover:text-rose-300 underline"
+                      >
+                        Clear key
+                      </button>
+                    </>
+                  ) : hasServerKeyForProvider ? (
+                    <span className="rounded-full border border-sky-500/35 bg-sky-500/15 px-2 py-0.5 font-bold text-sky-300">
+                      Server key active
+                    </span>
+                  ) : (
+                    <span className="rounded-full border border-amber-500/35 bg-amber-500/15 px-2 py-0.5 font-bold text-amber-300">
+                      API key required
+                    </span>
+                  )}
+                </div>
+              </div>
+              <input
+                type="password"
+                autoComplete="off"
+                value={formSettings.ai_custom_api_key || ''}
+                onChange={(e) =>
+                  onChangeSettings({
+                    ...formSettings,
+                    ai_custom_api_key: e.target.value,
+                    clear_ai_custom_api_key: false,
+                  })
+                }
+                placeholder={
+                  hasSavedKey || hasServerKeyForProvider
+                    ? 'Leave blank to keep existing key, or paste a new key to replace it'
+                    : activeProvider === 'opencode'
+                    ? 'Paste your OpenCode Console API key...'
+                    : 'Paste your provider API key...'
+                }
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs font-mono text-white placeholder-slate-500 focus:border-emerald-400 focus:outline-none"
+              />
+              <p className="mt-1 text-[10px] text-slate-500">
+                Stored securely on your private server and never exposed back to the browser.
+              </p>
+            </div>
+          </div>
+        )}
       </div>
 
       <div className="space-y-3">
@@ -102,7 +301,13 @@ export const AiAdvisorSection: React.FC<AiAdvisorSectionProps> = ({
               onChange={(e) =>
                 onChangeSettings({ ...formSettings, ai_flagship_model: e.target.value })
               }
-              placeholder="e.g. anthropic/claude-opus-4.6"
+              placeholder={
+                activeProvider === 'opencode'
+                  ? 'e.g. glm-5.3-flash or glm-5.3'
+                  : activeProvider === 'custom'
+                  ? 'e.g. glm-5.3-flash'
+                  : 'e.g. anthropic/claude-opus-4.6'
+              }
               className={`w-full rounded-lg border bg-slate-950 px-2.5 py-1.5 text-xs font-mono text-emerald-300 placeholder-slate-500 focus:outline-none ${
                 validationErrors.ai_flagship_model
                   ? 'border-rose-500/80 focus:border-rose-400'
@@ -115,7 +320,7 @@ export const AiAdvisorSection: React.FC<AiAdvisorSectionProps> = ({
               </p>
             ) : (
               <p className="mt-1 text-[10px] text-slate-500">
-                Used for daily portfolio advice &amp; interactive chat.
+                Used for daily portfolio advice, Money Plan CFO &amp; interactive chat.
               </p>
             )}
           </div>
@@ -179,7 +384,7 @@ export const AiAdvisorSection: React.FC<AiAdvisorSectionProps> = ({
           </div>
         </div>
 
-        {/* Live OpenRouter Catalog Picker */}
+        {/* Live Provider Model Catalog Picker */}
         <div className="rounded-xl border border-slate-800 bg-slate-950/90 p-2.5">
           <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
             <span className="text-[11px] text-slate-400">
@@ -206,7 +411,11 @@ export const AiAdvisorSection: React.FC<AiAdvisorSectionProps> = ({
               type="text"
               value={modelSearch}
               onChange={(e) => setModelSearch(e.target.value)}
-              placeholder="Filter live models (e.g. claude, gemini, flash, gpt, deepseek, free)..."
+              placeholder={
+                activeProvider === 'opencode'
+                  ? 'Filter OpenCode Zen models (e.g. glm, flash, free)...'
+                  : 'Filter live models (e.g. claude, gemini, glm, gpt, deepseek, free)...'
+              }
               className="w-full rounded-lg border border-slate-800 bg-slate-900 pl-8 pr-3 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:border-emerald-500/60 focus:outline-none"
             />
           </div>
@@ -215,12 +424,14 @@ export const AiAdvisorSection: React.FC<AiAdvisorSectionProps> = ({
             {loadingModels && filteredModels.length === 0 ? (
               <LoadingSpinner
                 size="sm"
-                label="Loading live OpenRouter models..."
+                label="Loading live model catalog..."
                 className="py-8"
               />
             ) : filteredModels.length === 0 ? (
               <div className="py-6 text-center text-xs text-slate-500">
-                No models matched your search.
+                {activeProvider === 'custom'
+                  ? 'Enter your Base URL and click Refresh Live Catalog, or type any model ID directly above.'
+                  : 'No models matched your search — you can also type a model ID directly above.'}
               </div>
             ) : (
               filteredModels.map((m) => {
@@ -239,34 +450,45 @@ export const AiAdvisorSection: React.FC<AiAdvisorSectionProps> = ({
                           : { ...formSettings, ai_news_model: m.id }
                       )
                     }
-                    className={`w-full flex items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs transition ${
+                    className={`w-full flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition ${
                       isTargetSelected
                         ? 'bg-emerald-500/20 border border-emerald-500/40 text-white'
                         : 'hover:bg-slate-900 text-slate-300'
                     }`}
                   >
                     <div className="min-w-0 pr-2">
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         <span className="font-mono font-semibold text-slate-100 truncate">
                           {m.id}
                         </span>
+                        {m.supports_vision && (
+                          <span
+                            title="Supports chart / image attachments in chat"
+                            className="inline-flex shrink-0 items-center gap-0.5 rounded bg-violet-500/20 px-1.5 py-0.5 text-[9px] font-bold uppercase text-violet-300"
+                          >
+                            <Eye className="h-2.5 w-2.5" />
+                            Vision
+                          </span>
+                        )}
                         {isBriefingSelected && (
-                          <span className="shrink-0 rounded bg-emerald-500/20 px-1 py-0.2 text-[9px] font-bold uppercase text-emerald-300">
+                          <span className="shrink-0 rounded bg-emerald-500/20 px-1 py-0.5 text-[9px] font-bold uppercase text-emerald-300">
                             Brief
                           </span>
                         )}
                         {isNewsSelected && (
-                          <span className="shrink-0 rounded bg-sky-500/20 px-1 py-0.2 text-[9px] font-bold uppercase text-sky-300">
+                          <span className="shrink-0 rounded bg-sky-500/20 px-1 py-0.5 text-[9px] font-bold uppercase text-sky-300">
                             News
                           </span>
                         )}
                       </div>
                       <div className="text-[10px] text-slate-400 truncate">{m.name}</div>
                     </div>
-                    <div className="shrink-0 text-right font-mono text-[10px] text-slate-400">
-                      <div>In: ${m.prompt_price_per_m}/M</div>
-                      <div>Out: ${m.completion_price_per_m}/M</div>
-                    </div>
+                    {activeProvider === 'openrouter' && (
+                      <div className="shrink-0 text-right font-mono text-[10px] text-slate-400">
+                        <div>In: ${m.prompt_price_per_m}/M</div>
+                        <div>Out: ${m.completion_price_per_m}/M</div>
+                      </div>
+                    )}
                   </button>
                 );
               })

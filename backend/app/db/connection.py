@@ -263,6 +263,7 @@ def init_db() -> None:
                 role TEXT NOT NULL CHECK(role IN ('system', 'user', 'assistant')),
                 channel TEXT NOT NULL CHECK(channel IN ('web', 'line', 'system')),
                 content TEXT NOT NULL,
+                images_json TEXT NOT NULL DEFAULT '[]',
                 created_at TEXT NOT NULL,
                 FOREIGN KEY(session_id) REFERENCES daily_sessions(id) ON DELETE CASCADE
             );
@@ -400,6 +401,7 @@ def init_db() -> None:
                 role TEXT NOT NULL CHECK(role IN ('user', 'assistant')),
                 channel TEXT NOT NULL DEFAULT 'web' CHECK(channel IN ('web', 'line')),
                 content TEXT NOT NULL,
+                images_json TEXT NOT NULL DEFAULT '[]',
                 created_at TEXT NOT NULL
             );
 
@@ -459,6 +461,24 @@ def init_db() -> None:
                 conn.execute(
                     f"ALTER TABLE wealth_accounts ADD COLUMN {col_name} {col_ddl}"
                 )
+
+        cm_cols = {
+            r["name"]
+            for r in conn.execute("PRAGMA table_info(chat_messages)").fetchall()
+        }
+        if "images_json" not in cm_cols:
+            conn.execute(
+                "ALTER TABLE chat_messages ADD COLUMN images_json TEXT NOT NULL DEFAULT '[]'"
+            )
+
+        cfo_cm_cols = {
+            r["name"]
+            for r in conn.execute("PRAGMA table_info(cfo_chat_messages)").fetchall()
+        }
+        if "images_json" not in cfo_cm_cols:
+            conn.execute(
+                "ALTER TABLE cfo_chat_messages ADD COLUMN images_json TEXT NOT NULL DEFAULT '[]'"
+            )
 
         for k, v in DEFAULT_SETTINGS.items():
             conn.execute(

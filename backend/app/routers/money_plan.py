@@ -81,7 +81,10 @@ class MoneyPlanProfilePayload(BaseModel):
 
 
 class CfoChatRequestPayload(BaseModel):
-    message: str = Field(..., min_length=1, max_length=4000)
+    message: str = Field("", max_length=4000)
+    images: Optional[List[str]] = Field(
+        None, max_length=3, description="Optional base64 image data URIs (max 3) for vision models"
+    )
 
 
 class WealthAccountCreatePayload(BaseModel):
@@ -351,9 +354,15 @@ async def get_cfo_chat_endpoint(
 @router.post("/chat")
 async def send_cfo_chat_endpoint(payload: CfoChatRequestPayload) -> Dict[str, Any]:
     try:
-        return await chat_with_cfo_strategist(user_message=payload.message, channel="web")
+        return await chat_with_cfo_strategist(
+            user_message=payload.message,
+            channel="web",
+            images=payload.images,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
 @router.delete("/chat")

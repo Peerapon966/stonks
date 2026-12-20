@@ -601,30 +601,43 @@ def list_money_plan_digests(limit: int = 15) -> List[Dict[str, Any]]:
     return out
 
 
+def _format_cfo_chat_row(row: Any) -> Dict[str, Any]:
+    d = dict(row)
+    raw_imgs = d.pop("images_json", "[]")
+    try:
+        imgs = json.loads(raw_imgs or "[]")
+        d["images"] = [str(x) for x in imgs if isinstance(x, str)] if isinstance(imgs, list) else []
+    except Exception:
+        d["images"] = []
+    return d
+
+
 def list_cfo_chat_messages(limit: int = 40) -> List[Dict[str, Any]]:
     with get_db() as conn:
         rows = conn.execute(
             "SELECT * FROM cfo_chat_messages ORDER BY id DESC LIMIT ?",
             (max(1, min(int(limit), 200)),),
         ).fetchall()
-    return [dict(r) for r in reversed(rows)]
+    return [_format_cfo_chat_row(r) for r in reversed(rows)]
 
 
 def add_cfo_chat_turn(
     user_content: str,
     assistant_content: str,
     channel: str = "web",
+    user_images: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     ch = "line" if (channel or "").strip().lower() == "line" else "web"
     ts_u = now_iso()
     ts_a = now_iso()
+    imgs_json = json.dumps(user_images or [])
     with get_db() as conn:
         cur_u = conn.execute(
-            "INSERT INTO cfo_chat_messages (role, channel, content, created_at) VALUES ('user', ?, ?, ?)",
-            (ch, user_content, ts_u),
+            "INSERT INTO cfo_chat_messages (role, channel, content, images_json, created_at) VALUES ('user', ?, ?, ?, ?)",
+            (ch, user_content, imgs_json, ts_u),
         )
         cur_a = conn.execute(
-            "INSERT INTO cfo_chat_messages (role, channel, content, created_at) VALUES ('assistant', ?, ?, ?)",
+            "INSERT INTO cfo_chat_messages (role, channel, content, images_json, created_at) VALUES ('assistant', ?, ?, '[]', ?)",
             (ch, assistant_content, ts_a),
         )
         # Keep history bounded to latest 100 messages (~50 turns)
@@ -641,8 +654,8 @@ def add_cfo_chat_turn(
             "SELECT * FROM cfo_chat_messages WHERE id = ?", (cur_a.lastrowid,)
         ).fetchone()
     return {
-        "user_message": dict(u_row),
-        "assistant_message": dict(a_row),
+        "user_message": _format_cfo_chat_row(u_row),
+        "assistant_message": _format_cfo_chat_row(a_row),
     }
 
 

@@ -22,7 +22,12 @@ from app.database import (
     save_money_plan_digest,
 )
 from app.plugins.line_plugin import line_plugin
-from app.services.ai_news import post_openrouter_chat_with_retry
+from app.services.ai_news import (
+    build_multimodal_user_content,
+    post_openrouter_chat_with_retry,
+    resolve_ai_provider_config,
+    sanitize_chat_images,
+)
 from app.services.ai_prompts import build_cfo_system_prompt
 from app.services.concurrency import (
     CfoReviewInProgressError,
@@ -260,7 +265,7 @@ def build_cfo_context_packet(
 def build_chat_money_plan_context() -> str:
     """
     Fast, zero-network Money Plan summary injected into interactive Web/LINE chat
-    so follow-up questions about 40M goal, DCA, PVD, or Thai taxes have exact figures,
+    so follow-up questions about the user's wealth goal, DCA, PVD, or Thai taxes have exact figures,
     without pestering the user about retirement during pure stock discussions.
     """
     try:
@@ -300,7 +305,7 @@ def build_chat_money_plan_context() -> str:
         )
         return (
             "=== BACKGROUND PERSONAL CFO & MONEY PLAN CONTEXT (USE ONLY WHEN RELEVANT) ===\n"
-            "IMPORTANT: Only reference these Money Plan / Thai Tax / PVD figures when the user asks about their total wealth, 40M goal, savings/DCA budget, emergency fund, PVD, or Thai taxes. Do NOT nag about retirement on pure stock questions.\n"
+            "IMPORTANT: Only reference these Money Plan / Thai Tax / PVD figures when the user asks about their total wealth, wealth goal, savings/DCA budget, emergency fund, PVD, or Thai taxes. Do NOT nag about retirement on pure stock questions.\n"
             f"- North-Star Goal: ฿{s['target_net_worth_thb']:,.0f} by Age {prof['target_age']} (Currently Age {prof['current_age']}, {s['years_to_target']} yrs left)\n"
             f"- Approx Total Net Worth: ฿{s['total_net_worth_thb']:,.0f} ({s['goal_progress_pct']:.1f}% of goal | Liquid ฿{s['liquid_net_worth_thb']:,.0f} / Retirement-Locked ฿{s['retirement_locked_thb']:,.0f})\n"
             f"- Emergency Runway: {s['runway_months']:.1f} mo vs {s['target_runway_months']:.1f} mo target | Planned Monthly DCA: ฿{cf['total_discretionary_dca_thb']:,.0f}/mo (+ ฿{cf['auto_retirement_monthly_thb']:,.0f}/mo auto PVD/Tax)\n"
@@ -374,17 +379,27 @@ def _build_quantitative_cfo_fallback(
 
 
 async def _call_openrouter_cfo_messages(
-    messages: List[Dict[str, str]],
+    messages: List[Dict[str, Any]],
     api_key: str,
     model_id: str,
     enable_reasoning: bool,
+    provider_cfg: Dict[str, Any] | None = None,
+    has_images: bool = False,
 ) -> str:
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type": "application/json",
-        "HTTP-Referer": "https://stonks.local",
-        "X-Title": "Stonks Personal CFO",
-    }
+    if provider_cfg is not None:
+        headers = provider_cfg["headers"]
+        base_url = provider_cfg["base_url"]
+        label = f"{provider_cfg['provider_label']} CFO ({model_id})"
+    else:
+        headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+            "HTTP-Referer": "https://stonks.local",
+            "X-Title": "Stonks Personal CFO",
+        }
+        base_url = OPENROUTER_BASE_URL
+        label = f"Personal CFO ({model_id})"
+
     base_payload: Dict[str, Any] = {
         "model": model_id,
         "messages": messages,
@@ -398,7 +413,9 @@ async def _call_openrouter_cfo_messages(
         payload=base_payload,
         headers=headers,
         timeout=httpx.Timeout(90.0, connect=15.0),
-        label=f"Personal CFO ({model_id})",
+        label=label,
+        base_url=base_url,
+        has_images=has_images,
     )
 
 
@@ -408,6 +425,7 @@ async def _call_openrouter_cfo(
     api_key: str,
     model_id: str,
     enable_reasoning: bool,
+    provider_cfg: Dict[str, Any] | None = None,
 ) -> str:
     return await _call_openrouter_cfo_messages(
         messages=[
@@ -417,21 +435,28 @@ async def _call_openrouter_cfo(
         api_key=api_key,
         model_id=model_id,
         enable_reasoning=enable_reasoning,
+        provider_cfg=provider_cfg,
     )
 
 
 async def chat_with_cfo_strategist(
     user_message: str,
     channel: str = "web",
+    images: List[str] | None = None,
 ) -> Dict[str, Any]:
     """
     Always-unlocked interactive Personal CFO & Strategy Co-Pilot chat.
     Combines live Money Plan, Thai Tax/PVD, Trading & Risk Profile, US Holdings,
     and live US/Gold/ETF market discovery into a persistent conversation.
     """
+    valid_images = sanitize_chat_images(images)
     clean_msg = (user_message or "").strip()
-    if not clean_msg:
-        raise ValueError("Message cannot be empty.")
+    if not clean_msg and not valid_images:
+        raise ValueError("Message or image attachment is required.")
+
+    persisted_user_text = clean_msg or (
+        "Attached chart/image" if len(valid_images) == 1 else f"Attached {len(valid_images)} images"
+    )
 
     port = await get_enriched_portfolio(force_refresh=False)
     dashboard = assemble_money_plan_from_db(port)
@@ -444,7 +469,9 @@ async def chat_with_cfo_strategist(
 
     settings = get_settings()
     finnhub_key = (settings.get("finnhub_api_key") or "").strip()
-    api_key = (settings.get("openrouter_api_key") or "").strip()
+    provider_cfg = resolve_ai_provider_config(settings, app_title="Stonks Personal CFO")
+    api_key = provider_cfg["api_key"]
+    base_url = provider_cfg["base_url"]
     model_id = (settings.get("ai_flagship_model") or "anthropic/claude-opus-4.6").strip()
     investor_level = (settings.get("investor_level") or "beginner").strip().lower()
     custom_prompt = (settings.get("custom_advisor_prompt") or "").strip()
@@ -479,21 +506,22 @@ async def chat_with_cfo_strategist(
         except Exception as exc:
             logger.debug("Optional CFO market discovery skipped: %s", exc)
 
-    try:
-        from app.services.market_discovery import build_chat_market_enrichment
+    if clean_msg:
+        try:
+            from app.services.market_discovery import build_chat_market_enrichment
 
-        live_ticker_md = await asyncio.wait_for(
-            build_chat_market_enrichment(
-                user_message=clean_msg,
-                session_system_prompt=dossier,
-                finnhub_api_key=finnhub_key,
-            ),
-            timeout=8.0,
-        )
-        if live_ticker_md:
-            market_extra_blocks.append(live_ticker_md)
-    except Exception as exc:
-        logger.debug("Optional CFO ticker enrichment skipped: %s", exc)
+            live_ticker_md = await asyncio.wait_for(
+                build_chat_market_enrichment(
+                    user_message=clean_msg,
+                    session_system_prompt=dossier,
+                    finnhub_api_key=finnhub_key,
+                ),
+                timeout=8.0,
+            )
+            if live_ticker_md:
+                market_extra_blocks.append(live_ticker_md)
+        except Exception as exc:
+            logger.debug("Optional CFO ticker enrichment skipped: %s", exc)
 
     sys_prompt = build_cfo_system_prompt(
         digest_type="chat",
@@ -505,12 +533,22 @@ async def chat_with_cfo_strategist(
         full_sys = f"{full_sys}\n\n" + "\n\n".join(market_extra_blocks)
 
     history = list_cfo_chat_messages(limit=16)
-    llm_messages: List[Dict[str, str]] = [{"role": "system", "content": full_sys}]
+    llm_messages: List[Dict[str, Any]] = [{"role": "system", "content": full_sys}]
     for m in history:
-        llm_messages.append({"role": m["role"], "content": m["content"]})
-    llm_messages.append({"role": "user", "content": clean_msg})
+        m_txt = m["content"]
+        prev_imgs = m.get("images") or []
+        if prev_imgs and m["role"] == "user":
+            m_txt = f"{m_txt}\n[User attached {len(prev_imgs)} image(s) in this earlier turn]"
+        llm_messages.append({"role": m["role"], "content": m_txt})
 
-    if not api_key:
+    user_content = build_multimodal_user_content(
+        text=clean_msg,
+        images=valid_images,
+        default_image_prompt="Analyze this attached image/chart in the context of my Money Plan, portfolio, and strategy.",
+    )
+    llm_messages.append({"role": "user", "content": user_content})
+
+    if not api_key or not base_url:
         reply_text = _build_quantitative_cfo_fallback(dashboard, digest_type="on_demand")
     else:
         try:
@@ -519,15 +557,21 @@ async def chat_with_cfo_strategist(
                 api_key=api_key,
                 model_id=model_id,
                 enable_reasoning=enable_reasoning,
+                provider_cfg=provider_cfg,
+                has_images=bool(valid_images),
             )
         except Exception as exc:
+            err_msg = str(exc)
+            if valid_images and "does not support image" in err_msg.lower():
+                raise RuntimeError(err_msg) from exc
             logger.warning("CFO strategist chat failed, using fallback: %s", exc)
             reply_text = _build_quantitative_cfo_fallback(dashboard, digest_type="on_demand")
 
     turn = add_cfo_chat_turn(
-        user_content=clean_msg,
+        user_content=persisted_user_text,
         assistant_content=reply_text,
         channel=channel,
+        user_images=valid_images,
     )
     all_messages = list_cfo_chat_messages(limit=60)
     broadcast_event(
@@ -580,7 +624,9 @@ async def run_money_plan_cfo_review(
                 dashboard["snapshots"] = list_net_worth_snapshots(limit=180)
 
             settings = get_settings()
-            api_key = (settings.get("openrouter_api_key") or "").strip()
+            provider_cfg = resolve_ai_provider_config(settings, app_title="Stonks Personal CFO")
+            api_key = provider_cfg["api_key"]
+            base_url = provider_cfg["base_url"]
             configured_model = (
                 settings.get("ai_flagship_model") or "anthropic/claude-opus-4.6"
             ).strip()
@@ -600,7 +646,7 @@ async def run_money_plan_cfo_review(
             ) + dossier
 
             ai_failed = False
-            if not api_key:
+            if not api_key or not base_url:
                 markdown_out = _build_quantitative_cfo_fallback(dashboard, digest_type=digest_type)
                 model_used = "quantitative-cfo-fallback"
             else:
@@ -616,6 +662,7 @@ async def run_money_plan_cfo_review(
                         api_key=api_key,
                         model_id=configured_model,
                         enable_reasoning=enable_reasoning,
+                        provider_cfg=provider_cfg,
                     )
                     model_used = configured_model
                 except Exception as exc:

@@ -1,7 +1,8 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bot,
   CalendarClock,
+  ImagePlus,
   Loader2,
   MessageSquareText,
   Send,
@@ -12,15 +13,24 @@ import {
   api,
   CfoChatMessage,
   Currency,
+  formatCompactThbMoney,
   formatTimeInTz,
   MoneyPlanDigest,
   MoneyPlanDigestScheduleStatus,
 } from '../../api';
+import {
+  appendCompressedImages,
+  extractClipboardImageFiles,
+  MAX_CHAT_IMAGES,
+} from '../../utils/chatImages';
+import { ChatAttachmentStrip, ChatMessageImages } from '../ChatImageTray';
 import { MarkdownRenderer } from '../MarkdownRenderer';
 import { CfoDigestCard } from './CfoDigestCard';
 
 interface CfoCopilotPanelProps {
   digests: MoneyPlanDigest[];
+  targetNetWorthThb: number;
+  targetAge: number;
   currency: Currency;
   fxRate: number;
   userTimezone: string;
@@ -32,31 +42,10 @@ interface CfoCopilotPanelProps {
   onNotify: (tone: 'amber' | 'rose' | 'emerald', message: string) => void;
 }
 
-const STRATEGY_STARTERS: Array<{ label: string; prompt: string }> = [
-  {
-    label: '🎯 Path to ฿40M',
-    prompt:
-      'Look at my exact current status, salary, portfolio, and age. Design a realistic multi-phase life & investing strategy to actually reach my goal by target age — what income jumps, monthly DCA, Core vs. Trading split, and next-12-month focus do I need?',
-  },
-  {
-    label: '⚡ Run’n Gun Swings',
-    prompt:
-      'Check my Trading Sleeve, Max Single Swing size, and US brokerage cash right now. Should I save cash first, or give me 1–2 concrete Run’n Gun swing candidates with entry zone, target price, stop, and TradingView link?',
-  },
-  {
-    label: '🪙 Gold & Diversify',
-    prompt:
-      'Look at my 4 wealth buckets and US Tech concentration. Should I diversify into Gold (GLD) or non-Tech Core stocks/ETFs right now? Tell me specific tickers and exact THB/USD amounts for next month.',
-  },
-  {
-    label: '🧮 15% vs 3% PVD',
-    prompt:
-      'Run the exact baht-for-baht call on my Thai income tax and PVD right now: should I keep my current PVD %, drop employee PVD to 3% while keeping employer match and invest in US stocks, or pair it with Thai ESG to stay under the next tax cliff?',
-  },
-];
-
 export const CfoCopilotPanel: React.FC<CfoCopilotPanelProps> = ({
   digests,
+  targetNetWorthThb,
+  targetAge,
   currency,
   fxRate,
   userTimezone,
@@ -67,12 +56,40 @@ export const CfoCopilotPanel: React.FC<CfoCopilotPanelProps> = ({
   onOpenScheduleSettings,
   onNotify,
 }) => {
+  const goalLabel = formatCompactThbMoney(targetNetWorthThb, currency, fxRate);
+  const strategyStarters = useMemo(
+    () => [
+      {
+        label: `🎯 Path to ${goalLabel}`,
+        prompt: `Look at my exact current status, salary, portfolio, and age. Design a realistic multi-phase life & investing strategy to actually reach my ${goalLabel} goal by Age ${targetAge} — what income jumps, monthly DCA, Core vs. Trading split, and next-12-month focus do I need?`,
+      },
+      {
+        label: '⚡ Run’n Gun Swings',
+        prompt:
+          'Check my Trading Sleeve, Max Single Swing size, and US brokerage cash right now. Should I save cash first, or give me 1–2 concrete Run’n Gun swing candidates with entry trigger, target price, stop, Reward:Risk ratio, max stop loss $, and TradingView link?',
+      },
+      {
+        label: '🪙 Gold & Diversify',
+        prompt:
+          'Look at my 4 wealth buckets and US Tech concentration. Should I diversify into Gold (GLD) or non-Tech Core stocks/ETFs right now? Tell me specific tickers and exact THB/USD amounts for next month.',
+      },
+      {
+        label: '🧮 15% vs 3% PVD',
+        prompt:
+          'Run the exact baht-for-baht call on my Thai income tax and PVD right now: should I keep my current PVD %, drop employee PVD to 3% while keeping employer match and invest in US stocks, or pair it with Thai ESG to stay under the next tax cliff?',
+      },
+    ],
+    [goalLabel, targetAge]
+  );
+
   const [panelTab, setPanelTab] = useState<'chat' | 'pulses'>('chat');
   const [messages, setMessages] = useState<CfoChatMessage[]>([]);
   const [isLoadingChat, setIsLoadingChat] = useState(true);
   const [isSending, setIsSending] = useState(false);
   const [inputText, setInputText] = useState('');
+  const [attachedImages, setAttachedImages] = useState<string[]>([]);
   const bottomRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     let active = true;
@@ -104,25 +121,52 @@ export const CfoCopilotPanel: React.FC<CfoCopilotPanelProps> = ({
     }
   }, [messages.length, isSending, panelTab]);
 
+  const handleAttachFiles = async (files: FileList | File[] | null) => {
+    const { images, warning } = await appendCompressedImages(attachedImages, files);
+    setAttachedImages(images);
+    if (warning) onNotify('amber', warning);
+  };
+
+  const handlePaste = async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const pasted = extractClipboardImageFiles(e.clipboardData);
+    if (pasted.length > 0) {
+      e.preventDefault();
+      await handleAttachFiles(pasted);
+    }
+  };
+
   const handleSend = async (rawText?: string) => {
     const text = (rawText ?? inputText).trim();
-    if (!text || isSending) return;
-    if (!rawText) setInputText('');
+    const imagesToSend = rawText ? [] : attachedImages;
+    if ((!text && imagesToSend.length === 0) || isSending) return;
+    if (!rawText) {
+      setInputText('');
+      setAttachedImages([]);
+    }
 
     const optimisticUser: CfoChatMessage = {
       id: -Date.now(),
       role: 'user',
       channel: 'web',
-      content: text,
+      content:
+        text ||
+        (imagesToSend.length === 1
+          ? 'Attached chart/image'
+          : `Attached ${imagesToSend.length} images`),
+      images: imagesToSend,
       created_at: new Date().toISOString(),
     };
     setMessages((prev) => [...prev, optimisticUser]);
     setIsSending(true);
     try {
-      const res = await api.sendCfoChat(text);
+      const res = await api.sendCfoChat(text, imagesToSend);
       setMessages(res.messages || []);
     } catch (err) {
       setMessages((prev) => prev.filter((m) => m.id !== optimisticUser.id));
+      if (!rawText) {
+        setInputText(text);
+        setAttachedImages(imagesToSend);
+      }
       onNotify(
         'rose',
         err instanceof Error ? err.message : 'Could not reach Personal Strategist.'
@@ -219,11 +263,15 @@ export const CfoCopilotPanel: React.FC<CfoCopilotPanelProps> = ({
                 </div>
                 <p className="text-xs text-slate-400 leading-relaxed">
                   Ask how to bend your curve to{' '}
-                  <strong className="text-slate-200">฿40M by 40</strong>, whether to get more
-                  aggressive with <strong className="text-slate-200">Run&apos;n Gun swings</strong>,
-                  how much <strong className="text-slate-200">Gold (GLD)</strong> or non-Tech Core
-                  to buy, or run your <strong className="text-slate-200">15% vs 3% PVD</strong>{' '}
-                  call. Also works on LINE via{' '}
+                  <strong className="text-slate-200">
+                    {goalLabel} by Age {targetAge}
+                  </strong>
+                  , whether to get more aggressive with{' '}
+                  <strong className="text-slate-200">Run&apos;n Gun swings</strong>, how much{' '}
+                  <strong className="text-slate-200">Gold (GLD)</strong> or non-Tech Core to buy,
+                  paste a <strong className="text-slate-200">chart screenshot</strong>, or run your{' '}
+                  <strong className="text-slate-200">15% vs 3% PVD</strong> call. Also works on LINE
+                  via{' '}
                   <code className="rounded bg-slate-800 px-1 py-0.5 text-emerald-300">
                     !plan &lt;question&gt;
                   </code>
@@ -243,6 +291,7 @@ export const CfoCopilotPanel: React.FC<CfoCopilotPanelProps> = ({
                         : 'bg-slate-950/90 border border-slate-800 text-slate-200'
                     }`}
                   >
+                    {m.role === 'user' && <ChatMessageImages images={m.images} />}
                     {m.role === 'assistant' ? (
                       <MarkdownRenderer content={m.content} />
                     ) : (
@@ -271,7 +320,7 @@ export const CfoCopilotPanel: React.FC<CfoCopilotPanelProps> = ({
           {/* 1-Click Strategy Starters + Composer */}
           <div className="shrink-0 border-t border-slate-800/90 bg-slate-950/85 p-3 space-y-2.5">
             <div className="flex flex-wrap gap-1.5">
-              {STRATEGY_STARTERS.map((s) => (
+              {strategyStarters.map((s) => (
                 <button
                   key={s.label}
                   type="button"
@@ -284,38 +333,77 @@ export const CfoCopilotPanel: React.FC<CfoCopilotPanelProps> = ({
               ))}
             </div>
 
+            <ChatAttachmentStrip
+              images={attachedImages}
+              disabled={isSending}
+              onRemove={(idx) =>
+                setAttachedImages((prev) => prev.filter((_, i) => i !== idx))
+              }
+            />
+
             <form
               onSubmit={(e) => {
                 e.preventDefault();
                 void handleSend();
               }}
-              className="flex items-end gap-2"
+              className="rounded-xl border border-slate-700 bg-slate-900 focus-within:border-emerald-500 transition overflow-hidden"
             >
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/gif"
+                multiple
+                className="hidden"
+                onChange={(e) => {
+                  void handleAttachFiles(e.target.files);
+                  e.target.value = '';
+                }}
+              />
               <textarea
                 rows={2}
                 value={inputText}
                 onChange={(e) => setInputText(e.target.value)}
+                onPaste={(e) => void handlePaste(e)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && !e.shiftKey) {
                     e.preventDefault();
                     void handleSend();
                   }
                 }}
-                placeholder="Ask your strategist (e.g. 'Should I save cash or swing META?' or 'How do I hit 40M?')..."
-                className="flex-1 resize-none rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
+                placeholder={`Ask how to reach ${goalLabel}, compare swings, or paste a chart screenshot...`}
+                className="block w-full resize-none bg-transparent px-3 pt-2.5 pb-1.5 text-xs sm:text-[13px] text-white placeholder-slate-500 focus:outline-none"
               />
-              <button
-                type="submit"
-                disabled={isSending || !inputText.trim()}
-                aria-label="Send message"
-                className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-500 text-slate-950 hover:bg-emerald-400 disabled:opacity-40 transition"
-              >
-                {isSending ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <Send className="h-4 w-4" />
-                )}
-              </button>
+              <div className="flex items-center justify-between gap-2 border-t border-slate-800/80 px-2.5 py-1.5">
+                <button
+                  type="button"
+                  disabled={isSending || attachedImages.length >= MAX_CHAT_IMAGES}
+                  onClick={() => fileInputRef.current?.click()}
+                  title="Attach chart screenshot or image (or paste with Ctrl+V)"
+                  className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold text-slate-300 hover:bg-slate-800 hover:text-emerald-300 disabled:opacity-40 transition"
+                >
+                  <ImagePlus className="h-3.5 w-3.5 shrink-0" />
+                  <span>
+                    {attachedImages.length > 0
+                      ? `Image (${attachedImages.length}/${MAX_CHAT_IMAGES})`
+                      : 'Image'}
+                  </span>
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSending || (!inputText.trim() && attachedImages.length === 0)}
+                  aria-label="Send message"
+                  className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 text-xs font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-40 transition"
+                >
+                  {isSending ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <>
+                      <span>Send</span>
+                      <Send className="h-3.5 w-3.5" />
+                    </>
+                  )}
+                </button>
+              </div>
             </form>
           </div>
         </>

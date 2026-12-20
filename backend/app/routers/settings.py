@@ -10,10 +10,12 @@ from app.database import (
     get_settings,
     update_settings,
 )
+from app.db.constants import VALID_AI_PROVIDERS
 from app.plugins.registry import get_all_plugins, get_plugin
 from app.routers.auth import require_auth
 from app.scheduler import VALID_WEEKLY_DAYS, get_scheduler_status, reschedule_briefing_job
 from app.services.ai_advisor import fetch_openrouter_models, get_core_system_prompt
+from app.services.ai_news import resolve_ai_provider_config
 from app.services.concurrency import broadcast_event
 from app.services.event_notifier import (
     SUPPORTED_EVENTS,
@@ -22,6 +24,8 @@ from app.services.event_notifier import (
 )
 
 MODEL_ID_FORMAT_RE = re.compile(r"^[a-zA-Z0-9._-]+/[a-zA-Z0-9._:@/-]+$")
+FLEX_MODEL_ID_FORMAT_RE = re.compile(r"^[a-zA-Z0-9._:@/-]+$")
+VALID_BASE_URL_RE = re.compile(r"^https?://[^\s/$.?#].[^\s]*$", re.IGNORECASE)
 VALID_INVESTOR_LEVELS = {"beginner", "intermediate", "pro"}
 VALID_CURRENCIES = {"USD", "THB"}
 MAX_CUSTOM_PROMPT_LEN = 4000
@@ -45,12 +49,46 @@ async def validate_settings_payload(payload: Dict[str, Any]) -> Dict[str, str]:
     merged = {**current, **payload}
     errors: Dict[str, str] = {}
 
-    # 1. AI Model validation (checked against live OpenRouter catalog when available)
+    # 0. AI Provider & Custom Base URL validation
+    if "ai_provider" in payload:
+        raw_prov = payload["ai_provider"]
+        if not isinstance(raw_prov, str) or raw_prov.strip().lower() not in VALID_AI_PROVIDERS:
+            errors["ai_provider"] = "AI provider must be one of: openrouter, opencode, custom."
+
+    eff_provider = str(merged.get("ai_provider") or "openrouter").strip().lower()
+    if eff_provider not in VALID_AI_PROVIDERS:
+        eff_provider = "openrouter"
+
+    if "ai_custom_base_url" in payload or eff_provider == "custom":
+        raw_url = merged.get("ai_custom_base_url")
+        if raw_url is not None and not isinstance(raw_url, str):
+            errors["ai_custom_base_url"] = "Custom Base URL must be a valid URL string."
+        else:
+            clean_url = str(raw_url or "").strip().rstrip("/")
+            if eff_provider == "custom" and not clean_url:
+                errors["ai_custom_base_url"] = (
+                    "Base URL is required when using a Custom OpenAI-compatible provider (e.g. https://api.example.com/v1)."
+                )
+            elif clean_url and (len(clean_url) > 300 or not VALID_BASE_URL_RE.match(clean_url)):
+                errors["ai_custom_base_url"] = (
+                    "Invalid Base URL format (must start with https:// or http://)."
+                )
+
+    if "ai_custom_api_key" in payload:
+        raw_k = payload["ai_custom_api_key"]
+        if raw_k is not None and not isinstance(raw_k, str):
+            errors["ai_custom_api_key"] = "Provider API key must be text."
+        elif isinstance(raw_k, str) and len(raw_k) > 400:
+            errors["ai_custom_api_key"] = "Provider API key is too long."
+
+    # 1. AI Model validation (checked against live OpenRouter catalog when using OpenRouter)
     checking_models = "ai_flagship_model" in payload or "ai_news_model" in payload
     catalog_ids: set[str] = set()
-    if checking_models:
-        catalog = await fetch_openrouter_models(force_refresh=False)
+    if checking_models and eff_provider == "openrouter":
+        catalog = await fetch_openrouter_models(force_refresh=False, provider="openrouter")
         catalog_ids = {m["id"] for m in catalog if m.get("id")}
+
+    model_re = MODEL_ID_FORMAT_RE if eff_provider == "openrouter" else FLEX_MODEL_ID_FORMAT_RE
 
     if "ai_flagship_model" in payload:
         raw_m = payload["ai_flagship_model"]
@@ -58,11 +96,13 @@ async def validate_settings_payload(payload: Dict[str, Any]) -> Dict[str, str]:
             errors["ai_flagship_model"] = "Briefing & Chat model ID is required."
         else:
             m_id = raw_m.strip()
-            if len(m_id) > 200 or not MODEL_ID_FORMAT_RE.match(m_id):
+            if len(m_id) > 200 or not model_re.match(m_id):
                 errors["ai_flagship_model"] = (
                     "Invalid model ID format (expected 'provider/model-name', e.g. 'anthropic/claude-opus-4.6')."
+                    if eff_provider == "openrouter"
+                    else "Invalid model ID format (letters, numbers, '.', '_', '-', ':', '/', '@' only)."
                 )
-            elif catalog_ids and m_id not in catalog_ids:
+            elif eff_provider == "openrouter" and catalog_ids and m_id not in catalog_ids:
                 errors["ai_flagship_model"] = (
                     f"Model '{m_id}' was not found in OpenRouter's live catalog. Select a valid model from the list."
                 )
@@ -74,11 +114,13 @@ async def validate_settings_payload(payload: Dict[str, Any]) -> Dict[str, str]:
         else:
             nm_id = raw_nm.strip()
             if nm_id:
-                if len(nm_id) > 200 or not MODEL_ID_FORMAT_RE.match(nm_id):
+                if len(nm_id) > 200 or not model_re.match(nm_id):
                     errors["ai_news_model"] = (
                         "Invalid model ID format (expected 'provider/model-name', or leave blank to reuse Briefing model)."
+                        if eff_provider == "openrouter"
+                        else "Invalid model ID format (or leave blank to reuse Briefing model)."
                     )
-                elif catalog_ids and nm_id not in catalog_ids:
+                elif eff_provider == "openrouter" and catalog_ids and nm_id not in catalog_ids:
                     errors["ai_news_model"] = (
                         f"Model '{nm_id}' was not found in OpenRouter's live catalog. Select a valid model or leave blank."
                     )
@@ -246,6 +288,12 @@ async def update_settings_endpoint(payload: Dict[str, Any]) -> Dict[str, Any]:
     sanitized.pop("line_link_code", None)
     sanitized.pop("line_link_code_expires_at", None)
     sanitized.pop("available_cash_usd", None)
+    if "ai_provider" in sanitized and isinstance(sanitized["ai_provider"], str):
+        sanitized["ai_provider"] = sanitized["ai_provider"].strip().lower()
+    if "ai_custom_base_url" in sanitized and isinstance(sanitized["ai_custom_base_url"], str):
+        sanitized["ai_custom_base_url"] = sanitized["ai_custom_base_url"].strip()
+    if "ai_custom_api_key" in sanitized and isinstance(sanitized["ai_custom_api_key"], str):
+        sanitized["ai_custom_api_key"] = sanitized["ai_custom_api_key"].strip()
     if "ai_flagship_model" in sanitized and isinstance(sanitized["ai_flagship_model"], str):
         sanitized["ai_flagship_model"] = sanitized["ai_flagship_model"].strip()
     if "ai_news_model" in sanitized and isinstance(sanitized["ai_news_model"], str):
@@ -274,6 +322,8 @@ async def update_settings_endpoint(payload: Dict[str, Any]) -> Dict[str, Any]:
     if any(
         k in payload
         for k in (
+            "ai_provider",
+            "ai_custom_base_url",
             "ai_flagship_model",
             "ai_news_model",
             "investor_level",
@@ -285,10 +335,12 @@ async def update_settings_endpoint(payload: Dict[str, Any]) -> Dict[str, Any]:
         mins = int(updated.get("schedule_minutes_before_open") or 0)
         hrs, rem = divmod(mins, 60)
         news_model_label = (updated.get("ai_news_model") or "").strip() or "Same as Briefing"
+        provider_cfg = resolve_ai_provider_config(updated)
         await dispatch_event_notification(
             event_id="settings_updated",
             title="Settings / Schedule Updated",
             details=(
+                f"• AI Provider: {provider_cfg['provider_label']}\n"
                 f"• Briefing Model: {updated.get('ai_flagship_model')}\n"
                 f"• News Model: {news_model_label}\n"
                 f"• Advisor Level: {str(updated.get('investor_level') or 'beginner').title()}\n"
@@ -309,11 +361,33 @@ async def update_settings_endpoint(payload: Dict[str, Any]) -> Dict[str, Any]:
 @router.get("/models")
 async def get_openrouter_models_endpoint(
     force_refresh: bool = Query(
-        False, description="Force refresh live OpenRouter model catalog"
+        False, description="Force refresh live model catalog"
+    ),
+    provider: str = Query(
+        "", description="Optional provider override: openrouter | opencode | custom"
+    ),
+    base_url: str = Query(
+        "", description="Optional custom base URL override when provider=custom"
     ),
 ) -> Dict[str, Any]:
-    models = await fetch_openrouter_models(force_refresh=force_refresh)
+    raw_settings = get_settings(include_raw_secrets=True)
+    eff_provider = (provider or raw_settings.get("ai_provider") or "openrouter").strip().lower()
+    if eff_provider not in VALID_AI_PROVIDERS:
+        eff_provider = "openrouter"
+    eff_settings = {
+        **raw_settings,
+        "ai_provider": eff_provider,
+        "ai_custom_base_url": base_url.strip() or raw_settings.get("ai_custom_base_url", ""),
+    }
+    provider_cfg = resolve_ai_provider_config(eff_settings)
+    models = await fetch_openrouter_models(
+        force_refresh=force_refresh,
+        provider=eff_provider,
+        base_url=provider_cfg["base_url"],
+        api_key=provider_cfg["api_key"],
+    )
     return {
+        "provider": eff_provider,
         "count": len(models),
         "models": models,
     }
