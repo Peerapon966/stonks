@@ -18,6 +18,7 @@ from app.database import (
 )
 from app.services.concurrency import broadcast_event
 from app.services.event_notifier import dispatch_event_notification
+from app.services.security import get_client_ip, is_https_request, rate_limiter
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
@@ -36,12 +37,7 @@ def _extract_raw_token(request: Request) -> Optional[str]:
 
 
 def _get_client_ip(request: Request) -> str:
-    forwarded = request.headers.get("X-Forwarded-For")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
-    if request.client and request.client.host:
-        return request.client.host
-    return "unknown"
+    return get_client_ip(request)
 
 
 def _parse_device_name(user_agent: str) -> str:
@@ -125,9 +121,15 @@ async def auth_status_endpoint(request: Request) -> Dict[str, Any]:
 async def login_endpoint(
     payload: LoginPayload, request: Request, response: Response
 ) -> Dict[str, Any]:
+    client_ip = _get_client_ip(request)
+    if not rate_limiter.allow(f"login:{client_ip}", limit=12, window_seconds=60.0):
+        raise HTTPException(
+            status_code=429,
+            detail="Too many login attempts. Please wait a minute and try again.",
+        )
+
     sync_admin_password_from_env()
     admin_pwd = get_current_admin_password()
-    client_ip = _get_client_ip(request)
     device = _parse_device_name(request.headers.get("User-Agent", ""))
 
     if not admin_pwd:
@@ -138,11 +140,12 @@ async def login_endpoint(
         }
 
     if not hmac.compare_digest(payload.password.strip(), admin_pwd):
-        await dispatch_event_notification(
-            event_id="login_failed",
-            title="Failed Login Attempt",
-            details=f"• Device: {device}\n• IP: {client_ip}",
-        )
+        if rate_limiter.allow(f"login_fail_alert:{client_ip}", limit=3, window_seconds=300.0):
+            await dispatch_event_notification(
+                event_id="login_failed",
+                title="Failed Login Attempt",
+                details=f"• Device: {device}\n• IP: {client_ip}",
+            )
         raise HTTPException(status_code=401, detail="Invalid admin password.")
 
     session_info = create_auth_session(device_name=device, ip_address=client_ip)
@@ -153,6 +156,7 @@ async def login_endpoint(
         value=raw_token,
         max_age=COOKIE_MAX_AGE,
         httponly=True,
+        secure=is_https_request(request),
         samesite="lax",
         path="/",
     )
@@ -178,6 +182,10 @@ async def exchange_line_ticket_endpoint(
     payload: LineTicketPayload, request: Request, response: Response
 ) -> Dict[str, Any]:
     """Exchange a 5-minute single-use LINE magic ticket for an authenticated session cookie."""
+    client_ip = _get_client_ip(request)
+    if not rate_limiter.allow(f"ticket:{client_ip}", limit=15, window_seconds=60.0):
+        raise HTTPException(status_code=429, detail="Too many ticket attempts. Try again shortly.")
+
     valid = consume_line_magic_ticket(payload.ticket)
     if not valid:
         raise HTTPException(
@@ -185,7 +193,6 @@ async def exchange_line_ticket_endpoint(
             detail="This 5-minute LINE portfolio form link has expired or was already used. Tap 'Update Port' in LINE again.",
         )
 
-    client_ip = _get_client_ip(request)
     device = "LINE In-App Browser (Magic Link)"
     session_info = create_auth_session(device_name=device, ip_address=client_ip, ttl_days=7)
     raw_token = session_info.pop("raw_token")
@@ -195,6 +202,7 @@ async def exchange_line_ticket_endpoint(
         value=raw_token,
         max_age=7 * 24 * 3600,
         httponly=True,
+        secure=is_https_request(request),
         samesite="lax",
         path="/",
     )

@@ -70,7 +70,14 @@ export const ChannelsSection: React.FC<ChannelsSectionProps> = ({
       return next;
     });
     try {
-      const saved = await api.updateSettings(formSettings);
+      const payloadToSave: Partial<AppSettings> = { ...formSettings };
+      if (!payloadToSave.ai_custom_api_key?.trim()) {
+        delete payloadToSave.ai_custom_api_key;
+      }
+      if (!payloadToSave.clear_ai_custom_api_key) {
+        delete payloadToSave.clear_ai_custom_api_key;
+      }
+      const saved = await api.updateSettings(payloadToSave);
       onSettingsChanged(
         saved.settings,
         saved.scheduler,

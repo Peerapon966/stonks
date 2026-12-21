@@ -215,18 +215,22 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({
       setIsSearchingTicker(false);
       return;
     }
+    let cancelled = false;
     const timer = setTimeout(async () => {
       setIsSearchingTicker(true);
       try {
         const res = await api.searchTickers(txTicker.trim());
-        setTickerSuggestions(res.results || []);
+        if (!cancelled) setTickerSuggestions(res.results || []);
       } catch {
-        setTickerSuggestions([]);
+        if (!cancelled) setTickerSuggestions([]);
       } finally {
-        setIsSearchingTicker(false);
+        if (!cancelled) setIsSearchingTicker(false);
       }
     }, 220);
-    return () => clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
   }, [txTicker, showSuggestions, formMode, stockSide]);
 
   // Debounced live ledger calculation preview

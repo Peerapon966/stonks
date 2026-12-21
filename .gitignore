@@ -13,6 +13,9 @@ tailscale-state/
 deploy/data/
 deploy/tailscale/state/
 *.db
+*.db-wal
+*.db-shm
+*.tsbuildinfo
 *.sqlite3
 
 # Node / Vite

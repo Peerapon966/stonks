@@ -1,3 +1,4 @@
+import asyncio
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 from zoneinfo import ZoneInfo
@@ -50,8 +51,6 @@ async def get_enriched_portfolio(force_refresh: bool = False) -> Dict[str, Any]:
     """Return portfolio holdings enriched with 2-min cached quotes, All-Time P&L, Cash Ledger stats, and equity history."""
     settings = get_settings()
     finnhub_key = (settings.get("finnhub_api_key") or "").strip()
-    fx_data = await get_usd_thb_rate(force_refresh=force_refresh)
-    fx_rate = float(fx_data["rate"])
 
     holdings = list_holdings()
     watchlist_rows = list_watchlist()
@@ -60,9 +59,13 @@ async def get_enriched_portfolio(force_refresh: bool = False) -> Dict[str, Any]:
     # Include VOO if we have holdings/cash so the S&P 500 benchmark point stays fresh
     extra_bench = ["VOO"] if (tickers and "VOO" not in tickers) else []
     all_quote_tickers = list(dict.fromkeys(tickers + watch_tickers + extra_bench))
-    quotes = await get_quotes_for_tickers(
-        tickers=all_quote_tickers, finnhub_api_key=finnhub_key, force_refresh=force_refresh
+    fx_data, quotes = await asyncio.gather(
+        get_usd_thb_rate(force_refresh=force_refresh),
+        get_quotes_for_tickers(
+            tickers=all_quote_tickers, finnhub_api_key=finnhub_key, force_refresh=force_refresh
+        ),
     )
+    fx_rate = float(fx_data["rate"])
 
     enriched: List[Dict[str, Any]] = []
     total_market_value_usd = 0.0
@@ -304,12 +307,15 @@ async def run_news_refresh_pipeline() -> Dict[str, Any]:
                 broadcast_event("news_completed", {"count": 0})
                 return saved
 
-            raw_news_by_ticker: Dict[str, List[Dict[str, Any]]] = {}
-            for h in holdings:
-                sym = h["ticker"]
-                raw_news_by_ticker[sym] = await fetch_news_for_ticker(
-                    symbol=sym, finnhub_api_key=finnhub_key, max_articles=8
+            fetched_news = await asyncio.gather(
+                *(
+                    fetch_news_for_ticker(symbol=h["ticker"], finnhub_api_key=finnhub_key, max_articles=8)
+                    for h in holdings
                 )
+            )
+            raw_news_by_ticker: Dict[str, List[Dict[str, Any]]] = {
+                h["ticker"]: arts for h, arts in zip(holdings, fetched_news)
+            }
 
             ai_news = await generate_news_summaries(
                 holdings=holdings,
@@ -381,28 +387,19 @@ async def run_daily_briefing_pipeline(
                     trading_date=trading_date, refresh_news=False, source=source
                 )
 
-            port_data = await get_enriched_portfolio(force_refresh=True)
+            port_data, macro_pulse = await asyncio.gather(
+                get_enriched_portfolio(force_refresh=True),
+                fetch_macro_pulse(),
+            )
             fx_rate = float(port_data["fx"]["rate"])
             enriched_holdings = port_data["holdings"]
             tickers = [h["ticker"] for h in enriched_holdings]
-            macro_pulse = await fetch_macro_pulse()
 
             quote_types = {
                 h["ticker"]: (h.get("quant") or {}).get("quote_type")
                 for h in enriched_holdings
             }
-            deep_catalysts = await get_deep_catalysts_for_tickers(
-                tickers=tickers, quote_types=quote_types
-            )
-            for h in enriched_holdings:
-                q = h.setdefault("quant", {})
-                dc = deep_catalysts.get(h["ticker"])
-                if dc:
-                    q["earnings_surprises"] = dc.get("earnings_surprises") or []
-                    q["recent_analyst_actions"] = dc.get("recent_analyst_actions") or []
-
             previous_briefing = get_previous_briefing_session(before_trading_date=trading_date)
-
             stored_news_full = get_news_snapshots(tickers=tickers, include_raw_articles=True)
             stored_by_sym: Dict[str, Dict[str, Any]] = {
                 item["ticker"]: item for item in stored_news_full.get("items", [])
@@ -410,6 +407,7 @@ async def run_daily_briefing_pipeline(
 
             raw_news_by_ticker: Dict[str, List[Dict[str, Any]]] = {}
             stored_summaries_clean: List[Dict[str, Any]] = []
+            missing_news_syms: List[str] = []
             for h in enriched_holdings:
                 sym = h["ticker"]
                 stored_item = stored_by_sym.get(sym)
@@ -425,21 +423,38 @@ async def run_daily_briefing_pipeline(
                         }
                     )
                 else:
-                    raw_news_by_ticker[sym] = await fetch_news_for_ticker(
-                        symbol=sym, finnhub_api_key=finnhub_key, max_articles=8
-                    )
+                    missing_news_syms.append(sym)
 
             available_cash_usd = float(port_data["summary"].get("available_cash_usd") or 0.0)
             watch_syms = [w["ticker"] for w in (port_data.get("watchlist") or []) if w.get("ticker")]
-            discovery_context_md: Optional[str] = None
-            try:
-                discovery_context_md = await build_briefing_discovery_context(
-                    enriched_holdings=enriched_holdings,
-                    available_cash_usd=available_cash_usd,
-                    watchlist_tickers=watch_syms,
-                )
-            except Exception:
-                discovery_context_md = None
+
+            async def _safe_discovery() -> Optional[str]:
+                try:
+                    return await build_briefing_discovery_context(
+                        enriched_holdings=enriched_holdings,
+                        available_cash_usd=available_cash_usd,
+                        watchlist_tickers=watch_syms,
+                    )
+                except Exception:
+                    return None
+
+            deep_catalysts, discovery_context_md, *missing_news_list = await asyncio.gather(
+                get_deep_catalysts_for_tickers(tickers=tickers, quote_types=quote_types),
+                _safe_discovery(),
+                *(
+                    fetch_news_for_ticker(symbol=s, finnhub_api_key=finnhub_key, max_articles=8)
+                    for s in missing_news_syms
+                ),
+            )
+            for sym, arts in zip(missing_news_syms, missing_news_list):
+                raw_news_by_ticker[sym] = arts
+
+            for h in enriched_holdings:
+                q = h.setdefault("quant", {})
+                dc = deep_catalysts.get(h["ticker"])
+                if dc:
+                    q["earnings_surprises"] = dc.get("earnings_surprises") or []
+                    q["recent_analyst_actions"] = dc.get("recent_analyst_actions") or []
 
             # Inject user's configured Trading & Risk Guardrails (Run'n Gun sleeve, max swing size, dry powder)
             try:

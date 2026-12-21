@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bell,
   Bot,
@@ -17,10 +17,20 @@ import {
   SchedulerStatus,
   SupportedEventItem,
 } from '../api';
-import { AiAdvisorSection } from './settings/AiAdvisorSection';
-import { ChannelsSection } from './settings/ChannelsSection';
-import { ScheduleSection } from './settings/ScheduleSection';
-import { SecurityAlertsSection } from './settings/SecurityAlertsSection';
+import { LoadingSpinner } from '../components/LoadingSpinner';
+
+const AiAdvisorSection = lazy(() =>
+  import('./settings/AiAdvisorSection').then((m) => ({ default: m.AiAdvisorSection }))
+);
+const ChannelsSection = lazy(() =>
+  import('./settings/ChannelsSection').then((m) => ({ default: m.ChannelsSection }))
+);
+const ScheduleSection = lazy(() =>
+  import('./settings/ScheduleSection').then((m) => ({ default: m.ScheduleSection }))
+);
+const SecurityAlertsSection = lazy(() =>
+  import('./settings/SecurityAlertsSection').then((m) => ({ default: m.SecurityAlertsSection }))
+);
 
 const MODEL_ID_FORMAT_RE = /^[a-zA-Z0-9._-]+\/[a-zA-Z0-9._:@/-]+$/;
 const FLEX_MODEL_ID_FORMAT_RE = /^[a-zA-Z0-9._:@/-]+$/;
@@ -126,10 +136,14 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [isSavingSettings, setIsSavingSettings] = useState(false);
   const [settingsSavedMsg, setSettingsSavedMsg] = useState<string | null>(null);
   const [serverFieldErrors, setServerFieldErrors] = useState<Record<string, string>>({});
+  const isDirtyRef = useRef(false);
+  const modelsReqSeqRef = useRef(0);
 
   useEffect(() => {
-    setFormSettings(settings);
-    setServerFieldErrors({});
+    if (!isDirtyRef.current) {
+      setFormSettings(settings);
+      setServerFieldErrors({});
+    }
   }, [settings]);
 
   useEffect(() => {
@@ -146,6 +160,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   ) => {
     const prov = providerOverride || activeProvider;
     const baseUrl = baseUrlOverride ?? activeCustomBaseUrl;
+    const reqId = ++modelsReqSeqRef.current;
     setLoadingModels(true);
     if (modelsProvider && modelsProvider !== prov) {
       setModels([]);
@@ -157,14 +172,18 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         prov,
         prov === 'custom' ? baseUrl : undefined
       );
+      if (reqId !== modelsReqSeqRef.current) return;
       setModels(res.models || []);
       setModelsProvider(res.provider || prov);
     } catch (err) {
+      if (reqId !== modelsReqSeqRef.current) return;
       console.error('Failed to load AI models:', err);
       setModels([]);
       setModelsProvider(prov);
     } finally {
-      setLoadingModels(false);
+      if (reqId === modelsReqSeqRef.current) {
+        setLoadingModels(false);
+      }
     }
   };
 
@@ -216,6 +235,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   }, [formSettings, settings]);
 
   const isDirty = hasUnsavedConfigChanges;
+  isDirtyRef.current = isDirty;
 
   useEffect(() => {
     onDirtyChange(isDirty);
@@ -344,6 +364,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         delete payloadToSave.clear_ai_custom_api_key;
       }
       const res = await api.updateSettings(payloadToSave);
+      isDirtyRef.current = false;
+      setFormSettings(res.settings);
       onSettingsChanged(
         res.settings,
         res.scheduler,
@@ -472,6 +494,13 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
         {/* Active Section Content */}
         <section className="md:col-span-9 space-y-6">
+          <Suspense
+            fallback={
+              <div className="flex min-h-[260px] items-center justify-center rounded-2xl border border-slate-800 bg-slate-900/75">
+                <LoadingSpinner label="Loading settings..." />
+              </div>
+            }
+          >
           {activeSection === 'ai' && (
             <AiAdvisorSection
               formSettings={formSettings}
@@ -525,6 +554,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               onSubmit={handleSaveSettings}
             />
           )}
+          </Suspense>
         </section>
       </div>
 

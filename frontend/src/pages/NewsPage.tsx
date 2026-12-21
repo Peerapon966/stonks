@@ -5,6 +5,7 @@ import {
   getSentimentBadgeClass,
   getTradingViewChartUrl,
   HoldingItem,
+  isSafeHttpUrl,
   isValidStrategyTag,
   matchesTickerQuery,
   NewsFeedResponse,
@@ -167,10 +168,20 @@ export const NewsPage: React.FC<NewsPageProps> = ({
     setPage((prev) => Math.min(prev, maxPage));
   }, [filteredItems.length]);
 
-  const paginated = filteredItems.slice(
-    (page - 1) * NEWS_PAGE_SIZE,
-    page * NEWS_PAGE_SIZE
-  );
+  const paginatedWithPairs = useMemo(() => {
+    const slice = filteredItems.slice(
+      (page - 1) * NEWS_PAGE_SIZE,
+      page * NEWS_PAGE_SIZE
+    );
+    return slice.map((item) => ({
+      item,
+      bulletPairs: pairBulletsWithRefs(
+        item.summary_bullets || [],
+        item.references || [],
+        item.ticker
+      ),
+    }));
+  }, [filteredItems, page]);
 
   return (
     <div className="mx-auto w-full max-w-6xl px-3.5 py-5 sm:px-6 pb-16 space-y-4">
@@ -312,13 +323,8 @@ export const NewsPage: React.FC<NewsPageProps> = ({
       ) : (
         <>
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-            {paginated.map((item) => {
+            {paginatedWithPairs.map(({ item, bulletPairs }) => {
               const newsTag = holdingTagByTicker.get(item.ticker.toUpperCase());
-              const bulletPairs = pairBulletsWithRefs(
-                item.summary_bullets || [],
-                item.references || [],
-                item.ticker
-              );
 
               return (
                 <div
@@ -372,7 +378,7 @@ export const NewsPage: React.FC<NewsPageProps> = ({
                         <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400" />
                         <span className="flex-1 leading-relaxed">
                           <span>{renderInline(bullet)}</span>
-                          {ref && ref.url && (
+                          {ref && isSafeHttpUrl(ref.url) && (
                             <a
                               href={ref.url}
                               target="_blank"

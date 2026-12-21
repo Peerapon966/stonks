@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useDeferredValue, useMemo, useState } from 'react';
 import { ChevronDown, ChevronUp, LineChart, RotateCcw, Sparkles } from 'lucide-react';
 import {
   Currency,
@@ -113,7 +113,7 @@ function simulateClientPath(
   return totals;
 }
 
-export const TrajectorySimulatorCard: React.FC<TrajectorySimulatorCardProps> = ({
+export const TrajectorySimulatorCard: React.FC<TrajectorySimulatorCardProps> = React.memo(({
   data,
   currency,
 }) => {
@@ -123,13 +123,17 @@ export const TrajectorySimulatorCard: React.FC<TrajectorySimulatorCardProps> = (
   const [useRealBaht, setUseRealBaht] = useState(false);
   const [extraMonthlyDcaThb, setExtraMonthlyDcaThb] = useState(0);
   const [extraBonusThb, setExtraBonusThb] = useState(0);
+  const deferredExtraMonthlyDcaThb = useDeferredValue(extraMonthlyDcaThb);
+  const deferredExtraBonusThb = useDeferredValue(extraBonusThb);
   const [showMilestones, setShowMilestones] = useState(false);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
   const isWhatIfActive = extraMonthlyDcaThb !== 0 || extraBonusThb !== 0;
+  const isDeferredWhatIfActive =
+    deferredExtraMonthlyDcaThb !== 0 || deferredExtraBonusThb !== 0;
 
   const simPoints = useMemo<SimPoint[]>(() => {
-    if (!isWhatIfActive) {
+    if (!isDeferredWhatIfActive) {
       return trajectory.points.map((pt) => ({
         age: pt.age,
         calendarYear: pt.calendar_year,
@@ -178,16 +182,16 @@ export const TrajectorySimulatorCard: React.FC<TrajectorySimulatorCardProps> = (
         : { us_portfolio: 1, cash_emergency: 0, thai_retirement: 0, gold_crypto: 0 };
 
     const monthlyInflows: Record<WealthBucketId, number> = {
-      us_portfolio: Math.max(0, dcaRaw.us_portfolio + extraMonthlyDcaThb * weights.us_portfolio),
-      cash_emergency: Math.max(0, dcaRaw.cash_emergency + extraMonthlyDcaThb * weights.cash_emergency),
+      us_portfolio: Math.max(0, dcaRaw.us_portfolio + deferredExtraMonthlyDcaThb * weights.us_portfolio),
+      cash_emergency: Math.max(0, dcaRaw.cash_emergency + deferredExtraMonthlyDcaThb * weights.cash_emergency),
       thai_retirement:
-        Math.max(0, dcaRaw.thai_retirement + extraMonthlyDcaThb * weights.thai_retirement) +
+        Math.max(0, dcaRaw.thai_retirement + deferredExtraMonthlyDcaThb * weights.thai_retirement) +
         cashflow.auto_retirement_monthly_thb,
-      gold_crypto: Math.max(0, dcaRaw.gold_crypto + extraMonthlyDcaThb * weights.gold_crypto),
+      gold_crypto: Math.max(0, dcaRaw.gold_crypto + deferredExtraMonthlyDcaThb * weights.gold_crypto),
     };
 
     const infl = useRealBaht ? profile.inflation_rate_pct : 0;
-    const bonusNet = Math.max(0, cashflow.annual_bonus_net_est_thb + extraBonusThb);
+    const bonusNet = Math.max(0, cashflow.annual_bonus_net_est_thb + deferredExtraBonusThb);
     const phases = profile.life_phases || [];
     const bear = simulateClientPath(
       startBalances,
@@ -202,8 +206,8 @@ export const TrajectorySimulatorCard: React.FC<TrajectorySimulatorCardProps> = (
       profile.current_age,
       phases,
       cashflow.auto_retirement_monthly_thb,
-      extraMonthlyDcaThb,
-      extraBonusThb
+      deferredExtraMonthlyDcaThb,
+      deferredExtraBonusThb
     );
     const base = simulateClientPath(
       startBalances,
@@ -218,8 +222,8 @@ export const TrajectorySimulatorCard: React.FC<TrajectorySimulatorCardProps> = (
       profile.current_age,
       phases,
       cashflow.auto_retirement_monthly_thb,
-      extraMonthlyDcaThb,
-      extraBonusThb
+      deferredExtraMonthlyDcaThb,
+      deferredExtraBonusThb
     );
     const bull = simulateClientPath(
       startBalances,
@@ -234,8 +238,8 @@ export const TrajectorySimulatorCard: React.FC<TrajectorySimulatorCardProps> = (
       profile.current_age,
       phases,
       cashflow.auto_retirement_monthly_thb,
-      extraMonthlyDcaThb,
-      extraBonusThb
+      deferredExtraMonthlyDcaThb,
+      deferredExtraBonusThb
     );
 
     return trajectory.points.map((pt, idx) => ({
@@ -247,14 +251,14 @@ export const TrajectorySimulatorCard: React.FC<TrajectorySimulatorCardProps> = (
       checkpoint: pt.checkpoint_target_thb,
     }));
   }, [
-    isWhatIfActive,
+    isDeferredWhatIfActive,
     trajectory,
     useRealBaht,
     data.buckets,
-    extraMonthlyDcaThb,
+    deferredExtraMonthlyDcaThb,
     cashflow.auto_retirement_monthly_thb,
     cashflow.annual_bonus_net_est_thb,
-    extraBonusThb,
+    deferredExtraBonusThb,
     profile.inflation_rate_pct,
     profile.annual_income_growth_pct,
     profile.current_age,
@@ -263,11 +267,6 @@ export const TrajectorySimulatorCard: React.FC<TrajectorySimulatorCardProps> = (
 
   const finalPoint = simPoints[simPoints.length - 1];
   const targetVal = profile.target_net_worth_thb;
-  const maxVal = Math.max(
-    targetVal * 1.1,
-    ...simPoints.map((p) => p.bull),
-    1_000_000
-  );
 
   // Pure SVG Chart Dimensions
   const W = 720;
@@ -276,23 +275,35 @@ export const TrajectorySimulatorCard: React.FC<TrajectorySimulatorCardProps> = (
   const plotW = W - PAD.left - PAD.right;
   const plotH = H - PAD.top - PAD.bottom;
 
-  const xFor = (idx: number) =>
-    PAD.left + (simPoints.length > 1 ? (idx / (simPoints.length - 1)) * plotW : 0);
-  const yFor = (val: number) =>
-    PAD.top + plotH - Math.min(1, Math.max(0, val / maxVal)) * plotH;
+  const { maxVal, xFor, yFor, conePolygon, bearPath, bullPath, basePath, targetY } = useMemo(() => {
+    const mv = Math.max(targetVal * 1.1, ...simPoints.map((p) => p.bull), 1_000_000);
+    const xFn = (idx: number) =>
+      PAD.left + (simPoints.length > 1 ? (idx / (simPoints.length - 1)) * plotW : 0);
+    const yFn = (val: number) =>
+      PAD.top + plotH - Math.min(1, Math.max(0, val / mv)) * plotH;
+    const mkPath = (pick: (p: SimPoint) => number) =>
+      simPoints
+        .map((p, i) => `${i === 0 ? 'M' : 'L'} ${xFn(i).toFixed(1)} ${yFn(pick(p)).toFixed(1)}`)
+        .join(' ');
+    const poly = [
+      ...simPoints.map((p, i) => `${xFn(i).toFixed(1)},${yFn(p.bull).toFixed(1)}`),
+      ...[...simPoints].reverse().map((p, revI) => {
+        const idx = simPoints.length - 1 - revI;
+        return `${xFn(idx).toFixed(1)},${yFn(p.bear).toFixed(1)}`;
+      }),
+    ].join(' ');
+    return {
+      maxVal: mv,
+      xFor: xFn,
+      yFor: yFn,
+      conePolygon: poly,
+      bearPath: mkPath((p) => p.bear),
+      bullPath: mkPath((p) => p.bull),
+      basePath: mkPath((p) => p.base),
+      targetY: yFn(targetVal),
+    };
+  }, [simPoints, targetVal, plotW, plotH]);
 
-  const linePath = (vals: number[]) =>
-    vals.map((v, i) => `${i === 0 ? 'M' : 'L'} ${xFor(i).toFixed(1)} ${yFor(v).toFixed(1)}`).join(' ');
-
-  const conePolygon = [
-    ...simPoints.map((p, i) => `${xFor(i).toFixed(1)},${yFor(p.bull).toFixed(1)}`),
-    ...[...simPoints].reverse().map((p, revI) => {
-      const idx = simPoints.length - 1 - revI;
-      return `${xFor(idx).toFixed(1)},${yFor(p.bear).toFixed(1)}`;
-    }),
-  ].join(' ');
-
-  const targetY = yFor(targetVal);
   const activePt = hoverIdx !== null ? simPoints[hoverIdx] : finalPoint;
 
   return (
@@ -453,14 +464,14 @@ export const TrajectorySimulatorCard: React.FC<TrajectorySimulatorCardProps> = (
 
           {/* Bear & Bull Lines */}
           <path
-            d={linePath(simPoints.map((p) => p.bear))}
+            d={bearPath}
             fill="none"
             stroke="#fbbf24"
             strokeOpacity="0.6"
             strokeWidth="1.5"
           />
           <path
-            d={linePath(simPoints.map((p) => p.bull))}
+            d={bullPath}
             fill="none"
             stroke="#38bdf8"
             strokeOpacity="0.7"
@@ -469,7 +480,7 @@ export const TrajectorySimulatorCard: React.FC<TrajectorySimulatorCardProps> = (
 
           {/* Base Projection Line */}
           <path
-            d={linePath(simPoints.map((p) => p.base))}
+            d={basePath}
             fill="none"
             stroke="#10b981"
             strokeWidth="2.8"
@@ -695,4 +706,4 @@ export const TrajectorySimulatorCard: React.FC<TrajectorySimulatorCardProps> = (
       </div>
     </section>
   );
-};
+});

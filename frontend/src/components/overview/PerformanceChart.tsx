@@ -25,7 +25,7 @@ const RANGE_DAYS: Record<Exclude<RangeKey, 'ALL'>, number> = {
   '3M': 90,
 };
 
-export const PerformanceChart: React.FC<PerformanceChartProps> = ({
+export const PerformanceChart: React.FC<PerformanceChartProps> = React.memo(({
   history,
   currency,
   fxRate,
@@ -67,7 +67,59 @@ export const PerformanceChart: React.FC<PerformanceChartProps> = ({
     });
   }, [points]);
 
+  const svgWidth = 640;
+  const svgHeight = 164;
+  const padX = 12;
+  const padY = 16;
+
+  const chartGeom = useMemo(() => {
+    const portVals = points.map((p) =>
+      metric === 'pnl' ? p.all_time_pnl_usd : p.all_time_return_pct
+    );
+    const benchVals =
+      metric === 'pct' && showVoo && hasVooSeries
+        ? (vooPctSeries.filter((v): v is number => v !== null) as number[])
+        : [];
+    const allVals = [...portVals, ...benchVals, 0];
+    const minVal = Math.min(...allVals);
+    const maxVal = Math.max(...allVals);
+    const span = maxVal - minVal || 1;
+
+    const toX = (idx: number) =>
+      points.length <= 1
+        ? svgWidth / 2
+        : padX + (idx / (points.length - 1)) * (svgWidth - padX * 2);
+    const toY = (val: number) =>
+      svgHeight - padY - ((val - minVal) / span) * (svgHeight - padY * 2);
+
+    const zeroY = toY(0);
+    const portPath = portVals
+      .map((v, i) => `${i === 0 ? 'M' : 'L'} ${toX(i).toFixed(1)} ${toY(v).toFixed(1)}`)
+      .join(' ');
+    const areaPath =
+      points.length > 1
+        ? `${portPath} L ${toX(points.length - 1).toFixed(1)} ${zeroY.toFixed(
+            1
+          )} L ${toX(0).toFixed(1)} ${zeroY.toFixed(1)} Z`
+        : '';
+
+    const vooPath =
+      metric === 'pct' && showVoo && hasVooSeries
+        ? vooPctSeries
+            .map((v, i) =>
+              v === null ? null : { x: toX(i).toFixed(1), y: toY(v).toFixed(1) }
+            )
+            .filter((pt): pt is { x: string; y: string } => pt !== null)
+            .map((pt, idx) => `${idx === 0 ? 'M' : 'L'} ${pt.x} ${pt.y}`)
+            .join(' ')
+        : '';
+
+    return { portVals, toX, toY, zeroY, portPath, areaPath, vooPath };
+  }, [points, metric, showVoo, hasVooSeries, vooPctSeries]);
+
   if (!history || history.length === 0) return null;
+
+  const { portVals, toX, toY, zeroY, portPath, areaPath, vooPath } = chartGeom;
 
   const activePoint =
     hoverIdx !== null && points[hoverIdx] ? points[hoverIdx] : points[points.length - 1];
@@ -75,52 +127,6 @@ export const PerformanceChart: React.FC<PerformanceChartProps> = ({
     hoverIdx !== null && vooPctSeries[hoverIdx] !== undefined
       ? vooPctSeries[hoverIdx]
       : vooPctSeries[points.length - 1];
-
-  const svgWidth = 640;
-  const svgHeight = 164;
-  const padX = 12;
-  const padY = 16;
-
-  const portVals = points.map((p) =>
-    metric === 'pnl' ? p.all_time_pnl_usd : p.all_time_return_pct
-  );
-  const benchVals =
-    metric === 'pct' && showVoo && hasVooSeries
-      ? (vooPctSeries.filter((v): v is number => v !== null) as number[])
-      : [];
-  const allVals = [...portVals, ...benchVals, 0];
-  const minVal = Math.min(...allVals);
-  const maxVal = Math.max(...allVals);
-  const span = maxVal - minVal || 1;
-
-  const toX = (idx: number) =>
-    points.length <= 1
-      ? svgWidth / 2
-      : padX + (idx / (points.length - 1)) * (svgWidth - padX * 2);
-  const toY = (val: number) =>
-    svgHeight - padY - ((val - minVal) / span) * (svgHeight - padY * 2);
-
-  const zeroY = toY(0);
-  const portPath = portVals
-    .map((v, i) => `${i === 0 ? 'M' : 'L'} ${toX(i).toFixed(1)} ${toY(v).toFixed(1)}`)
-    .join(' ');
-  const areaPath =
-    points.length > 1
-      ? `${portPath} L ${toX(points.length - 1).toFixed(1)} ${zeroY.toFixed(
-          1
-        )} L ${toX(0).toFixed(1)} ${zeroY.toFixed(1)} Z`
-      : '';
-
-  const vooPath =
-    metric === 'pct' && showVoo && hasVooSeries
-      ? vooPctSeries
-          .map((v, i) =>
-            v === null ? null : { x: toX(i).toFixed(1), y: toY(v).toFixed(1) }
-          )
-          .filter((pt): pt is { x: string; y: string } => pt !== null)
-          .map((pt, idx) => `${idx === 0 ? 'M' : 'L'} ${pt.x} ${pt.y}`)
-          .join(' ')
-      : '';
 
   const latestPositive = (activePoint?.all_time_pnl_usd ?? 0) >= 0;
   const strokeColor = latestPositive ? '#34d399' : '#fb7185';
@@ -351,4 +357,4 @@ export const PerformanceChart: React.FC<PerformanceChartProps> = ({
       )}
     </div>
   );
-};
+});

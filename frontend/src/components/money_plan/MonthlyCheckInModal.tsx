@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { CalendarCheck2, CheckCircle2, X } from 'lucide-react';
 import {
   Currency,
@@ -37,9 +37,12 @@ export const MonthlyCheckInModal: React.FC<MonthlyCheckInModalProps> = ({
   const fxRate = data.fx.rate || 34.5;
   const [drafts, setDrafts] = useState<Record<number, string>>({});
   const [error, setError] = useState<string | null>(null);
+  const prevOpenRef = useRef(false);
 
   useEffect(() => {
-    if (!open) return;
+    const justOpened = open && !prevOpenRef.current;
+    prevOpenRef.current = open;
+    if (!justOpened) return;
     const init: Record<number, string> = {};
     for (const acc of data.accounts) {
       init[acc.id] = String(acc.balance);

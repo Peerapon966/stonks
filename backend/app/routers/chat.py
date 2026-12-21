@@ -1,11 +1,13 @@
 import asyncio
+from collections import OrderedDict
 from datetime import datetime, timezone
+import hmac
 import logging
 import re
 from typing import Any, Dict, List, Optional
 from urllib.parse import parse_qs
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from app.database import (
@@ -20,7 +22,7 @@ from app.database import (
     preview_transaction,
     update_settings,
 )
-from app.plugins.line_plugin import line_plugin
+from app.plugins.line_plugin import consume_trade_confirm_nonce, line_plugin
 from app.routers.auth import require_auth
 from app.services.ai_advisor import (
     ChatCancelledError,
@@ -43,10 +45,15 @@ from app.services.event_notifier import dispatch_event_notification
 from app.services.market_data import get_usd_thb_rate
 from app.services.market_discovery import build_full_scout_dossier
 from app.services.pipeline import get_enriched_portfolio, run_daily_briefing_pipeline
+from app.services.security import redact_url_secrets
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api", tags=["chat"])
+
+_SEEN_LINE_EVENT_IDS: "OrderedDict[str, float]" = OrderedDict()
+_LINE_LINK_FAIL_COUNT = 0
+_SAFE_HOST_RE = re.compile(r"^[A-Za-z0-9.\-]+(?::\d{1,5})?$")
 
 TRADE_CMD_REGEX = re.compile(
     r"^(BUY|SELL)\s+([A-Za-z0-9.\-]+)\s+(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)(?:\s+(CORE|SATELLITE|TRADE))?$",
@@ -301,8 +308,10 @@ def _resolve_public_base_url(request: Request) -> str:
     configured = get_env_var("STONKS_PUBLIC_APP_URL").rstrip("/")
     if configured:
         return configured
-    proto = request.headers.get("X-Forwarded-Proto") or request.url.scheme or "https"
-    host = request.headers.get("X-Forwarded-Host") or request.headers.get("Host") or "localhost:8000"
+    raw_proto = (request.headers.get("X-Forwarded-Proto") or request.url.scheme or "https").split(",")[0].strip().lower()
+    proto = raw_proto if raw_proto in ("http", "https") else "https"
+    raw_host = (request.headers.get("X-Forwarded-Host") or request.headers.get("Host") or "localhost:8000").split(",")[0].strip()
+    host = raw_host if _SAFE_HOST_RE.match(raw_host) else "localhost:8000"
     return f"{proto}://{host}"
 
 
@@ -348,8 +357,10 @@ async def _format_portfolio_for_line() -> str:
 @router.post("/webhooks/line")
 async def line_webhook_endpoint(
     request: Request,
+    background_tasks: BackgroundTasks,
     x_line_signature: Optional[str] = Header(None, alias="X-Line-Signature"),
 ) -> Dict[str, Any]:
+    global _LINE_LINK_FAIL_COUNT
     body_bytes = await request.body()
     try:
         events = line_plugin.verify_and_parse_webhook(
@@ -366,12 +377,20 @@ async def line_webhook_endpoint(
     processed = 0
 
     for ev in events:
+        event_id = str(ev.get("event_id") or "").strip()
+        if event_id:
+            if event_id in _SEEN_LINE_EVENT_IDS:
+                continue
+            _SEEN_LINE_EVENT_IDS[event_id] = datetime.now(timezone.utc).timestamp()
+            while len(_SEEN_LINE_EVENT_IDS) > 512:
+                _SEEN_LINE_EVENT_IDS.popitem(last=False)
+
         sender_uid = (ev.get("user_id") or "").strip()
         reply_token = ev.get("reply_token")
         ev_type = ev.get("event_type")
         text = (ev.get("text") or "").strip()
 
-        # 1. Check 1-Time 6-Digit Account Linking Command ("LINK 123456")
+        # 1. Check 1-Time 6-Digit Account Linking Command ("LINK 123456") with constant-time check & lockout
         if ev_type == "text":
             link_match = LINK_CMD_REGEX.match(text)
             if link_match:
@@ -379,23 +398,33 @@ async def line_webhook_endpoint(
                 expected_code = (settings.get("line_link_code") or "").strip()
                 exp_iso = (settings.get("line_link_code_expires_at") or "").strip()
                 now_str = datetime.now(timezone.utc).isoformat()
-                if expected_code and code_sent == expected_code and exp_iso >= now_str and sender_uid:
-                    settings = update_settings(
-                        {
-                            "line_user_id": sender_uid,
-                            "line_enabled": True,
-                            "line_link_code": "",
-                            "line_link_code_expires_at": "",
-                        }
-                    )
-                    whitelisted_uid = sender_uid
-                    await line_plugin.send_chat_reply(
-                        reply_token=reply_token,
-                        user_id=sender_uid,
-                        text=f"✅ Personal LINE account linked!\nYour whitelisted LINE User ID is:\n{sender_uid}",
-                    )
-                    processed += 1
-                    continue
+                if expected_code and exp_iso >= now_str and sender_uid:
+                    if hmac.compare_digest(code_sent, expected_code):
+                        _LINE_LINK_FAIL_COUNT = 0
+                        settings = update_settings(
+                            {
+                                "line_user_id": sender_uid,
+                                "line_enabled": True,
+                                "line_link_code": "",
+                                "line_link_code_expires_at": "",
+                            }
+                        )
+                        whitelisted_uid = sender_uid
+                        await line_plugin.send_chat_reply(
+                            reply_token=reply_token,
+                            user_id=sender_uid,
+                            text=f"✅ Personal LINE account linked!\nYour whitelisted LINE User ID is:\n{sender_uid}",
+                        )
+                        processed += 1
+                        continue
+                    _LINE_LINK_FAIL_COUNT += 1
+                    if _LINE_LINK_FAIL_COUNT >= 5:
+                        _LINE_LINK_FAIL_COUNT = 0
+                        settings = update_settings(
+                            {"line_link_code": "", "line_link_code_expires_at": ""}
+                        )
+                        logger.warning("Cleared LINE link code after 5 failed LINK attempts.")
+                continue
 
         # 2. Enforce Strict Owner Whitelist (Ignore any non-whitelisted LINE user)
         if not whitelisted_uid or sender_uid != whitelisted_uid:
@@ -430,56 +459,48 @@ async def line_webhook_endpoint(
                 action = "chat_plan"
                 action_params["question"] = [text.split(None, 1)[1].strip()]
 
-        # 3. Handle Rich Menu & Postback Actions
+        # 3. Handle Rich Menu & Postback Actions (long-running LLM jobs run in BackgroundTasks for instant ACK)
         if action == "chat_plan":
             question = (action_params.get("question") or [""])[0].strip()
-            try:
-                res = await chat_with_cfo_strategist(user_message=question, channel="line")
-                await line_plugin.send_chat_reply(
-                    reply_token,
-                    sender_uid,
-                    res["assistant_message"]["content"],
-                )
-            except Exception as exc:
-                await line_plugin.send_chat_reply(
-                    reply_token,
-                    sender_uid,
-                    f"⚠️ Could not reach your Money Plan strategist right now: {exc}",
-                )
+
+            async def _run_chat_plan(q: str, rtok: Optional[str], uid: str) -> None:
+                try:
+                    res = await chat_with_cfo_strategist(user_message=q, channel="line")
+                    await line_plugin.send_chat_reply(rtok, uid, res["assistant_message"]["content"])
+                except Exception as exc:
+                    await line_plugin.send_chat_reply(
+                        rtok, uid, f"⚠️ Could not reach your Money Plan strategist right now: {redact_url_secrets(exc)}"
+                    )
+
+            background_tasks.add_task(_run_chat_plan, question, reply_token, sender_uid)
             processed += 1
             continue
 
         if action == "view_plan":
-            try:
-                cfo_res = await run_money_plan_cfo_review(
-                    digest_type="line_plan",
-                    send_line=False,
-                )
-                digest = cfo_res["digest"]
-                chunks = line_plugin.format_cfo_digest_chunks(
-                    markdown_content=digest["markdown_content"],
-                    total_net_worth_thb=float(digest["total_net_worth_thb"]),
-                    goal_progress_pct=float(digest["goal_progress_pct"]),
-                    runway_months=float(digest["runway_months"]),
-                    digest_type="line_plan",
-                )
-                await line_plugin.send_message_objects(
-                    reply_token,
-                    sender_uid,
-                    [{"type": "text", "text": c} for c in chunks[:5]],
-                )
-            except CfoReviewInProgressError:
-                await line_plugin.send_chat_reply(
-                    reply_token,
-                    sender_uid,
-                    "⏳ Your Personal CFO review is already running. Please wait a moment and try again.",
-                )
-            except Exception as exc:
-                await line_plugin.send_chat_reply(
-                    reply_token,
-                    sender_uid,
-                    f"⚠️ Could not run Personal CFO review right now: {exc}",
-                )
+            async def _run_view_plan(rtok: Optional[str], uid: str) -> None:
+                try:
+                    cfo_res = await run_money_plan_cfo_review(digest_type="line_plan", send_line=False)
+                    digest = cfo_res["digest"]
+                    chunks = line_plugin.format_cfo_digest_chunks(
+                        markdown_content=digest["markdown_content"],
+                        total_net_worth_thb=float(digest["total_net_worth_thb"]),
+                        goal_progress_pct=float(digest["goal_progress_pct"]),
+                        runway_months=float(digest["runway_months"]),
+                        digest_type="line_plan",
+                    )
+                    await line_plugin.send_message_objects(
+                        rtok, uid, [{"type": "text", "text": c} for c in chunks[:5]]
+                    )
+                except CfoReviewInProgressError:
+                    await line_plugin.send_chat_reply(
+                        rtok, uid, "⏳ Your Personal CFO review is already running. Please wait a moment and try again."
+                    )
+                except Exception as exc:
+                    await line_plugin.send_chat_reply(
+                        rtok, uid, f"⚠️ Could not run Personal CFO review right now: {redact_url_secrets(exc)}"
+                    )
+
+            background_tasks.add_task(_run_view_plan, reply_token, sender_uid)
             processed += 1
             continue
         if action == "view_port":
@@ -515,6 +536,15 @@ async def line_webhook_endpoint(
             continue
 
         if action == "confirm_trade":
+            nonce = (action_params.get("nonce") or [""])[0]
+            if not consume_trade_confirm_nonce(nonce):
+                await line_plugin.send_chat_reply(
+                    reply_token,
+                    sender_uid,
+                    "⚠️ This trade confirmation has already been processed or expired (10m limit).",
+                )
+                processed += 1
+                continue
             try:
                 side = (action_params.get("side") or ["BUY"])[0]
                 ticker = (action_params.get("ticker") or [""])[0]
@@ -593,54 +623,50 @@ async def line_webhook_endpoint(
                     text="Run a daily briefing first (!run) so Opportunity Scout has your full portfolio context.",
                 )
             else:
-                try:
-                    finnhub_key = (settings.get("finnhub_api_key") or "").strip()
-                    dossier_parts, display_prompt, _, _, _ = await build_full_scout_dossier(
-                        focus="all", finnhub_key=finnhub_key
-                    )
-                    scout_res = await chat_with_advisor(
-                        session_id=latest["id"],
-                        user_message="\n".join(dossier_parts),
-                        display_user_message=display_prompt,
-                        extra_system_instruction=build_scout_directive("all"),
-                        channel="line",
-                        mode="scout",
-                    )
-                    await line_plugin.send_chat_reply(
-                        reply_token=reply_token,
-                        user_id=sender_uid,
-                        text=scout_res["assistant_message"]["content"],
-                    )
-                except Exception as exc:
-                    await line_plugin.send_chat_reply(
-                        reply_token=reply_token,
-                        user_id=sender_uid,
-                        text=f"⚠️ Could not run Market Scout right now: {exc}",
-                    )
+                finnhub_key = (settings.get("finnhub_api_key") or "").strip()
+
+                async def _run_scout(sid: int, fkey: str, rtok: Optional[str], uid: str) -> None:
+                    try:
+                        dossier_parts, display_prompt, _, _, _ = await build_full_scout_dossier(
+                            focus="all", finnhub_key=fkey
+                        )
+                        scout_res = await chat_with_advisor(
+                            session_id=sid,
+                            user_message="\n".join(dossier_parts),
+                            display_user_message=display_prompt,
+                            extra_system_instruction=build_scout_directive("all"),
+                            channel="line",
+                            mode="scout",
+                        )
+                        await line_plugin.send_chat_reply(
+                            reply_token=rtok, user_id=uid, text=scout_res["assistant_message"]["content"]
+                        )
+                    except Exception as exc:
+                        await line_plugin.send_chat_reply(
+                            reply_token=rtok, user_id=uid, text=f"⚠️ Could not run Market Scout right now: {redact_url_secrets(exc)}"
+                        )
+
+                background_tasks.add_task(_run_scout, latest["id"], finnhub_key, reply_token, sender_uid)
             processed += 1
             continue
 
         if action == "run_briefing":
-            try:
-                run_res = await run_daily_briefing_pipeline(
-                    send_notification=False,
-                    refresh_news=True,
-                    reset_chat=True,
-                    source="line",
-                )
-                if not run_res.get("ai_failed"):
-                    chunks = line_plugin.format_session_digest_chunks(run_res["session"])
-                    await line_plugin.send_message_objects(
-                        reply_token,
-                        sender_uid,
-                        [{"type": "text", "text": c} for c in chunks[:5]],
+            async def _run_brief(rtok: Optional[str], uid: str) -> None:
+                try:
+                    run_res = await run_daily_briefing_pipeline(
+                        send_notification=False, refresh_news=True, reset_chat=True, source="line"
                     )
-            except BriefingInProgressError:
-                await line_plugin.send_chat_reply(
-                    reply_token,
-                    sender_uid,
-                    "⏳ A daily briefing is already running. Please wait a moment and tap !advice once it completes.",
-                )
+                    if not run_res.get("ai_failed"):
+                        chunks = line_plugin.format_session_digest_chunks(run_res["session"])
+                        await line_plugin.send_message_objects(
+                            rtok, uid, [{"type": "text", "text": c} for c in chunks[:5]]
+                        )
+                except BriefingInProgressError:
+                    await line_plugin.send_chat_reply(
+                        rtok, uid, "⏳ A daily briefing is already running. Please wait a moment and tap !advice once it completes."
+                    )
+
+            background_tasks.add_task(_run_brief, reply_token, sender_uid)
             processed += 1
             continue
 
@@ -719,25 +745,23 @@ async def line_webhook_endpoint(
                 )
                 continue
 
-            try:
-                chat_res = await chat_with_advisor(
-                    session_id=latest["id"],
-                    user_message=text,
-                    channel="line",
-                )
-                reply_text = chat_res["assistant_message"]["content"]
-                await line_plugin.send_chat_reply(
-                    reply_token=reply_token,
-                    user_id=sender_uid,
-                    text=reply_text,
-                )
-                processed += 1
-            except Exception as exc:
-                logger.warning("LINE chat failed (not saved to DB): %s", exc)
-                await line_plugin.send_chat_reply(
-                    reply_token=reply_token,
-                    user_id=sender_uid,
-                    text=f"⚠️ Could not process message right now (not saved to history): {exc}",
-                )
+            async def _run_line_chat(sid: int, msg_text: str, rtok: Optional[str], uid: str) -> None:
+                try:
+                    chat_res = await chat_with_advisor(
+                        session_id=sid, user_message=msg_text, channel="line"
+                    )
+                    await line_plugin.send_chat_reply(
+                        reply_token=rtok, user_id=uid, text=chat_res["assistant_message"]["content"]
+                    )
+                except Exception as exc:
+                    logger.warning("LINE chat failed (not saved to DB): %s", redact_url_secrets(exc))
+                    await line_plugin.send_chat_reply(
+                        reply_token=rtok,
+                        user_id=uid,
+                        text=f"⚠️ Could not process message right now (not saved to history): {redact_url_secrets(exc)}",
+                    )
+
+            background_tasks.add_task(_run_line_chat, latest["id"], text, reply_token, sender_uid)
+            processed += 1
 
     return {"ok": True, "processed": processed}

@@ -51,7 +51,7 @@ async def get_session_endpoint(session_id: int) -> Dict[str, Any]:
 
 @router.get("/search")
 async def search_briefing_and_chats_endpoint(
-    q: str = Query(..., min_length=1, description="Search query across 7-day advice and Web chat")
+    q: str = Query(..., min_length=1, max_length=200, description="Search query across 7-day advice and Web chat")
 ) -> Dict[str, Any]:
     return {
         "query": q,

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { Suspense, lazy, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Calculator,
@@ -18,20 +18,43 @@ import {
   MoneyPlanDigestScheduleStatus,
 } from '../api';
 import { LoadingSpinner } from '../components/LoadingSpinner';
-import { AllocationDcaCard } from '../components/money_plan/AllocationDcaCard';
 import { CfoCopilotPanel } from '../components/money_plan/CfoCopilotPanel';
-import { LifePhasesCard } from '../components/money_plan/LifePhasesCard';
-import { MoneyPlanSetupDrawer } from '../components/money_plan/MoneyPlanSetupDrawer';
-import { MonthlyCheckInModal } from '../components/money_plan/MonthlyCheckInModal';
 import { NorthStarHeroCard } from '../components/money_plan/NorthStarHeroCard';
-import { ThaiTaxPvdCard } from '../components/money_plan/ThaiTaxPvdCard';
-import { TrajectorySimulatorCard } from '../components/money_plan/TrajectorySimulatorCard';
 import { WealthBucketsCard } from '../components/money_plan/WealthBucketsCard';
-import {
-  WealthTransactionModal,
-  WealthTxModalPreset,
-} from '../components/money_plan/WealthTransactionModal';
+import type { WealthTxModalPreset } from '../components/money_plan/WealthTransactionModal';
 import { useMoneyPlan } from '../hooks/useMoneyPlan';
+
+const LifePhasesCard = lazy(() =>
+  import('../components/money_plan/LifePhasesCard').then((m) => ({ default: m.LifePhasesCard }))
+);
+const TrajectorySimulatorCard = lazy(() =>
+  import('../components/money_plan/TrajectorySimulatorCard').then((m) => ({
+    default: m.TrajectorySimulatorCard,
+  }))
+);
+const AllocationDcaCard = lazy(() =>
+  import('../components/money_plan/AllocationDcaCard').then((m) => ({
+    default: m.AllocationDcaCard,
+  }))
+);
+const ThaiTaxPvdCard = lazy(() =>
+  import('../components/money_plan/ThaiTaxPvdCard').then((m) => ({ default: m.ThaiTaxPvdCard }))
+);
+const WealthTransactionModal = lazy(() =>
+  import('../components/money_plan/WealthTransactionModal').then((m) => ({
+    default: m.WealthTransactionModal,
+  }))
+);
+const MonthlyCheckInModal = lazy(() =>
+  import('../components/money_plan/MonthlyCheckInModal').then((m) => ({
+    default: m.MonthlyCheckInModal,
+  }))
+);
+const MoneyPlanSetupDrawer = lazy(() =>
+  import('../components/money_plan/MoneyPlanSetupDrawer').then((m) => ({
+    default: m.MoneyPlanSetupDrawer,
+  }))
+);
 
 type StatusSubTab = 'buckets' | 'roadmap' | 'tax_dca';
 
@@ -83,6 +106,11 @@ export const MoneyPlanPage: React.FC<MoneyPlanPageProps> = ({
   const [setupOpen, setSetupOpen] = useState(false);
   const [wealthTxOpen, setWealthTxOpen] = useState(false);
   const [wealthTxPreset, setWealthTxPreset] = useState<WealthTxModalPreset | null>(null);
+
+  const recentSnapshots = useMemo(
+    () => (data?.snapshots ? [...data.snapshots].reverse().slice(0, 10) : []),
+    [data?.snapshots]
+  );
 
   const openWealthTxModal = (preset?: WealthTxModalPreset) => {
     setWealthTxPreset(preset || { eventType: 'BUY' });
@@ -342,7 +370,7 @@ export const MoneyPlanPage: React.FC<MoneyPlanPageProps> = ({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-800/60 font-mono">
-                      {[...data.snapshots].reverse().slice(0, 10).map((snap) => (
+                      {recentSnapshots.map((snap) => (
                         <tr key={snap.snapshot_date}>
                           <td className="py-2 pr-3 text-slate-300">{snap.snapshot_date}</td>
                           <td className="py-2 px-3 text-right font-bold text-white">
@@ -369,40 +397,56 @@ export const MoneyPlanPage: React.FC<MoneyPlanPageProps> = ({
 
         {/* Sub-Tab 2: Milestone Staircase + Multi-Stage Life Phases + Trajectory Simulator */}
         {statusTab === 'roadmap' && (
-          <div className="space-y-5">
-            <LifePhasesCard
-              data={data}
-              currency={currency}
-              isSaving={isSaving}
-              onSaveProfile={async (payload) => {
-                await saveProfile(payload);
-                onNotify('emerald', 'Life Phases roadmap saved & trajectory recalculated.');
-              }}
-            />
-            <TrajectorySimulatorCard data={data} currency={currency} />
-          </div>
+          <Suspense
+            fallback={
+              <div className="flex min-h-[240px] items-center justify-center rounded-2xl border border-slate-800/90 bg-slate-900/75">
+                <LoadingSpinner label="Loading Roadmap & Simulator..." />
+              </div>
+            }
+          >
+            <div className="space-y-5">
+              <LifePhasesCard
+                data={data}
+                currency={currency}
+                isSaving={isSaving}
+                onSaveProfile={async (payload) => {
+                  await saveProfile(payload);
+                  onNotify('emerald', 'Life Phases roadmap saved & trajectory recalculated.');
+                }}
+              />
+              <TrajectorySimulatorCard data={data} currency={currency} />
+            </div>
+          </Suspense>
         )}
 
         {/* Sub-Tab 3: Actual vs Expected Pace + Thai Income Tax & PVD Optimizer */}
         {statusTab === 'tax_dca' && (
-          <div className="space-y-5">
-            <AllocationDcaCard
-              data={data}
-              currency={currency}
-              onOpenSetup={() => setSetupOpen(true)}
-            />
-            <ThaiTaxPvdCard
-              data={data}
-              currency={currency}
-              onLogTaxBuy={(assetType) =>
-                openWealthTxModal({
-                  bucket: 'thai_retirement',
-                  assetType,
-                  eventType: 'BUY',
-                })
-              }
-            />
-          </div>
+          <Suspense
+            fallback={
+              <div className="flex min-h-[240px] items-center justify-center rounded-2xl border border-slate-800/90 bg-slate-900/75">
+                <LoadingSpinner label="Loading Tax & DCA Optimizer..." />
+              </div>
+            }
+          >
+            <div className="space-y-5">
+              <AllocationDcaCard
+                data={data}
+                currency={currency}
+                onOpenSetup={() => setSetupOpen(true)}
+              />
+              <ThaiTaxPvdCard
+                data={data}
+                currency={currency}
+                onLogTaxBuy={(assetType) =>
+                  openWealthTxModal({
+                    bucket: 'thai_retirement',
+                    assetType,
+                    eventType: 'BUY',
+                  })
+                }
+              />
+            </div>
+          </Suspense>
         )}
       </div>
 
@@ -438,48 +482,60 @@ export const MoneyPlanPage: React.FC<MoneyPlanPageProps> = ({
         />
       </div>
 
-      {/* Modals */}
-      <WealthTransactionModal
-        open={wealthTxOpen}
-        accounts={data.accounts}
-        preset={wealthTxPreset}
-        isSaving={isSaving}
-        onClose={() => setWealthTxOpen(false)}
-        onCreateAccount={async (payload) => {
-          await createAccount(payload);
-          onNotify('emerald', `Added "${payload.name}" and logged opening transaction.`);
-        }}
-        onSubmitTransaction={async (payload) => {
-          const res = await addWealthTransaction(payload);
-          onNotify(
-            'emerald',
-            `Logged ${res.transaction.event_type} on "${res.transaction.account_name}".`
-          );
-        }}
-      />
+      {/* Modals — mounted only when open to avoid idle hooks & background-sync state clobber */}
+      {wealthTxOpen && (
+        <Suspense fallback={null}>
+          <WealthTransactionModal
+            open={wealthTxOpen}
+            accounts={data.accounts}
+            preset={wealthTxPreset}
+            isSaving={isSaving}
+            onClose={() => setWealthTxOpen(false)}
+            onCreateAccount={async (payload) => {
+              await createAccount(payload);
+              onNotify('emerald', `Added "${payload.name}" and logged opening transaction.`);
+            }}
+            onSubmitTransaction={async (payload) => {
+              const res = await addWealthTransaction(payload);
+              onNotify(
+                'emerald',
+                `Logged ${res.transaction.event_type} on "${res.transaction.account_name}".`
+              );
+            }}
+          />
+        </Suspense>
+      )}
 
-      <MonthlyCheckInModal
-        open={checkInOpen}
-        data={data}
-        currency={currency}
-        isSaving={isSaving}
-        onClose={() => setCheckInOpen(false)}
-        onSubmitCheckIn={async (accounts, snapshotDate) => {
-          await submitCheckIn(accounts, snapshotDate);
-          onNotify('emerald', 'Monthly Check-In saved & valuation audit recorded.');
-        }}
-      />
+      {checkInOpen && (
+        <Suspense fallback={null}>
+          <MonthlyCheckInModal
+            open={checkInOpen}
+            data={data}
+            currency={currency}
+            isSaving={isSaving}
+            onClose={() => setCheckInOpen(false)}
+            onSubmitCheckIn={async (accounts, snapshotDate) => {
+              await submitCheckIn(accounts, snapshotDate);
+              onNotify('emerald', 'Monthly Check-In saved & valuation audit recorded.');
+            }}
+          />
+        </Suspense>
+      )}
 
-      <MoneyPlanSetupDrawer
-        open={setupOpen}
-        profile={data.profile}
-        isSaving={isSaving}
-        onClose={() => setSetupOpen(false)}
-        onSaveProfile={async (payload) => {
-          await saveProfile(payload);
-          onNotify('emerald', 'Money Plan settings updated.');
-        }}
-      />
+      {setupOpen && (
+        <Suspense fallback={null}>
+          <MoneyPlanSetupDrawer
+            open={setupOpen}
+            profile={data.profile}
+            isSaving={isSaving}
+            onClose={() => setSetupOpen(false)}
+            onSaveProfile={async (payload) => {
+              await saveProfile(payload);
+              onNotify('emerald', 'Money Plan settings updated.');
+            }}
+          />
+        </Suspense>
+      )}
     </div>
   );
 };

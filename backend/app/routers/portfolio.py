@@ -45,7 +45,7 @@ class HoldingOverridePayload(BaseModel):
     avg_cost_usd: Optional[float] = Field(None, ge=0)
     net_cost_usd: Optional[float] = Field(None, ge=0)
     strategy_tag: Optional[str] = None
-    notes: Optional[str] = None
+    notes: Optional[str] = Field(None, max_length=300)
 
 
 class WatchlistItemPayload(BaseModel):

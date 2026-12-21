@@ -228,8 +228,6 @@ def purge_stale_no_key_sessions() -> int:
 
 
 def get_latest_session(channel: str = "web") -> Optional[Dict[str, Any]]:
-    purge_stale_no_key_sessions()
-    purge_old_sessions(days=7, max_sessions=7)
     with get_db() as conn:
         row = conn.execute(
             "SELECT * FROM daily_sessions ORDER BY trading_date DESC, id DESC LIMIT 1"
@@ -283,31 +281,37 @@ def get_session_id_by_trading_date(trading_date: str) -> Optional[int]:
 
 
 def list_recent_sessions(days: int = 7, max_sessions: int = 7) -> List[Dict[str, Any]]:
-    purge_stale_no_key_sessions()
-    purge_old_sessions(days=days, max_sessions=max_sessions)
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
     with get_db() as conn:
         rows = conn.execute(
             """
-            SELECT * FROM daily_sessions
-            ORDER BY trading_date DESC, id DESC
+            SELECT s.id,
+                   s.trading_date,
+                   s.created_at,
+                   s.model_used,
+                   SUBSTR(s.overall_advice_markdown, 1, 180) AS overall_advice_preview,
+                   COUNT(m.id) AS message_count
+            FROM daily_sessions s
+            LEFT JOIN chat_messages m
+              ON m.session_id = s.id AND m.role != 'system' AND m.channel = 'web'
+            WHERE s.created_at >= ?
+            GROUP BY s.id
+            ORDER BY s.trading_date DESC, s.id DESC
             LIMIT ?
             """,
-            (max_sessions,),
+            (cutoff, max_sessions),
         ).fetchall()
-        results = []
-        for r in rows:
-            s = _format_session_row(r, include_messages=True, channel="web")
-            results.append(
-                {
-                    "id": s["id"],
-                    "trading_date": s["trading_date"],
-                    "created_at": s["created_at"],
-                    "model_used": s["model_used"],
-                    "overall_advice_preview": (s["overall_advice_markdown"] or "")[:180],
-                    "message_count": len(s["messages"]),
-                }
-            )
-        return results
+        return [
+            {
+                "id": r["id"],
+                "trading_date": r["trading_date"],
+                "created_at": r["created_at"],
+                "model_used": r["model_used"],
+                "overall_advice_preview": r["overall_advice_preview"] or "",
+                "message_count": int(r["message_count"] or 0),
+            }
+            for r in rows
+        ]
 
 
 def _format_chat_row(row: sqlite3.Row) -> Dict[str, Any]:
@@ -456,43 +460,62 @@ def delete_chat_turn(
         return cur.rowcount
 
 
+def _escape_like(term: str) -> str:
+    return term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 def search_sessions_and_chats(query: str) -> List[Dict[str, Any]]:
-    purge_old_sessions(days=7, max_sessions=7)
-    q = f"%{query.strip()}%"
+    escaped = _escape_like(query.strip()[:200])
+    if not escaped:
+        return []
+    q = f"%{escaped}%"
     with get_db() as conn:
         rows = conn.execute(
             """
-            SELECT DISTINCT s.id, s.trading_date, s.created_at, s.overall_advice_markdown, s.model_used
+            SELECT DISTINCT s.id, s.trading_date, s.created_at,
+                            SUBSTR(s.overall_advice_markdown, 1, 220) AS advice_snippet,
+                            s.model_used
             FROM daily_sessions s
             LEFT JOIN chat_messages m ON m.session_id = s.id AND m.role != 'system' AND m.channel = 'web'
-            WHERE s.overall_advice_markdown LIKE ?
-               OR s.ticker_summaries_json LIKE ?
-               OR m.content LIKE ?
+            WHERE s.overall_advice_markdown LIKE ? ESCAPE '\\'
+               OR s.ticker_summaries_json LIKE ? ESCAPE '\\'
+               OR m.content LIKE ? ESCAPE '\\'
             ORDER BY s.trading_date DESC, s.id DESC
+            LIMIT 25
             """,
             (q, q, q),
         ).fetchall()
+        if not rows:
+            return []
 
-        results = []
-        for r in rows:
-            sid = r["id"]
-            matching_msgs = conn.execute(
-                """
-                SELECT id, role, channel, content, created_at
-                FROM chat_messages
-                WHERE session_id = ? AND role != 'system' AND channel = 'web' AND content LIKE ?
-                ORDER BY id ASC
-                """,
-                (sid, q),
-            ).fetchall()
-            results.append(
-                {
-                    "session_id": sid,
-                    "trading_date": r["trading_date"],
-                    "created_at": r["created_at"],
-                    "model_used": r["model_used"],
-                    "advice_snippet": (r["overall_advice_markdown"] or "")[:220],
-                    "matching_messages": [dict(m) for m in matching_msgs],
-                }
-            )
-        return results
+        sids = [r["id"] for r in rows]
+        placeholders = ",".join("?" for _ in sids)
+        msg_rows = conn.execute(
+            f"""
+            SELECT id, session_id, role, channel, content, created_at
+            FROM chat_messages
+            WHERE session_id IN ({placeholders})
+              AND role != 'system'
+              AND channel = 'web'
+              AND content LIKE ? ESCAPE '\\'
+            ORDER BY id ASC
+            """,
+            (*sids, q),
+        ).fetchall()
+        msgs_by_sid: Dict[int, List[Dict[str, Any]]] = {}
+        for m in msg_rows:
+            d = dict(m)
+            sid = d.pop("session_id")
+            msgs_by_sid.setdefault(sid, []).append(d)
+
+        return [
+            {
+                "session_id": r["id"],
+                "trading_date": r["trading_date"],
+                "created_at": r["created_at"],
+                "model_used": r["model_used"],
+                "advice_snippet": r["advice_snippet"] or "",
+                "matching_messages": msgs_by_sid.get(r["id"], []),
+            }
+            for r in rows
+        ]

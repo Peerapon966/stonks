@@ -1,4 +1,5 @@
 from datetime import date, datetime, time, timedelta, timezone
+from functools import lru_cache
 from typing import Any, Dict, Optional
 from zoneinfo import ZoneInfo
 
@@ -52,6 +53,7 @@ def _observed_nyse_fixed_date(d: date, observe_saturday_on_friday: bool = True) 
     return d
 
 
+@lru_cache(maxsize=32)
 def get_nyse_holidays_for_year(year: int) -> Dict[date, str]:
     """Return a dict mapping observed NYSE full-day holiday dates -> holiday name for `year`."""
     holidays: Dict[date, str] = {}

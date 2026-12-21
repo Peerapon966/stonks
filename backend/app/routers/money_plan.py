@@ -125,7 +125,7 @@ class CheckInAccountItem(BaseModel):
 
 
 class MonthlyCheckInPayload(BaseModel):
-    accounts: List[CheckInAccountItem] = Field(default_factory=list)
+    accounts: List[CheckInAccountItem] = Field(default_factory=list, max_length=100)
     snapshot_date: Optional[str] = Field(
         None, pattern=r"^\d{4}-\d{2}-\d{2}$", description="Optional YYYY-MM-DD override"
     )

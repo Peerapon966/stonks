@@ -1,11 +1,15 @@
 import hashlib
+import hmac
 import json
 import os
+import secrets
 import sqlite3
 import sys
+import threading
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any, Dict, Optional, Tuple
 
 from dotenv import dotenv_values
 
@@ -15,6 +19,13 @@ BASE_DIR = Path(__file__).resolve().parent.parent.parent
 ROOT_DIR = BASE_DIR.parent
 DATA_DIR = Path(os.environ.get("STONKS_DATA_DIR", str(BASE_DIR / "data")))
 DB_PATH = DATA_DIR / "stonks.db"
+
+# Per-path mtime cache for .env files (eliminates repeated disk I/O per request)
+_ENV_FILE_CACHE: Dict[str, Tuple[int, int, Dict[str, Optional[str]]]] = {}
+# Cache of last verified (db_path -> admin_password) so sync_admin_password_from_env() is O(1)
+_ADMIN_SYNC_CACHE: Dict[str, str] = {}
+# Thread-local SQLite connection pool keyed by resolved DB path
+_TLS = threading.local()
 
 
 def _resolve_db_path() -> Path:
@@ -28,25 +39,92 @@ def _resolve_env_dirs() -> list[Path]:
     db_mod = sys.modules.get("app.database")
     r_dir = Path(getattr(db_mod, "ROOT_DIR", ROOT_DIR)) if db_mod else ROOT_DIR
     b_dir = Path(getattr(db_mod, "BASE_DIR", BASE_DIR)) if db_mod else BASE_DIR
+    if r_dir == b_dir:
+        return [r_dir / ".env"]
     return [r_dir / ".env", b_dir / ".env"]
+
+
+def _get_thread_conn(db_path: Path) -> sqlite3.Connection:
+    conns: Dict[str, sqlite3.Connection] = getattr(_TLS, "conns", None)
+    if conns is None:
+        conns = {}
+        _TLS.conns = conns
+
+    key = str(db_path)
+    conn = conns.get(key)
+    if conn is not None:
+        try:
+            # Verify connection is still open & pointing to an existing file (pytest may recreate tmp DBs)
+            if db_path.exists():
+                return conn
+        except Exception:
+            pass
+        try:
+            conn.close()
+        except Exception:
+            pass
+        conns.pop(key, None)
+
+    # Cap thread-local cache (e.g., many temp DBs across pytest runs)
+    if len(conns) >= 4:
+        old_key, old_conn = next(iter(conns.items()))
+        conns.pop(old_key, None)
+        try:
+            old_conn.close()
+        except Exception:
+            pass
+
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(key, check_same_thread=False, timeout=30.0)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON;")
+    conn.execute("PRAGMA busy_timeout = 30000;")
+    conn.execute("PRAGMA synchronous = NORMAL;")
+    conn.execute("PRAGMA cache_size = -16000;")
+    conn.execute("PRAGMA temp_store = MEMORY;")
+    conns[key] = conn
+    return conn
+
+
+def reset_db_caches() -> None:
+    """Clear in-memory DB/env caches (useful when tests recreate DB files)."""
+    _ADMIN_SYNC_CACHE.clear()
+    conns: Optional[Dict[str, sqlite3.Connection]] = getattr(_TLS, "conns", None)
+    if conns:
+        for c in list(conns.values()):
+            try:
+                c.close()
+            except Exception:
+                pass
+        conns.clear()
 
 
 @contextmanager
 def get_db():
     db_path = _resolve_db_path()
-    db_path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(db_path), check_same_thread=False, timeout=30.0)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys = ON;")
-    conn.execute("PRAGMA busy_timeout = 30000;")
+    conn = _get_thread_conn(db_path)
+    depths: Dict[str, int] = getattr(_TLS, "depths", None)
+    if depths is None:
+        depths = {}
+        _TLS.depths = depths
+
+    key = str(db_path)
+    depth = depths.get(key, 0)
+    depths[key] = depth + 1
     try:
         yield conn
-        conn.commit()
+        if depth == 0 and conn.in_transaction:
+            conn.commit()
     except Exception:
-        conn.rollback()
+        if depth == 0 and conn.in_transaction:
+            conn.rollback()
         raise
     finally:
-        conn.close()
+        new_depth = depths.get(key, 1) - 1
+        if new_depth <= 0:
+            depths.pop(key, None)
+        else:
+            depths[key] = new_depth
 
 
 def now_iso() -> str:
@@ -57,25 +135,66 @@ def _sha256(val: str) -> str:
     return hashlib.sha256(val.encode("utf-8")).hexdigest()
 
 
+def _hash_admin_password(pwd: str) -> str:
+    """Derive a salted scrypt digest for storing the admin-password rotation marker in SQLite."""
+    if not pwd:
+        return ""
+    salt = secrets.token_hex(16)
+    dk = hashlib.scrypt(pwd.encode("utf-8"), salt=bytes.fromhex(salt), n=16384, r=8, p=1, dklen=32)
+    return f"scrypt${salt}${dk.hex()}"
+
+
+def _verify_stored_admin_hash(pwd: str, stored: str) -> bool:
+    if not pwd and not stored:
+        return True
+    if not pwd or not stored:
+        return False
+    if stored.startswith("scrypt$"):
+        parts = stored.split("$")
+        if len(parts) != 3:
+            return False
+        _, salt_hex, expected_hex = parts
+        try:
+            dk = hashlib.scrypt(
+                pwd.encode("utf-8"), salt=bytes.fromhex(salt_hex), n=16384, r=8, p=1, dklen=32
+            )
+            return hmac.compare_digest(dk.hex(), expected_hex)
+        except Exception:
+            return False
+    # Backward-compatible check for legacy unsalted sha256 marker
+    return hmac.compare_digest(_sha256(pwd), stored)
+
+
+def _read_dotenv_cached(env_path: Path) -> Dict[str, Optional[str]]:
+    key = str(env_path)
+    try:
+        st = env_path.stat()
+    except OSError:
+        _ENV_FILE_CACHE.pop(key, None)
+        return {}
+    cached = _ENV_FILE_CACHE.get(key)
+    if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+        return cached[2]
+    try:
+        vals = dict(dotenv_values(key))
+    except Exception:
+        vals = {}
+    _ENV_FILE_CACHE[key] = (st.st_mtime_ns, st.st_size, vals)
+    return vals
+
+
 def get_env_var(name: str) -> str:
     """
-    Read an environment variable dynamically from .env files on disk (for live hot-reload)
+    Read an environment variable dynamically from .env files on disk (mtime-cached for live hot-reload)
     with fallback to os.environ.
     """
-    if name in os.environ and os.environ[name] is not None:
-        env_val = str(os.environ[name]).strip()
-    else:
-        env_val = ""
+    env_val = str(os.environ.get(name) or "").strip()
     for env_candidate in _resolve_env_dirs():
-        if env_candidate.exists():
-            try:
-                vals = dotenv_values(str(env_candidate))
-                if name in vals and vals[name] is not None:
-                    disk_val = str(vals[name]).strip()
-                    if disk_val:
-                        return disk_val
-            except Exception:
-                pass
+        vals = _read_dotenv_cached(env_candidate)
+        if name in vals and vals[name] is not None:
+            disk_val = str(vals[name]).strip()
+            if disk_val:
+                return disk_val
     return env_val
 
 
@@ -89,13 +208,16 @@ def is_auth_enabled() -> bool:
 
 def sync_admin_password_from_env() -> bool:
     """
-    Compare current STONKS_ADMIN_PASSWORD hash against stored hash in SQLite.
-    If the password changed in .env, automatically revoke all active auth_sessions.
+    Compare current STONKS_ADMIN_PASSWORD against stored salted hash in SQLite.
+    Fast-paths in O(1) memory when password has not changed since the last check;
+    if rotated, automatically revokes all active auth_sessions.
     """
+    db_key = str(_resolve_db_path())
     curr_pwd = get_current_admin_password()
-    curr_hash = _sha256(curr_pwd) if curr_pwd else ""
-    rotated = False
+    if _ADMIN_SYNC_CACHE.get(db_key) == curr_pwd:
+        return False
 
+    rotated = False
     with get_db() as conn:
         row = conn.execute(
             "SELECT value_json FROM settings WHERE key = '_admin_password_hash'"
@@ -105,16 +227,23 @@ def sync_admin_password_from_env() -> bool:
         if stored_hash is None:
             conn.execute(
                 "INSERT OR REPLACE INTO settings (key, value_json) VALUES ('_admin_password_hash', ?)",
-                (json.dumps(curr_hash),),
+                (json.dumps(_hash_admin_password(curr_pwd)),),
             )
-        elif stored_hash != curr_hash:
+        elif not _verify_stored_admin_hash(curr_pwd, str(stored_hash)):
             conn.execute("DELETE FROM auth_sessions")
             conn.execute(
                 "INSERT OR REPLACE INTO settings (key, value_json) VALUES ('_admin_password_hash', ?)",
-                (json.dumps(curr_hash),),
+                (json.dumps(_hash_admin_password(curr_pwd)),),
             )
             rotated = True
+        elif curr_pwd and not str(stored_hash).startswith("scrypt$"):
+            # Transparently upgrade legacy unsalted sha256 marker to salted scrypt
+            conn.execute(
+                "INSERT OR REPLACE INTO settings (key, value_json) VALUES ('_admin_password_hash', ?)",
+                (json.dumps(_hash_admin_password(curr_pwd)),),
+            )
 
+    _ADMIN_SYNC_CACHE[db_key] = curr_pwd
     return rotated
 
 
@@ -406,13 +535,16 @@ def init_db() -> None:
             );
 
             CREATE INDEX IF NOT EXISTS idx_daily_sessions_created_at ON daily_sessions(created_at);
+            CREATE INDEX IF NOT EXISTS idx_daily_sessions_trading_date ON daily_sessions(trading_date);
             CREATE INDEX IF NOT EXISTS idx_chat_messages_session_id ON chat_messages(session_id);
+            CREATE INDEX IF NOT EXISTS idx_chat_messages_sess_chan_role ON chat_messages(session_id, channel, role, id);
             CREATE INDEX IF NOT EXISTS idx_auth_sessions_expires_at ON auth_sessions(expires_at);
+            CREATE INDEX IF NOT EXISTS idx_line_magic_tickets_expires ON line_magic_tickets(expires_at);
             CREATE INDEX IF NOT EXISTS idx_wealth_accounts_bucket ON wealth_accounts(bucket);
             CREATE INDEX IF NOT EXISTS idx_wealth_tx_account_id ON wealth_transactions(account_id);
             CREATE INDEX IF NOT EXISTS idx_wealth_tx_date ON wealth_transactions(tx_date);
             CREATE INDEX IF NOT EXISTS idx_money_plan_digests_created_at ON money_plan_digests(created_at);
-            CREATE INDEX IF NOT EXISTS idx_cfo_chat_messages_id ON cfo_chat_messages(id);
+            DROP INDEX IF EXISTS idx_cfo_chat_messages_id;
             """
         )
         _migrate_transactions_table(conn)
@@ -503,6 +635,7 @@ def init_db() -> None:
         except Exception:
             pass
 
+    _ADMIN_SYNC_CACHE.pop(str(_resolve_db_path()), None)
     ensure_ledger_baseline_seeded()
     ensure_wealth_ledger_seeded()
     backfill_equity_snapshots_from_sessions()

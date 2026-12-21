@@ -3,6 +3,7 @@ from typing import Any, Dict, List, Optional
 
 from app.db.connection import get_db, now_iso
 from app.db.ledger_repo import list_holdings
+from app.services.security import is_safe_http_url
 
 
 def save_news_snapshots(
@@ -47,9 +48,16 @@ def save_news_snapshots(
         for sym in target_syms:
             item = summary_by_sym.get(sym) or {}
             raw_arts = raw_articles_by_ticker.get(sym, [])
-            refs = item.get("references") or [
-                {"title": a["title"], "source": a["source"], "url": a["url"]}
-                for a in raw_arts[:6]
+            refs = [
+                r
+                for r in (
+                    item.get("references")
+                    or [
+                        {"title": a["title"], "source": a["source"], "url": a["url"]}
+                        for a in raw_arts[:6]
+                    ]
+                )
+                if isinstance(r, dict) and is_safe_http_url(r.get("url"))
             ]
             bullets = item.get("summary_bullets") or (
                 [a["title"] for a in raw_arts[:4]]
@@ -101,11 +109,15 @@ def get_news_snapshots(
         return {"updated_at": None, "model_used": "", "items": []}
 
     placeholders = ",".join("?" for _ in clean_tickers)
+    cols = (
+        "ticker, sentiment, summary_bullets_json, key_takeaway, references_json, raw_articles_json, model_used, updated_at"
+        if include_raw_articles
+        else "ticker, sentiment, summary_bullets_json, key_takeaway, references_json, model_used, updated_at"
+    )
     with get_db() as conn:
         rows = conn.execute(
             f"""
-            SELECT ticker, sentiment, summary_bullets_json, key_takeaway,
-                   references_json, raw_articles_json, model_used, updated_at
+            SELECT {cols}
             FROM ticker_news_snapshots
             WHERE ticker IN ({placeholders})
             ORDER BY ticker ASC
@@ -122,12 +134,17 @@ def get_news_snapshots(
             latest_updated = updated_at
             latest_model = r["model_used"] or ""
 
+        raw_refs = json.loads(r["references_json"] or "[]")
+        safe_refs = [
+            ref for ref in raw_refs
+            if isinstance(ref, dict) and is_safe_http_url(ref.get("url"))
+        ]
         entry: Dict[str, Any] = {
             "ticker": r["ticker"],
             "sentiment": r["sentiment"] or "NEUTRAL",
             "summary_bullets": json.loads(r["summary_bullets_json"] or "[]"),
             "key_takeaway": r["key_takeaway"] or "",
-            "references": json.loads(r["references_json"] or "[]"),
+            "references": safe_refs,
             "updated_at": updated_at,
         }
         if include_raw_articles:
