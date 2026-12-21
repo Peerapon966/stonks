@@ -1,13 +1,35 @@
 import { Currency, DailySession } from '../types';
 
+const _numFmtCache = new Map<number, Intl.NumberFormat>();
+const _timeFmtCache = new Map<string, Intl.DateTimeFormat>();
+const _dateTimeFmtCache = new Map<string, Intl.DateTimeFormat>();
+
+function getNumberFormatter(decimals: number): Intl.NumberFormat {
+  let fmt = _numFmtCache.get(decimals);
+  if (!fmt) {
+    fmt = new Intl.NumberFormat(undefined, {
+      minimumFractionDigits: decimals,
+      maximumFractionDigits: decimals,
+    });
+    _numFmtCache.set(decimals, fmt);
+  }
+  return fmt;
+}
+
+function formatWithSymbol(val: number, symbol: string, decimals: number): string {
+  const sign = val < 0 ? '-' : '';
+  return `${sign}${symbol}${getNumberFormatter(decimals).format(Math.abs(val))}`;
+}
+
+export function isSafeHttpUrl(raw: string | null | undefined): boolean {
+  if (!raw) return false;
+  const clean = raw.trim();
+  return /^https?:\/\/[^\s<>"'\\]+$/i.test(clean);
+}
+
 export function formatMoney(amountUsd: number, currency: Currency, fxRate: number): string {
   const val = currency === 'THB' ? amountUsd * fxRate : amountUsd;
-  const symbol = currency === 'THB' ? '฿' : '$';
-  const sign = val < 0 ? '-' : '';
-  return `${sign}${symbol}${Math.abs(val).toLocaleString(undefined, {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })}`;
+  return formatWithSymbol(val, currency === 'THB' ? '฿' : '$', 2);
 }
 
 export function formatSignedMoney(
@@ -15,8 +37,7 @@ export function formatSignedMoney(
   currency: Currency,
   fxRate: number
 ): string {
-  const prefix = amountUsd > 0 ? '+' : '';
-  return `${prefix}${formatMoney(amountUsd, currency, fxRate)}`;
+  return `${amountUsd > 0 ? '+' : ''}${formatMoney(amountUsd, currency, fxRate)}`;
 }
 
 export function formatThbMoney(
@@ -27,12 +48,7 @@ export function formatThbMoney(
 ): string {
   const safeFx = fxRate > 0 ? fxRate : 34.5;
   const val = currency === 'USD' ? amountThb / safeFx : amountThb;
-  const symbol = currency === 'USD' ? '$' : '฿';
-  const sign = val < 0 ? '-' : '';
-  return `${sign}${symbol}${Math.abs(val).toLocaleString(undefined, {
-    minimumFractionDigits: decimals,
-    maximumFractionDigits: decimals,
-  })}`;
+  return formatWithSymbol(val, currency === 'USD' ? '$' : '฿', decimals);
 }
 
 export function formatSignedThbMoney(
@@ -41,8 +57,7 @@ export function formatSignedThbMoney(
   fxRate: number,
   decimals: number = 0
 ): string {
-  const prefix = amountThb > 0 ? '+' : '';
-  return `${prefix}${formatThbMoney(amountThb, currency, fxRate, decimals)}`;
+  return `${amountThb > 0 ? '+' : ''}${formatThbMoney(amountThb, currency, fxRate, decimals)}`;
 }
 
 export function formatCompactThbMoney(
@@ -55,22 +70,17 @@ export function formatCompactThbMoney(
   const symbol = currency === 'USD' ? '$' : '฿';
   const sign = val < 0 ? '-' : '';
   const abs = Math.abs(val);
-  if (abs >= 1_000_000) {
-    return `${sign}${symbol}${(abs / 1_000_000).toFixed(2)}M`;
-  }
-  if (abs >= 1_000) {
-    return `${sign}${symbol}${(abs / 1_000).toFixed(0)}k`;
-  }
+  if (abs >= 1_000_000) return `${sign}${symbol}${(abs / 1_000_000).toFixed(2)}M`;
+  if (abs >= 1_000) return `${sign}${symbol}${(abs / 1_000).toFixed(0)}k`;
   return `${sign}${symbol}${abs.toFixed(0)}`;
 }
 
 export function formatNativeCurrency(amount: number, nativeCurrency: Currency): string {
-  const symbol = nativeCurrency === 'USD' ? '$' : '฿';
-  const sign = amount < 0 ? '-' : '';
-  return `${sign}${symbol}${Math.abs(amount).toLocaleString(undefined, {
-    minimumFractionDigits: nativeCurrency === 'USD' ? 2 : 0,
-    maximumFractionDigits: nativeCurrency === 'USD' ? 2 : 0,
-  })}`;
+  return formatWithSymbol(
+    amount,
+    nativeCurrency === 'USD' ? '$' : '฿',
+    nativeCurrency === 'USD' ? 2 : 0
+  );
 }
 
 export function formatTimeInTz(
@@ -78,13 +88,19 @@ export function formatTimeInTz(
   timeZone: string = 'UTC'
 ): string {
   if (!isoString) return '';
+  const tz = timeZone || 'UTC';
   try {
-    return new Intl.DateTimeFormat('en-GB', {
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-      timeZone: timeZone || 'UTC',
-    }).format(new Date(isoString));
+    let fmt = _timeFmtCache.get(tz);
+    if (!fmt) {
+      fmt = new Intl.DateTimeFormat('en-GB', {
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+        timeZone: tz,
+      });
+      _timeFmtCache.set(tz, fmt);
+    }
+    return fmt.format(new Date(isoString));
   } catch {
     return new Date(isoString).toISOString().slice(11, 16);
   }
@@ -97,16 +113,20 @@ export function formatDateTimeInTz(
   if (!isoString) return '';
   const tz = timeZone || 'UTC';
   try {
-    const formatted = new Intl.DateTimeFormat('en-CA', {
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-      timeZone: tz,
-    }).format(new Date(isoString));
-    return `${formatted} (${tz})`;
+    let fmt = _dateTimeFmtCache.get(tz);
+    if (!fmt) {
+      fmt = new Intl.DateTimeFormat('en-CA', {
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+        timeZone: tz,
+      });
+      _dateTimeFmtCache.set(tz, fmt);
+    }
+    return `${fmt.format(new Date(isoString))} (${tz})`;
   } catch {
     return `${new Date(isoString).toISOString().slice(0, 16).replace('T', ' ')} (UTC)`;
   }
@@ -118,22 +138,18 @@ export function isSessionChatReady(session: DailySession | null | undefined): bo
   const advice = (session.overall_advice_markdown || '').trim();
   const model = (session.model_used || '').trim().toLowerCase();
   if (!advice || !model) return false;
-  if (
+  return !(
     model.includes('no api key') ||
     model.includes('quantitative-fallback') ||
     model.endsWith('(error)')
-  ) {
-    return false;
-  }
-  return true;
+  );
 }
 
 export function matchesTickerQuery(ticker: string, rawQuery: string): boolean {
   const q = rawQuery.trim().toLowerCase();
   if (!q) return true;
-  const tokens = q.split(/[\s,]+/).filter(Boolean);
   const sym = ticker.toLowerCase();
-  return tokens.some((tok) => sym.includes(tok));
+  return q.split(/[\s,]+/).some((tok) => tok.length > 0 && sym.includes(tok));
 }
 
 export function readStoredBool(key: string, fallback: boolean): boolean {
@@ -157,15 +173,9 @@ export function writeStoredBool(key: string, value: boolean): void {
 
 export function getSentimentBadgeClass(sentiment: string): string {
   const s = (sentiment || 'NEUTRAL').toUpperCase();
-  if (s.includes('BULL')) {
-    return 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30';
-  }
-  if (s.includes('BEAR')) {
-    return 'bg-rose-500/15 text-rose-300 border-rose-500/30';
-  }
-  if (s.includes('MIX')) {
-    return 'bg-amber-500/15 text-amber-300 border-amber-500/30';
-  }
+  if (s.includes('BULL')) return 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30';
+  if (s.includes('BEAR')) return 'bg-rose-500/15 text-rose-300 border-rose-500/30';
+  if (s.includes('MIX')) return 'bg-amber-500/15 text-amber-300 border-amber-500/30';
   return 'bg-slate-800 text-slate-300 border-slate-700';
 }
 

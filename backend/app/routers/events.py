@@ -2,10 +2,12 @@ import asyncio
 import json
 from typing import AsyncIterator, Optional, Tuple
 
+from urllib.parse import urlparse
+
 from fastapi import APIRouter, Depends, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import StreamingResponse
 
-from app.database import is_auth_enabled, sync_admin_password_from_env, verify_auth_token
+from app.database import get_env_var, is_auth_enabled, sync_admin_password_from_env, verify_auth_token
 from app.routers.auth import COOKIE_NAME, require_auth
 from app.services.concurrency import (
     get_live_runtime_snapshot,
@@ -19,11 +21,34 @@ router = APIRouter(prefix="/api", tags=["events"])
 _SSE_FLUSH_PAD = ":" + (" " * 2048) + "\n\n"
 
 
+def _is_allowed_ws_origin(websocket: WebSocket) -> bool:
+    origin = (websocket.headers.get("origin") or "").strip().rstrip("/")
+    if not origin:
+        return True  # Non-browser clients / TestClient
+    parsed_origin = urlparse(origin)
+    origin_host = (parsed_origin.netloc or "").lower()
+    req_host = (
+        websocket.headers.get("x-forwarded-host")
+        or websocket.headers.get("host")
+        or ""
+    ).split(",")[0].strip().lower()
+    if req_host and origin_host == req_host:
+        return True
+    if origin_host in ("localhost:5173", "127.0.0.1:5173", "localhost:8000", "127.0.0.1:8000"):
+        return True
+    pub_url = get_env_var("STONKS_PUBLIC_APP_URL").rstrip("/")
+    if pub_url and origin.lower() == pub_url.lower():
+        return True
+    return False
+
+
 def _verify_ws_credentials(websocket: WebSocket) -> Tuple[bool, Optional[int], str]:
     """
-    Validate WebSocket handshake credentials (`stonks_session` cookie or `?token=...`).
+    Validate WebSocket handshake Origin + credentials (`stonks_session` cookie or `?token=...`).
     Returns `(allowed, auth_session_id, raw_token)`.
     """
+    if not _is_allowed_ws_origin(websocket):
+        return False, None, ""
     sync_admin_password_from_env()
     if not is_auth_enabled():
         return True, None, ""
@@ -32,7 +57,7 @@ def _verify_ws_credentials(websocket: WebSocket) -> Tuple[bool, Optional[int], s
         or websocket.query_params.get("token")
         or ""
     ).strip()
-    session = verify_auth_token(raw_token)
+    session = verify_auth_token(raw_token, touch_last_seen=False)
     if not session:
         return False, None, raw_token
     return True, int(session["id"]), raw_token
@@ -102,7 +127,7 @@ async def live_events_websocket(websocket: WebSocket) -> None:
                                             auth_session_id is not None
                                             and evt.get("revoked_session_id") == auth_session_id
                                         )
-                                        or not verify_auth_token(raw_token)
+                                        or not verify_auth_token(raw_token, touch_last_seen=False)
                                     ):
                                         await websocket.send_json({"type": "auth_revoked"})
                                         await websocket.close(code=4401, reason="Session revoked")
@@ -113,7 +138,7 @@ async def live_events_websocket(websocket: WebSocket) -> None:
                             break
                     elif ping_task in done:
                         sync_admin_password_from_env()
-                        if is_auth_enabled() and not verify_auth_token(raw_token):
+                        if is_auth_enabled() and not verify_auth_token(raw_token, touch_last_seen=False):
                             await websocket.send_json({"type": "auth_revoked"})
                             await websocket.close(code=4401, reason="Session expired")
                             break

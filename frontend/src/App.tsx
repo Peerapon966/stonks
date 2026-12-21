@@ -191,24 +191,44 @@ export const App: React.FC = () => {
   const [showRunBriefingModal, setShowRunBriefingModal] = useState(false);
   const [briefingAlsoRefreshNews, setBriefingAlsoRefreshNews] = useState(false);
 
+  const hasLoadedPortfolioRef = useRef(false);
+  const hasLoadedBriefingRef = useRef(false);
+  const hasLoadedNewsRef = useRef(false);
+  const lastPortfolioFetchAtRef = useRef(0);
+  const portfolioFetchInFlightRef = useRef<Promise<HoldingItem[] | null> | null>(null);
+  const activeTabRef = useRef<AppTabId>(activeTab);
+  activeTabRef.current = activeTab;
+
   const fetchPortfolioData = useCallback(
-    async (forceRefresh = false, showInitialSpinner = false) => {
+    async (forceRefresh = false, showInitialSpinner = false): Promise<HoldingItem[] | null> => {
+      if (!forceRefresh && portfolioFetchInFlightRef.current) {
+        return portfolioFetchInFlightRef.current;
+      }
       if (showInitialSpinner) setIsLoadingPortfolio(true);
       if (forceRefresh) setIsRefreshingFx(true);
-      try {
-        const port = await api.getPortfolio(forceRefresh);
-        setFx(port.fx);
-        setSummary(port.summary);
-        setHoldings(port.holdings);
-        setWatchlist(port.watchlist || []);
-        setEquityHistory(port.equity_history || []);
-        setRecentTransactions(port.recent_transactions || []);
-      } catch (err) {
-        console.error('Error loading portfolio:', err);
-      } finally {
-        setIsLoadingPortfolio(false);
-        if (forceRefresh) setIsRefreshingFx(false);
-      }
+      const req = (async () => {
+        try {
+          const port = await api.getPortfolio(forceRefresh);
+          setFx(port.fx);
+          setSummary(port.summary);
+          setHoldings(port.holdings);
+          setWatchlist(port.watchlist || []);
+          setEquityHistory(port.equity_history || []);
+          setRecentTransactions(port.recent_transactions || []);
+          hasLoadedPortfolioRef.current = true;
+          lastPortfolioFetchAtRef.current = Date.now();
+          return port.holdings;
+        } catch (err) {
+          console.error('Error loading portfolio:', err);
+          return null;
+        } finally {
+          setIsLoadingPortfolio(false);
+          if (forceRefresh) setIsRefreshingFx(false);
+          portfolioFetchInFlightRef.current = null;
+        }
+      })();
+      portfolioFetchInFlightRef.current = req;
+      return req;
     },
     []
   );
@@ -218,6 +238,7 @@ export const App: React.FC = () => {
     try {
       const res = await api.getNews();
       setNewsFeed(res);
+      hasLoadedNewsRef.current = true;
     } catch (err) {
       console.error('Error loading news feed:', err);
     } finally {
@@ -225,35 +246,55 @@ export const App: React.FC = () => {
     }
   }, []);
 
-  const fetchBriefingAndSettings = useCallback(async (showInitialSpinner = false) => {
-    if (showInitialSpinner) setIsLoadingBriefing(true);
+  const fetchSettingsOnly = useCallback(async () => {
     try {
-      const [briefingRes, settingsRes] = await Promise.all([
-        api.getLatestBriefing(),
-        api.getSettings(),
-      ]);
-      setLatestSession(briefingRes.latest_session);
-      setRecentSessions(briefingRes.recent_sessions || []);
-      if (briefingRes.current_trading_date) {
-        setCurrentTradingDate(briefingRes.current_trading_date);
-      }
-      setScheduler(briefingRes.scheduler || settingsRes.scheduler);
+      const settingsRes = await api.getSettings();
+      setScheduler(settingsRes.scheduler);
       setSettings(settingsRes.settings);
       if (settingsRes.supported_events) setSupportedEvents(settingsRes.supported_events);
       if (settingsRes.registered_channels) setRegisteredChannels(settingsRes.registered_channels);
       if (settingsRes.core_system_prompt) setCoreSystemPrompt(settingsRes.core_system_prompt);
     } catch (err) {
-      console.error('Error loading initial briefing/settings:', err);
+      console.error('Error loading settings:', err);
+    }
+  }, []);
+
+  const fetchBriefingOnly = useCallback(async (showInitialSpinner = false) => {
+    if (showInitialSpinner) setIsLoadingBriefing(true);
+    try {
+      const briefingRes = await api.getLatestBriefing();
+      setLatestSession(briefingRes.latest_session);
+      setRecentSessions(briefingRes.recent_sessions || []);
+      if (briefingRes.current_trading_date) {
+        setCurrentTradingDate(briefingRes.current_trading_date);
+      }
+      if (briefingRes.scheduler) setScheduler(briefingRes.scheduler);
+      hasLoadedBriefingRef.current = true;
+    } catch (err) {
+      console.error('Error loading briefing:', err);
     } finally {
       setIsLoadingBriefing(false);
     }
   }, []);
 
-  const handleOpenTransactionModal = useCallback((preset?: TransactionModalPreset) => {
-    setTxModalLineMode(false);
-    setTxModalPreset(preset || { mode: 'stock', side: 'BUY' });
-    setTxModalOpen(true);
-  }, []);
+  const fetchBriefingAndSettings = useCallback(
+    async (showInitialSpinner = false) => {
+      await Promise.all([fetchBriefingOnly(showInitialSpinner), fetchSettingsOnly()]);
+    },
+    [fetchBriefingOnly, fetchSettingsOnly]
+  );
+
+  const handleOpenTransactionModal = useCallback(
+    (preset?: TransactionModalPreset) => {
+      setTxModalLineMode(false);
+      setTxModalPreset(preset || { mode: 'stock', side: 'BUY' });
+      setTxModalOpen(true);
+      if (!hasLoadedPortfolioRef.current) {
+        void fetchPortfolioData(false, true);
+      }
+    },
+    [fetchPortfolioData]
+  );
 
   useEffect(() => {
     const handleUnauthorized = () => {
@@ -320,21 +361,51 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     if (!isAuthenticated) {
+      hasLoadedPortfolioRef.current = false;
+      hasLoadedBriefingRef.current = false;
+      hasLoadedNewsRef.current = false;
       setIsLoadingPortfolio(true);
       setIsLoadingBriefing(true);
       setIsLoadingNews(true);
       return;
     }
-    fetchPortfolioData(false, true);
-    fetchNewsFeed(true);
-    fetchBriefingAndSettings(true);
+    // Always fetch lightweight settings/scheduler immediately; tab data loads on demand
+    void fetchSettingsOnly();
 
     const interval = setInterval(() => {
-      fetchPortfolioData(false, false);
+      if (
+        !document.hidden &&
+        activeTabRef.current === 'overview' &&
+        hasLoadedPortfolioRef.current
+      ) {
+        void fetchPortfolioData(false, false);
+      }
     }, 120_000);
 
     return () => clearInterval(interval);
-  }, [isAuthenticated, fetchPortfolioData, fetchNewsFeed, fetchBriefingAndSettings]);
+  }, [isAuthenticated, fetchSettingsOnly, fetchPortfolioData]);
+
+  // Lazy-load tab-specific endpoints only when the user actually visits them
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    if (activeTab === 'overview') {
+      if (!hasLoadedPortfolioRef.current) {
+        void fetchPortfolioData(false, true);
+      } else if (Date.now() - lastPortfolioFetchAtRef.current > 120_000) {
+        void fetchPortfolioData(false, false);
+      }
+      if (!hasLoadedBriefingRef.current) {
+        void fetchBriefingOnly(true);
+      }
+    } else if (activeTab === 'news') {
+      if (!hasLoadedNewsRef.current) {
+        void fetchNewsFeed(true);
+      }
+      if (!hasLoadedPortfolioRef.current) {
+        void fetchPortfolioData(false, false);
+      }
+    }
+  }, [isAuthenticated, activeTab, fetchPortfolioData, fetchBriefingOnly, fetchNewsFeed]);
 
   // Live WebSocket cross-session event synchronization
   useEffect(() => {
@@ -372,9 +443,10 @@ export const App: React.FC = () => {
           if (evt.briefing.running) {
             setShowRunBriefingModal(false);
           } else if (isReconnect) {
-            void fetchPortfolioData(false, false);
-            void fetchBriefingAndSettings(false);
-            void fetchNewsFeed(false);
+            if (hasLoadedPortfolioRef.current) void fetchPortfolioData(false, false);
+            if (hasLoadedBriefingRef.current) void fetchBriefingAndSettings(false);
+            else void fetchSettingsOnly();
+            if (hasLoadedNewsRef.current) void fetchNewsFeed(false);
             setMoneyPlanVersion((v) => v + 1);
           }
           break;
@@ -462,8 +534,13 @@ export const App: React.FC = () => {
           break;
         }
         case 'portfolio_updated': {
-          void fetchPortfolioData(false, false);
-          void fetchNewsFeed(false);
+          // Dedupe WS echo right after our own local mutation refetch
+          if (hasLoadedPortfolioRef.current && Date.now() - lastPortfolioFetchAtRef.current > 1500) {
+            void fetchPortfolioData(false, false);
+          }
+          if (hasLoadedNewsRef.current) {
+            void fetchNewsFeed(false);
+          }
           setMoneyPlanVersion((v) => v + 1);
           break;
         }
@@ -498,7 +575,7 @@ export const App: React.FC = () => {
     });
 
     return () => disconnect();
-  }, [isAuthenticated, fetchBriefingAndSettings, fetchNewsFeed, fetchPortfolioData]);
+  }, [isAuthenticated, fetchBriefingAndSettings, fetchSettingsOnly, fetchNewsFeed, fetchPortfolioData]);
 
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -594,8 +671,16 @@ export const App: React.FC = () => {
     ? recentSessions.find((s) => s.trading_date === currentTradingDate) || null
     : null;
 
-  const handleOpenRunBriefingModal = () => {
-    if (holdings.length === 0) return;
+  const handleOpenRunBriefingModal = async () => {
+    let activeHoldings = holdings;
+    if (!hasLoadedPortfolioRef.current) {
+      const fetched = await fetchPortfolioData(false, false);
+      if (fetched) activeHoldings = fetched;
+    }
+    if (activeHoldings.length === 0) return;
+    if (!hasLoadedBriefingRef.current) {
+      void fetchBriefingOnly(false);
+    }
     if (effectiveRunningBriefing) {
       showAppNotice(
         'amber',
@@ -681,7 +766,7 @@ export const App: React.FC = () => {
         marketStatus={scheduler?.market_status}
         isCashNegative={Boolean(summary?.is_cash_negative)}
         newsCount={newsFeed.items.length}
-        hasHoldings={holdings.length > 0}
+        hasHoldings={!hasLoadedPortfolioRef.current || holdings.length > 0}
         isRunningBriefing={effectiveRunningBriefing}
         authEnabled={authEnabled}
         onSelectTab={handleRequestSelectTab}

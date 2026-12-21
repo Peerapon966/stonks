@@ -56,18 +56,22 @@ export const WatchlistEditorCard: React.FC<WatchlistEditorCardProps> = ({
 
   useEffect(() => {
     if (!showWatchSuggestions) return;
+    let cancelled = false;
     const timer = setTimeout(async () => {
       setIsSearchingWatchTicker(true);
       try {
         const res = await api.searchTickers(watchTickerInput.trim());
-        setWatchSuggestions(res.results || []);
+        if (!cancelled) setWatchSuggestions(res.results || []);
       } catch {
-        setWatchSuggestions([]);
+        if (!cancelled) setWatchSuggestions([]);
       } finally {
-        setIsSearchingWatchTicker(false);
+        if (!cancelled) setIsSearchingWatchTicker(false);
       }
     }, 220);
-    return () => clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
   }, [watchTickerInput, showWatchSuggestions]);
 
   const handleAddWatchlistItem = async (e: React.FormEvent) => {

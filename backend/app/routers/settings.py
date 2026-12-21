@@ -1,8 +1,9 @@
 import re
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
 
 from app.database import (
     generate_line_link_code,
@@ -22,6 +23,7 @@ from app.services.event_notifier import (
     dispatch_event_notification,
     get_registered_channels,
 )
+from app.services.security import rate_limiter, validate_safe_external_url
 
 MODEL_ID_FORMAT_RE = re.compile(r"^[a-zA-Z0-9._-]+/[a-zA-Z0-9._:@/-]+$")
 FLEX_MODEL_ID_FORMAT_RE = re.compile(r"^[a-zA-Z0-9._:@/-]+$")
@@ -69,10 +71,11 @@ async def validate_settings_payload(payload: Dict[str, Any]) -> Dict[str, str]:
                 errors["ai_custom_base_url"] = (
                     "Base URL is required when using a Custom OpenAI-compatible provider (e.g. https://api.example.com/v1)."
                 )
-            elif clean_url and (len(clean_url) > 300 or not VALID_BASE_URL_RE.match(clean_url)):
-                errors["ai_custom_base_url"] = (
-                    "Invalid Base URL format (must start with https:// or http://)."
-                )
+            elif clean_url:
+                try:
+                    validate_safe_external_url(clean_url, allow_http=False)
+                except ValueError as exc:
+                    errors["ai_custom_base_url"] = str(exc)
 
     if "ai_custom_api_key" in payload:
         raw_k = payload["ai_custom_api_key"]
@@ -390,6 +393,13 @@ async def update_settings_endpoint(payload: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+class TestAiProviderPayload(BaseModel):
+    ai_provider: Optional[str] = Field(None, max_length=32)
+    ai_custom_base_url: Optional[str] = Field(None, max_length=300)
+    ai_custom_api_key: Optional[str] = Field(None, max_length=400)
+    ai_flagship_model: Optional[str] = Field(None, max_length=200)
+
+
 @router.get("/models")
 async def get_openrouter_models_endpoint(
     force_refresh: bool = Query(
@@ -399,24 +409,38 @@ async def get_openrouter_models_endpoint(
         "", description="Optional provider override: openrouter | opencode | custom"
     ),
     base_url: str = Query(
-        "", description="Optional custom base URL override when provider=custom"
+        "", max_length=300, description="Optional custom base URL override when provider=custom"
     ),
 ) -> Dict[str, Any]:
     raw_settings = get_settings(include_raw_secrets=True)
     eff_provider = (provider or raw_settings.get("ai_provider") or "openrouter").strip().lower()
     if eff_provider not in VALID_AI_PROVIDERS:
         eff_provider = "openrouter"
+    saved_custom_url = str(raw_settings.get("ai_custom_base_url") or "").strip().rstrip("/")
+    override_url = base_url.strip().rstrip("/")
+    eff_custom_url = override_url or saved_custom_url
+    if eff_provider == "custom" and eff_custom_url:
+        try:
+            eff_custom_url = validate_safe_external_url(eff_custom_url, allow_http=False)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    # Never forward saved keys to an unpersisted override base_url
+    send_key = ""
     eff_settings = {
         **raw_settings,
         "ai_provider": eff_provider,
-        "ai_custom_base_url": base_url.strip() or raw_settings.get("ai_custom_base_url", ""),
+        "ai_custom_base_url": eff_custom_url,
     }
     provider_cfg = resolve_ai_provider_config(eff_settings)
+    if eff_provider != "custom" or not override_url or override_url == saved_custom_url:
+        send_key = provider_cfg["api_key"]
+
     models = await fetch_openrouter_models(
         force_refresh=force_refresh,
         provider=eff_provider,
         base_url=provider_cfg["base_url"],
-        api_key=provider_cfg["api_key"],
+        api_key=send_key,
     )
     return {
         "provider": eff_provider,
@@ -426,24 +450,40 @@ async def get_openrouter_models_endpoint(
 
 
 @router.post("/test-ai")
-async def test_ai_provider_endpoint(payload: Dict[str, Any]) -> Dict[str, Any]:
+async def test_ai_provider_endpoint(payload: TestAiProviderPayload) -> Dict[str, Any]:
     """Live-verify either the active saved/server API key or a newly entered API key."""
+    if not rate_limiter.allow("test_ai_provider", limit=20, window_seconds=60.0):
+        raise HTTPException(
+            status_code=429,
+            detail="Too many provider verification requests. Please wait a minute.",
+        )
+
     raw_settings = get_settings(include_raw_secrets=True)
-    raw_prov = str(payload.get("ai_provider") or raw_settings.get("ai_provider") or "openrouter").strip().lower()
+    raw_prov = str(payload.ai_provider or raw_settings.get("ai_provider") or "openrouter").strip().lower()
     eff_provider = raw_prov if raw_prov in VALID_AI_PROVIDERS else "openrouter"
-    candidate_key = str(payload.get("ai_custom_api_key") or "").strip()
+    candidate_key = str(payload.ai_custom_api_key or "").strip()
+    saved_custom_url = str(raw_settings.get("ai_custom_base_url") or "").strip().rstrip("/")
     candidate_url = str(
-        payload.get("ai_custom_base_url")
-        if payload.get("ai_custom_base_url") is not None
-        else raw_settings.get("ai_custom_base_url", "")
-    ).strip()
+        payload.ai_custom_base_url
+        if payload.ai_custom_base_url is not None
+        else saved_custom_url
+    ).strip().rstrip("/")
     candidate_model = str(
-        payload.get("ai_flagship_model") or raw_settings.get("ai_flagship_model") or ""
+        payload.ai_flagship_model or raw_settings.get("ai_flagship_model") or ""
     ).strip()
+
+    if eff_provider == "custom":
+        try:
+            candidate_url = validate_safe_external_url(candidate_url, allow_http=False)
+        except ValueError as exc:
+            return {"ok": False, "field": "ai_custom_base_url", "error": str(exc)}
 
     provider_keys = dict(raw_settings.get("ai_provider_keys") or {})
     if candidate_key:
         provider_keys[eff_provider] = candidate_key
+    elif eff_provider == "custom" and candidate_url != saved_custom_url:
+        # Do not forward a previously saved key to a different unpersisted URL
+        provider_keys["custom"] = ""
 
     eff_settings = {
         **raw_settings,
@@ -475,14 +515,3 @@ async def generate_plugin_link_code_endpoint(plugin_id: str) -> Dict[str, Any]:
     if not plugin:
         raise HTTPException(status_code=404, detail=f"Plugin '{plugin_id}' not found")
     return generate_line_link_code(ttl_minutes=10)
-
-
-# Legacy aliases
-@router.post("/line/test")
-async def test_line_notification_endpoint() -> Dict[str, Any]:
-    return await test_plugin_notification_endpoint("line")
-
-
-@router.post("/line/link-code")
-async def generate_line_link_code_endpoint() -> Dict[str, Any]:
-    return await generate_plugin_link_code_endpoint("line")

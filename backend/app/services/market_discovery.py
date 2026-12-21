@@ -1,10 +1,9 @@
 import asyncio
 import logging
+import math
 import re
 import time
 from typing import Any, Dict, List, Optional, Set, Tuple
-
-import yfinance as yf
 
 from app.database import (
     get_ledger_performance_stats,
@@ -28,7 +27,10 @@ from app.services.market_data import (
     POPULAR_US_TICKERS,
     _compute_rsi,
     _safe_float,
+    _yahoo_get_json,
+    compute_bar_technicals,
     fetch_news_for_ticker,
+    fetch_yahoo_chart,
     get_deep_catalysts_for_tickers,
     get_quotes_for_tickers,
 )
@@ -37,90 +39,78 @@ logger = logging.getLogger(__name__)
 
 DISCOVERY_CACHE_TTL_SECONDS = 1800  # 30 minutes
 _discovery_batch_cache: Dict[str, Any] = {"ts": 0.0, "metrics": {}}
+_inflight_discovery: Optional[asyncio.Task[Dict[str, Dict[str, Any]]]] = None
+
+# Pre-compiled module-level regexes & catalog symbol set (avoids rebuilding per chat turn)
+_KNOWN_CATALOG_SYMS: frozenset[str] = frozenset(
+    set(CORE_ETF_CATALOG.keys())
+    | set(SECTOR_BENCHMARK_ETFS.keys())
+    | set(BROAD_EQUITY_CATALOG.keys())
+    | {item["symbol"] for item in POPULAR_US_TICKERS}
+)
+_DOLLAR_TICKER_RE = re.compile(r"\$([A-Za-z]{1,5}(?:[.\-][A-Za-z])?)\b")
+_WORD_TICKER_RE = re.compile(r"\b[A-Za-z]{2,5}(?:[.\-][A-Za-z])?\b")
+_UPPER_TICKER_RE = re.compile(r"\b[A-Z]{3,5}(?:[.\-][A-Z])?\b")
 
 
 # ---------------------------------------------------------------------------
-# 2. Fast Cached Single-Batch Market & Discovery Scanner
+# 2. Fast Cached Async Batched Market & Discovery Scanner (Zero yfinance)
 # ---------------------------------------------------------------------------
 
-def _download_discovery_batch_sync(symbols: List[str]) -> Dict[str, Dict[str, Any]]:
-    """Single batched 3-month daily download across Sector ETFs, Core ETFs & Broad Equities."""
+async def _download_discovery_batch_async(symbols: List[str]) -> Dict[str, Dict[str, Any]]:
+    """Concurrent batched 3-month daily fetch via Yahoo /v8/finance/spark (20 symbols/req)."""
     if not symbols:
         return {}
     out: Dict[str, Dict[str, Any]] = {}
-    try:
-        df = yf.download(
-            tickers=symbols,
-            period="3mo",
-            interval="1d",
-            group_by="ticker",
-            threads=True,
-            progress=False,
-            auto_adjust=True,
-        )
-        if df is None or df.empty:
-            return {}
+    chunks = [symbols[i : i + 20] for i in range(0, len(symbols), 20)]
+    sem = asyncio.Semaphore(6)
 
-        single = len(symbols) == 1
-        for sym in symbols:
-            try:
-                sub = df if single else df[sym]
-                if sub is None or sub.empty or "Close" not in sub:
+    async def _fetch_chunk(chunk: List[str]) -> None:
+        async with sem:
+            data = await _yahoo_get_json(
+                "https://query1.finance.yahoo.com/v8/finance/spark",
+                params={"symbols": ",".join(chunk), "range": "3mo", "interval": "1d"},
+                timeout=12.0,
+            )
+            if not data:
+                return
+            for sym in chunk:
+                entry = data.get(sym)
+                if not isinstance(entry, dict):
                     continue
-                closes = [
-                    float(x)
-                    for x in sub["Close"].dropna().tolist()
-                    if _safe_float(x) is not None
-                ]
-                if len(closes) < 22:
+                raw_closes = entry.get("close") or []
+                closes = [float(x) for x in raw_closes if x is not None and math.isfinite(float(x))]
+                if len(closes) < 22 or closes[-1] <= 0:
                     continue
-                curr = closes[-1]
-                if curr <= 0:
-                    continue
-                prev = closes[-2] if len(closes) >= 2 else curr
-                c5 = closes[-6] if len(closes) >= 6 else closes[0]
-                c21 = closes[-22] if len(closes) >= 22 else closes[0]
-                c60 = closes[0]
-                chg_1d = ((curr - prev) / prev) * 100.0 if prev > 0 else 0.0
-                chg_5d = ((curr - c5) / c5) * 100.0 if c5 > 0 else 0.0
-                chg_1m = ((curr - c21) / c21) * 100.0 if c21 > 0 else 0.0
-                chg_3m = ((curr - c60) / c60) * 100.0 if c60 > 0 else 0.0
-                sma_50 = (sum(closes[-50:]) / 50.0) if len(closes) >= 50 else (sum(closes) / len(closes))
-                dist_sma50 = ((curr - sma_50) / sma_50) * 100.0 if sma_50 > 0 else 0.0
-                rsi = _compute_rsi(closes, 14)
-
-                rel_vol = 1.0
-                if "Volume" in sub:
-                    vols = [
-                        float(x)
-                        for x in sub["Volume"].dropna().tolist()
-                        if _safe_float(x) and float(x) > 0
-                    ]
-                    if len(vols) >= 20:
-                        avg_v20 = sum(vols[-20:]) / 20.0
-                        if avg_v20 > 0:
-                            rel_vol = vols[-1] / avg_v20
-
+                tech = compute_bar_technicals(closes)
+                sma_50 = tech.get("sma_50")
+                if sma_50 is None:
+                    sma_50 = round(sum(closes) / len(closes), 2)
+                dist_sma50 = tech.get("dist_sma50_pct")
+                if dist_sma50 is None and sma_50 > 0:
+                    dist_sma50 = round(((closes[-1] - sma_50) / sma_50) * 100.0, 2)
                 out[sym] = {
                     "ticker": sym,
-                    "price": round(curr, 2),
-                    "change_1d_pct": round(chg_1d, 2),
-                    "change_5d_pct": round(chg_5d, 2),
-                    "change_1m_pct": round(chg_1m, 2),
-                    "change_3m_pct": round(chg_3m, 2),
-                    "sma_50": round(sma_50, 2),
-                    "dist_sma50_pct": round(dist_sma50, 2),
-                    "rsi_14": round(rsi, 1) if rsi is not None else None,
-                    "rel_volume": round(rel_vol, 2),
+                    "price": round(closes[-1], 2),
+                    "change_1d_pct": tech.get("change_1d_pct", 0.0),
+                    "change_5d_pct": tech.get("change_5d_pct", 0.0),
+                    "change_1m_pct": tech.get("change_1m_pct", 0.0),
+                    "change_3m_pct": tech.get(
+                        "change_3m_pct",
+                        round(((closes[-1] - closes[0]) / closes[0]) * 100.0, 2) if closes[0] > 0 else 0.0,
+                    ),
+                    "sma_50": sma_50,
+                    "dist_sma50_pct": dist_sma50 or 0.0,
+                    "rsi_14": tech.get("rsi_14"),
+                    "rel_volume": 1.0,
                 }
-            except Exception:
-                continue
-    except Exception as exc:
-        logger.warning("Discovery batch download failed: %s", exc)
+
+    await asyncio.gather(*(_fetch_chunk(c) for c in chunks))
     return out
 
 
 async def get_cached_discovery_metrics(force_refresh: bool = False) -> Dict[str, Dict[str, Any]]:
+    global _inflight_discovery
     now_ts = time.time()
     if (
         not force_refresh
@@ -129,17 +119,26 @@ async def get_cached_discovery_metrics(force_refresh: bool = False) -> Dict[str,
     ):
         return _discovery_batch_cache["metrics"]
 
+    if not force_refresh and _inflight_discovery is not None and not _inflight_discovery.done():
+        return await _inflight_discovery
+
     all_syms = sorted(
         set(SECTOR_BENCHMARK_ETFS.keys())
         | set(CORE_ETF_CATALOG.keys())
         | set(BROAD_EQUITY_CATALOG.keys())
     )
-    fetched = await asyncio.to_thread(_download_discovery_batch_sync, all_syms)
-    if fetched:
-        _discovery_batch_cache["metrics"] = fetched
-        _discovery_batch_cache["ts"] = now_ts
-        return fetched
-    return _discovery_batch_cache.get("metrics") or {}
+    task = asyncio.create_task(_download_discovery_batch_async(all_syms))
+    _inflight_discovery = task
+    try:
+        fetched = await task
+        if fetched:
+            _discovery_batch_cache["metrics"] = fetched
+            _discovery_batch_cache["ts"] = time.time()
+            return fetched
+        return _discovery_batch_cache.get("metrics") or {}
+    finally:
+        if _inflight_discovery is task:
+            _inflight_discovery = None
 
 
 def _classify_swing_setup(m: Dict[str, Any]) -> Tuple[str, float]:
@@ -479,43 +478,74 @@ async def build_full_scout_dossier(
     )
     etf_blocks = [_format_etf_radar_line(r) for r in etf_rows]
 
+    # Parallelize core candidates, watchlist quotes/catalysts, and trade scans + all news fetches
     core_candidates: List[Dict[str, Any]] = []
-    core_blocks: List[str] = []
     if clean_focus in ("all", "core", "etf"):
-        core_max = 6 if clean_focus == "core" else 4
         core_candidates = await scan_long_term_core_candidates(
             exclude_tickers=held_syms + watch_syms,
             diag=diag,
-            max_candidates=core_max,
+            max_candidates=6 if clean_focus == "core" else 4,
             enrich_deep=True,
         )
-        for cand in core_candidates:
-            sym = cand["ticker"]
-            arts = await fetch_news_for_ticker(symbol=sym, finnhub_api_key=finnhub_key, max_articles=2)
-            core_blocks.append(
-                format_scout_candidate_block(
-                    label=f"Long-Term CORE · {cand['pillar']}",
-                    ticker=sym,
-                    q=cand.get("quant") or cand,
-                    setup_type=cand.get("setup_type", ""),
-                    user_note=f"Business: {cand['blurb']}",
-                    headlines=arts,
-                )
+
+    scanned_trades: List[Dict[str, Any]] = []
+    w_quotes: Dict[str, Dict[str, Any]] = {}
+    w_deep: Dict[str, Dict[str, Any]] = {}
+
+    async def _prep_watch() -> None:
+        nonlocal w_quotes, w_deep
+        if watch_syms and clean_focus in ("all", "trades", "core"):
+            w_quotes = await get_quotes_for_tickers(
+                tickers=watch_syms, finnhub_api_key=finnhub_key, force_refresh=False
             )
+            w_qtypes = {s: (w_quotes.get(s) or {}).get("quote_type") for s in watch_syms}
+            w_deep = await get_deep_catalysts_for_tickers(tickers=watch_syms, quote_types=w_qtypes)
+
+    async def _prep_trades() -> None:
+        nonlocal scanned_trades
+        if clean_focus in ("all", "trades"):
+            core_syms = [c["ticker"] for c in core_candidates]
+            scanned_trades = await scan_trade_opportunities(
+                exclude_tickers=held_syms + watch_syms + core_syms,
+                max_candidates=6 if clean_focus == "trades" else 4,
+                missing_pillars=set(diag.get("missing_pillars") or []),
+                tech_heavy=float(diag.get("lookthrough_tech_growth_pct") or 0.0) >= 28.0,
+            )
+
+    await asyncio.gather(_prep_watch(), _prep_trades())
+
+    # Fetch news for ALL scout tickers concurrently in one parallel wave
+    news_syms = list(
+        dict.fromkeys(
+            [c["ticker"] for c in core_candidates]
+            + (watch_syms if (watch_syms and clean_focus in ("all", "trades", "core")) else [])
+            + [c["ticker"] for c in scanned_trades]
+        )
+    )
+    news_results = await asyncio.gather(
+        *(fetch_news_for_ticker(symbol=s, finnhub_api_key=finnhub_key, max_articles=2) for s in news_syms)
+    )
+    news_by_sym = dict(zip(news_syms, news_results))
+
+    core_blocks = [
+        format_scout_candidate_block(
+            label=f"Long-Term CORE · {cand['pillar']}",
+            ticker=cand["ticker"],
+            q=cand.get("quant") or cand,
+            setup_type=cand.get("setup_type", ""),
+            user_note=f"Business: {cand['blurb']}",
+            headlines=news_by_sym.get(cand["ticker"], []),
+        )
+        for cand in core_candidates
+    ]
 
     watch_blocks: List[str] = []
     if watch_syms and clean_focus in ("all", "trades", "core"):
-        w_quotes = await get_quotes_for_tickers(
-            tickers=watch_syms, finnhub_api_key=finnhub_key, force_refresh=False
-        )
-        w_qtypes = {s: (w_quotes.get(s) or {}).get("quote_type") for s in watch_syms}
-        w_deep = await get_deep_catalysts_for_tickers(tickers=watch_syms, quote_types=w_qtypes)
         for sym in watch_syms:
             q = dict(w_quotes.get(sym) or {})
             dc = w_deep.get(sym) or {}
             q["earnings_surprises"] = dc.get("earnings_surprises") or []
             q["recent_analyst_actions"] = dc.get("recent_analyst_actions") or []
-            arts = await fetch_news_for_ticker(symbol=sym, finnhub_api_key=finnhub_key, max_articles=2)
             tag_lbl = "Watchlist (Already Held)" if sym.upper() in held_set else "Watchlist"
             blurb = get_ticker_blurb(sym)
             note_combined = " | ".join(
@@ -527,34 +557,21 @@ async def build_full_scout_dossier(
                     ticker=sym,
                     q=q,
                     user_note=note_combined,
-                    headlines=arts,
+                    headlines=news_by_sym.get(sym, []),
                 )
             )
 
-    scanned_trades: List[Dict[str, Any]] = []
-    trade_blocks: List[str] = []
-    if clean_focus in ("all", "trades"):
-        trade_max = 6 if clean_focus == "trades" else 4
-        core_syms = [c["ticker"] for c in core_candidates]
-        scanned_trades = await scan_trade_opportunities(
-            exclude_tickers=held_syms + watch_syms + core_syms,
-            max_candidates=trade_max,
-            missing_pillars=set(diag.get("missing_pillars") or []),
-            tech_heavy=float(diag.get("lookthrough_tech_growth_pct") or 0.0) >= 28.0,
+    trade_blocks = [
+        format_scout_candidate_block(
+            label=f"1–3M Setup · {cand.get('pillar', 'Market Scan')}",
+            ticker=cand["ticker"],
+            q=cand.get("quant") or cand,
+            setup_type=cand.get("setup_type", ""),
+            user_note=f"Business: {cand.get('blurb', '')}",
+            headlines=news_by_sym.get(cand["ticker"], []),
         )
-        for cand in scanned_trades:
-            sym = cand["ticker"]
-            arts = await fetch_news_for_ticker(symbol=sym, finnhub_api_key=finnhub_key, max_articles=2)
-            trade_blocks.append(
-                format_scout_candidate_block(
-                    label=f"1–3M Setup · {cand.get('pillar', 'Market Scan')}",
-                    ticker=sym,
-                    q=cand.get("quant") or cand,
-                    setup_type=cand.get("setup_type", ""),
-                    user_note=f"Business: {cand.get('blurb', '')}",
-                    headlines=arts,
-                )
-            )
+        for cand in scanned_trades
+    ]
 
     holding_lines = [
         f"{h['ticker']} ({(h.get('strategy_tag') or 'core').upper()}, {h['weight_pct']:.1f}%, P&L {h['unrealized_pnl_pct']:+.1f}%)"
@@ -662,16 +679,10 @@ def extract_outside_tickers_from_message(
     max_tickers: int = 5,
 ) -> List[str]:
     """Extract outside US stock/ETF tickers referenced in a chat message without English false positives."""
-    text = (user_message or "").strip()
+    text = (user_message or "").strip()[:4000]
     if not text:
         return []
 
-    known_all: Set[str] = (
-        set(CORE_ETF_CATALOG.keys())
-        | set(SECTOR_BENCHMARK_ETFS.keys())
-        | set(BROAD_EQUITY_CATALOG.keys())
-        | {item["symbol"] for item in POPULAR_US_TICKERS}
-    )
     held_up = {t.upper() for t in held_tickers}
     found: List[str] = []
 
@@ -680,21 +691,21 @@ def extract_outside_tickers_from_message(
         if s not in held_up and s not in found and len(found) < max_tickers:
             found.append(s)
 
-    for m in re.finditer(r"\$([A-Za-z]{1,5}(?:[.\-][A-Za-z])?)\b", text):
+    for m in _DOLLAR_TICKER_RE.finditer(text):
         cand = m.group(1).upper().replace(".", "-")
-        if cand not in UPPERCASE_ENGLISH_STOPWORDS or cand in known_all:
+        if cand not in UPPERCASE_ENGLISH_STOPWORDS or cand in _KNOWN_CATALOG_SYMS:
             _push(cand)
 
-    for tok in re.findall(r"\b[A-Za-z]{2,5}(?:[.\-][A-Za-z])?\b", text):
+    for tok in _WORD_TICKER_RE.findall(text):
         up = tok.upper().replace(".", "-")
-        if up in known_all:
+        if up in _KNOWN_CATALOG_SYMS:
             if up in CASE_SENSITIVE_CATALOG_SYMS:
                 if tok == tok.upper():
                     _push(up)
             else:
                 _push(up)
 
-    for tok in re.findall(r"\b[A-Z]{3,5}(?:[.\-][A-Z])?\b", text):
+    for tok in _UPPER_TICKER_RE.findall(text):
         up = tok.replace(".", "-")
         if up not in UPPERCASE_ENGLISH_STOPWORDS:
             _push(up)

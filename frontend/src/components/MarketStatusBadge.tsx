@@ -6,18 +6,20 @@ interface MarketStatusBadgeProps {
   marketStatus?: UsMarketStatus | null;
 }
 
+const NY_PARTS_FMT = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/New_York',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  weekday: 'short',
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
+  timeZoneName: 'short',
+});
+
 function getNyParts(now: Date) {
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone: 'America/New_York',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    weekday: 'short',
-    hour: '2-digit',
-    minute: '2-digit',
-    hourCycle: 'h23',
-    timeZoneName: 'short',
-  }).formatToParts(now);
+  const parts = NY_PARTS_FMT.formatToParts(now);
 
   const get = (type: string) => parts.find((p) => p.type === type)?.value || '';
   return {
@@ -65,12 +67,19 @@ const STATE_META: Record<
   },
 };
 
-export const MarketStatusBadge: React.FC<MarketStatusBadgeProps> = ({ marketStatus }) => {
+export const MarketStatusBadge: React.FC<MarketStatusBadgeProps> = React.memo(({ marketStatus }) => {
   const [now, setNow] = useState<Date>(() => new Date());
 
   useEffect(() => {
-    const id = setInterval(() => setNow(new Date()), 30_000);
-    return () => clearInterval(id);
+    const tick = () => {
+      if (!document.hidden) setNow(new Date());
+    };
+    const id = setInterval(tick, 30_000);
+    document.addEventListener('visibilitychange', tick);
+    return () => {
+      clearInterval(id);
+      document.removeEventListener('visibilitychange', tick);
+    };
   }, []);
 
   const { state, tooltip } = useMemo(() => {
@@ -130,4 +139,4 @@ export const MarketStatusBadge: React.FC<MarketStatusBadgeProps> = ({ marketStat
       <Icon className="h-3.5 w-3.5" />
     </span>
   );
-};
+});

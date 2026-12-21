@@ -4,18 +4,42 @@ import hmac
 import json
 import logging
 import re
+import secrets
+import time
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlencode
 
-import httpx
-
 from app.database import get_env_var, get_settings
 from app.plugins.base import NotificationPlugin
+from app.services.http_client import get_http_client
 
 logger = logging.getLogger(__name__)
 
 LINE_API_BASE = "https://api.line.me/v2/bot/message"
 LINE_USER_ID_RE = re.compile(r"^U[0-9a-fA-F]{32}$")
+
+# Single-use trade confirmation nonces (nonce -> expiry monotonic ts) to block double-tap/replay
+_TRADE_CONFIRM_NONCES: Dict[str, float] = {}
+_TRADE_NONCE_TTL_SECONDS = 600.0
+
+
+def issue_trade_confirm_nonce() -> str:
+    now = time.monotonic()
+    for k in [k for k, exp in _TRADE_CONFIRM_NONCES.items() if exp < now]:
+        _TRADE_CONFIRM_NONCES.pop(k, None)
+    if len(_TRADE_CONFIRM_NONCES) >= 128:
+        _TRADE_CONFIRM_NONCES.clear()
+    nonce = secrets.token_urlsafe(12)
+    _TRADE_CONFIRM_NONCES[nonce] = now + _TRADE_NONCE_TTL_SECONDS
+    return nonce
+
+
+def consume_trade_confirm_nonce(nonce: str) -> bool:
+    clean = (nonce or "").strip()
+    if not clean:
+        return False
+    exp = _TRADE_CONFIRM_NONCES.pop(clean, None)
+    return bool(exp is not None and exp >= time.monotonic())
 
 
 def _clean_markdown_for_line(md_text: str) -> str:
@@ -133,17 +157,17 @@ class LineNotificationPlugin(NotificationPlugin):
             "Content-Type": "application/json",
         }
         payload = {"to": user_id, "messages": message_objects[:5]}
-        async with httpx.AsyncClient(timeout=15.0) as client:
-            resp = await client.post(
-                f"{LINE_API_BASE}/push", headers=headers, json=payload
-            )
-            if resp.status_code == 200:
-                return {"ok": True}
-            return {
-                "ok": False,
-                "status_code": resp.status_code,
-                "error": resp.text,
-            }
+        client = get_http_client()
+        resp = await client.post(
+            f"{LINE_API_BASE}/push", headers=headers, json=payload, timeout=15.0
+        )
+        if resp.status_code == 200:
+            return {"ok": True}
+        return {
+            "ok": False,
+            "status_code": resp.status_code,
+            "error": f"LINE API returned HTTP {resp.status_code}",
+        }
 
     async def _push_messages(
         self, user_id: str, access_token: str, texts: List[str]
@@ -166,30 +190,30 @@ class LineNotificationPlugin(NotificationPlugin):
             "Authorization": f"Bearer {access_token}",
             "Content-Type": "application/json",
         }
-        async with httpx.AsyncClient(timeout=15.0) as client:
-            if reply_token:
-                resp = await client.post(
-                    f"{LINE_API_BASE}/reply",
-                    headers=headers,
-                    json={
-                        "replyToken": reply_token,
-                        "messages": message_objects[:5],
-                    },
-                )
-                if resp.status_code == 200:
-                    return True
-                logger.warning(
-                    "LINE replyToken failed (%s: %s), falling back to push.",
-                    resp.status_code,
-                    resp.text,
-                )
+        client = get_http_client()
+        if reply_token:
+            resp = await client.post(
+                f"{LINE_API_BASE}/reply",
+                headers=headers,
+                json={
+                    "replyToken": reply_token,
+                    "messages": message_objects[:5],
+                },
+                timeout=15.0,
+            )
+            if resp.status_code == 200:
+                return True
+            logger.warning(
+                "LINE replyToken failed (HTTP %s), falling back to push.",
+                resp.status_code,
+            )
 
-            target_uid = user_id or creds["user_id"]
-            if target_uid:
-                res = await self._push_message_objects(
-                    target_uid, access_token, message_objects[:5]
-                )
-                return bool(res.get("ok"))
+        target_uid = user_id or creds["user_id"]
+        if target_uid:
+            res = await self._push_message_objects(
+                target_uid, access_token, message_objects[:5]
+            )
+            return bool(res.get("ok"))
         return False
 
     async def send_daily_digest(self, session_data: Dict[str, Any]) -> Dict[str, Any]:
@@ -383,6 +407,7 @@ class LineNotificationPlugin(NotificationPlugin):
             "ticker": ticker,
             "shares": t_shares,
             "price": t_price,
+            "nonce": issue_trade_confirm_nonce(),
         }
         if strat_tag:
             confirm_payload["strategy_tag"] = strat_tag
@@ -449,18 +474,30 @@ class LineNotificationPlugin(NotificationPlugin):
         if not hmac.compare_digest(expected_sig, signature):
             raise ValueError("Invalid X-Line-Signature.")
 
-        data = json.loads(body_bytes.decode("utf-8"))
+        try:
+            data = json.loads(body_bytes.decode("utf-8"))
+        except Exception as exc:
+            raise ValueError("Invalid LINE webhook JSON payload.") from exc
+        if not isinstance(data, dict):
+            raise ValueError("LINE webhook payload must be a JSON object.")
         incoming: List[Dict[str, Any]] = []
-        for ev in data.get("events", []):
+        for ev in data.get("events", []) or []:
+            if not isinstance(ev, dict):
+                continue
+            delivery_ctx = ev.get("deliveryContext") or {}
+            if isinstance(delivery_ctx, dict) and delivery_ctx.get("isRedelivery") is True:
+                continue
             ev_type = ev.get("type")
-            user_id = ev.get("source", {}).get("userId", "")
+            user_id = (ev.get("source") or {}).get("userId", "")
             reply_token = ev.get("replyToken")
+            event_id = str(ev.get("webhookEventId") or "").strip()
 
-            if ev_type == "message" and ev.get("message", {}).get("type") == "text":
-                text = (ev.get("message", {}).get("text") or "").strip()
+            if ev_type == "message" and (ev.get("message") or {}).get("type") == "text":
+                text = ((ev.get("message") or {}).get("text") or "").strip()
                 if text:
                     incoming.append(
                         {
+                            "event_id": event_id,
                             "event_type": "text",
                             "user_id": user_id,
                             "text": text,
@@ -468,10 +505,11 @@ class LineNotificationPlugin(NotificationPlugin):
                         }
                     )
             elif ev_type == "postback":
-                pb_data = (ev.get("postback", {}).get("data") or "").strip()
+                pb_data = ((ev.get("postback") or {}).get("data") or "").strip()
                 if pb_data:
                     incoming.append(
                         {
+                            "event_id": event_id,
                             "event_type": "postback",
                             "user_id": user_id,
                             "postback_data": pb_data,

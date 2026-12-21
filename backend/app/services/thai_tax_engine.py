@@ -230,17 +230,18 @@ def _future_value_growing_monthly(
     annual_growth_pct: float,
     years: int,
 ) -> float:
-    """Future value of a monthly contribution that steps up by annual_growth_pct each year."""
+    """Closed-form O(1) future value of a monthly contribution stepping up annually by annual_growth_pct."""
     if years <= 0 or monthly_contrib == 0:
         return 0.0
     r_m = (1.0 + annual_return_pct / 100.0) ** (1.0 / 12.0) - 1.0
-    g_y = annual_growth_pct / 100.0
-    balance = 0.0
-    for m in range(years * 12):
-        yr_idx = m // 12
-        contrib = monthly_contrib * ((1.0 + g_y) ** yr_idx)
-        balance = balance * (1.0 + r_m) + contrib
-    return balance
+    a = (1.0 + r_m) ** 12
+    k = ((a - 1.0) / r_m) if abs(r_m) > 1e-12 else 12.0
+    g = 1.0 + annual_growth_pct / 100.0
+    if abs(a - g) < 1e-12:
+        geom = years * (a ** (years - 1))
+    else:
+        geom = (a ** years - g ** years) / (a - g)
+    return monthly_contrib * k * geom
 
 
 def simulate_pvd_tax_tradeoff(
@@ -251,13 +252,14 @@ def simulate_pvd_tax_tradeoff(
     candidate_annual_thai_esg_thb: Optional[float] = None,
     redirect_return_pct: Optional[float] = None,
     pvd_return_pct: Optional[float] = None,
+    precomputed_baseline: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
     Compare current baseline PVD/RMF/Thai ESG setup against a candidate scenario
     (e.g., dropping Employee PVD from 15% -> 3% while keeping 7% Employer Match,
     and investing the after-tax freed cash into US stocks or Thai ESG).
     """
-    baseline = calculate_thai_tax_summary(
+    baseline = precomputed_baseline or calculate_thai_tax_summary(
         monthly_gross_salary_thb=profile["monthly_gross_salary_thb"],
         annual_bonus_thb=profile["annual_bonus_thb"],
         pvd_employee_pct=profile["pvd_employee_pct"],
@@ -352,17 +354,30 @@ def simulate_pvd_tax_tradeoff(
     )
     fv_delta = cand_fv - base_fv
 
-    # Find crossover/break-even year if candidate pays more tax upfront but earns higher return
+    # O(Y) incremental crossover/break-even scan (replaces O(Y^2 * 12) loop)
     breakeven_year: Optional[int] = None
     if annual_tax_delta > 0 and cand_liquid_extra_m > 0:
+        r_pvd_m = (1.0 + ret_pvd / 100.0) ** (1.0 / 12.0) - 1.0
+        a_pvd = (1.0 + r_pvd_m) ** 12
+        k_pvd = ((a_pvd - 1.0) / r_pvd_m) if abs(r_pvd_m) > 1e-12 else 12.0
+
+        r_red_m = (1.0 + ret_redirect / 100.0) ** (1.0 / 12.0) - 1.0
+        a_red = (1.0 + r_red_m) ** 12
+        k_red = ((a_red - 1.0) / r_red_m) if abs(r_red_m) > 1e-12 else 12.0
+
+        g_mult = 1.0 + growth_pct / 100.0
+        b_bal = 0.0
+        c_pvd = 0.0
+        c_red = 0.0
+        step = 1.0
         for y in range(1, max(years, 25) + 1):
-            b_y = _future_value_growing_monthly(base_ret_monthly, ret_pvd, growth_pct, y)
-            c_y = _future_value_growing_monthly(cand_ret_monthly, ret_pvd, growth_pct, y) + (
-                _future_value_growing_monthly(cand_liquid_extra_m, ret_redirect, growth_pct, y)
-            )
-            if c_y >= b_y:
+            b_bal = b_bal * a_pvd + (base_ret_monthly * step) * k_pvd
+            c_pvd = c_pvd * a_pvd + (cand_ret_monthly * step) * k_pvd
+            c_red = c_red * a_red + (cand_liquid_extra_m * step) * k_red
+            if (c_pvd + c_red) >= b_bal:
                 breakeven_year = y
                 break
+            step *= g_mult
 
     crossed_higher_bracket = (
         candidate["marginal_tax_bracket_pct"] > baseline["marginal_tax_bracket_pct"]

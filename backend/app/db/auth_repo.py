@@ -1,3 +1,4 @@
+import hmac
 import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
@@ -9,6 +10,8 @@ from app.db.connection import (
     sync_admin_password_from_env,
 )
 from app.db.settings_repo import update_settings
+
+_LAST_SEEN_THROTTLE_SECONDS = 300  # 5 minutes (avoid SQLite write lock on every GET/WS ping)
 
 
 def purge_expired_tokens() -> int:
@@ -52,12 +55,15 @@ def create_auth_session(
         return res
 
 
-def verify_auth_token(raw_token: Optional[str]) -> Optional[Dict[str, Any]]:
+def verify_auth_token(
+    raw_token: Optional[str], *, touch_last_seen: bool = True
+) -> Optional[Dict[str, Any]]:
     sync_admin_password_from_env()
     if not raw_token:
         return None
     thash = _sha256(raw_token.strip())
-    now_str = now_iso()
+    now_dt = datetime.now(timezone.utc)
+    now_str = now_dt.isoformat()
     with get_db() as conn:
         row = conn.execute(
             """
@@ -69,10 +75,22 @@ def verify_auth_token(raw_token: Optional[str]) -> Optional[Dict[str, Any]]:
         ).fetchone()
         if not row:
             return None
-        conn.execute(
-            "UPDATE auth_sessions SET last_seen_at = ? WHERE id = ?",
-            (now_str, row["id"]),
-        )
+        if touch_last_seen:
+            should_touch = True
+            prev_seen = row["last_seen_at"]
+            if prev_seen:
+                try:
+                    prev_dt = datetime.fromisoformat(str(prev_seen))
+                    if prev_dt.tzinfo is None:
+                        prev_dt = prev_dt.replace(tzinfo=timezone.utc)
+                    should_touch = (now_dt - prev_dt).total_seconds() >= _LAST_SEEN_THROTTLE_SECONDS
+                except Exception:
+                    should_touch = True
+            if should_touch:
+                conn.execute(
+                    "UPDATE auth_sessions SET last_seen_at = ? WHERE id = ?",
+                    (now_str, row["id"]),
+                )
         d = dict(row)
         d.pop("token_hash", None)
         return d
@@ -90,7 +108,7 @@ def list_auth_sessions(current_raw_token: Optional[str] = None) -> List[Dict[str
         for r in rows:
             d = dict(r)
             th = d.pop("token_hash", "")
-            d["is_current"] = bool(curr_hash and th == curr_hash)
+            d["is_current"] = bool(curr_hash and th and hmac.compare_digest(th, curr_hash))
             results.append(d)
         return results
 

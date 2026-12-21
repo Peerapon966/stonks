@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownLeft,
   ArrowUpRight,
@@ -105,9 +105,12 @@ export const WealthTransactionModal: React.FC<WealthTransactionModalProps> = ({
   const [txDate, setTxDate] = useState(todayIsoDate);
   const [notes, setNotes] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const prevOpenRef = useRef(false);
 
   useEffect(() => {
-    if (!open) return;
+    const justOpened = open && !prevOpenRef.current;
+    prevOpenRef.current = open;
+    if (!justOpened) return;
     setError(null);
     setAmountStr('');
     setRemainingStr('');

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ChevronDown, Info, Save, SlidersHorizontal, X } from 'lucide-react';
 import { BucketConfigEntry, MoneyPlanProfile, SwingHorizon, WealthBucketId } from '../../api';
 
@@ -67,9 +67,12 @@ export const MoneyPlanSetupDrawer: React.FC<MoneyPlanSetupDrawerProps> = ({
     profile.bucket_config
   );
   const [error, setError] = useState<string | null>(null);
+  const prevOpenRef = useRef(false);
 
   useEffect(() => {
-    if (!open) return;
+    const justOpened = open && !prevOpenRef.current;
+    prevOpenRef.current = open;
+    if (!justOpened) return;
     setCurrentAge(profile.current_age);
     setTargetAge(profile.target_age);
     setTargetNetWorth(profile.target_net_worth_thb);

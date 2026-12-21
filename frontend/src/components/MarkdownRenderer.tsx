@@ -104,7 +104,7 @@ function alignClass(align: ColumnAlign | undefined): string {
   return 'text-left';
 }
 
-export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content, className = '' }) => {
+export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(({ content, className = '' }) => {
   if (!content) return null;
   const lines = content.split('\n');
   const elements: React.ReactNode[] = [];
@@ -260,4 +260,4 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content, cla
       {elements}
     </div>
   );
-};
+});

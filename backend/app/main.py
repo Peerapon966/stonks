@@ -9,12 +9,32 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from app.database import init_db
+from app.database import get_env_var, init_db
 from app.routers import auth, briefing, chat, events, money_plan, news, portfolio, settings
-from app.scheduler import get_scheduler_status, start_scheduler, stop_scheduler
+from app.scheduler import start_scheduler, stop_scheduler
 from app.services.concurrency import reset_sse_shutdown, signal_sse_shutdown
+from app.services.http_client import close_http_client
 
 load_dotenv()
+
+
+def _build_allowed_origins() -> list[str]:
+    origins = [
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "http://localhost:8000",
+        "http://127.0.0.1:8000",
+    ]
+    pub_url = get_env_var("STONKS_PUBLIC_APP_URL").rstrip("/")
+    if pub_url and pub_url not in origins:
+        origins.append(pub_url)
+    extra = get_env_var("STONKS_CORS_ORIGINS")
+    if extra:
+        for item in extra.split(","):
+            clean = item.strip().rstrip("/")
+            if clean and clean not in origins:
+                origins.append(clean)
+    return origins
 
 
 @asynccontextmanager
@@ -25,6 +45,7 @@ async def lifespan(app: FastAPI):
     yield
     signal_sse_shutdown()
     stop_scheduler()
+    await close_http_client()
 
 
 class _SafeGZipMiddleware:
@@ -35,7 +56,7 @@ class _SafeGZipMiddleware:
         self.gzip = GZipMiddleware(app, minimum_size=minimum_size)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] == "http" and scope.get("path", "").startswith("/api/events/stream"):
+        if scope["type"] == "http" and scope.get("path", "").startswith("/api/events"):
             await self.app(scope, receive, send)
             return
         await self.gzip(scope, receive, send)
@@ -60,10 +81,10 @@ app = FastAPI(
 app.add_middleware(_SafeGZipMiddleware, minimum_size=500)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_build_allowed_origins(),
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-Requested-With"],
 )
 
 app.include_router(auth.router)
@@ -78,15 +99,30 @@ app.include_router(settings.router)
 
 @app.get("/api/health")
 async def health_check():
-    return {
-        "status": "ok",
-        "scheduler": get_scheduler_status(),
-    }
+    return {"status": "ok"}
+
+
+def _resolve_spa_file(dist_root: Path, full_path: str) -> Path | None:
+    """Safely resolve a requested SPA path strictly within dist_root (prevents path traversal)."""
+    if (
+        full_path
+        and "\\" not in full_path
+        and not full_path.startswith("/")
+        and ".." not in full_path.split("/")
+    ):
+        try:
+            candidate = (dist_root / full_path).resolve()
+            if candidate.is_relative_to(dist_root) and candidate.is_file():
+                return candidate
+        except (OSError, ValueError):
+            return None
+    return None
 
 
 # Serve built Vite SPA in production if frontend/dist exists
 FRONTEND_DIST = Path(__file__).resolve().parent.parent.parent / "frontend" / "dist"
 if FRONTEND_DIST.exists() and (FRONTEND_DIST / "index.html").exists():
+    _DIST_ROOT = FRONTEND_DIST.resolve()
     assets_dir = FRONTEND_DIST / "assets"
     if assets_dir.exists():
         app.mount(
@@ -97,10 +133,10 @@ if FRONTEND_DIST.exists() and (FRONTEND_DIST / "index.html").exists():
 
     @app.get("/{full_path:path}")
     async def serve_spa(full_path: str):
-        candidate = FRONTEND_DIST / full_path
-        if full_path and candidate.exists() and candidate.is_file():
+        candidate = _resolve_spa_file(_DIST_ROOT, full_path)
+        if candidate is not None:
             return FileResponse(str(candidate))
         return FileResponse(
-            str(FRONTEND_DIST / "index.html"),
+            str(_DIST_ROOT / "index.html"),
             headers={"Cache-Control": "no-cache"},
         )

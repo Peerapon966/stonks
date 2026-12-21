@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { Sparkles, Wallet, X } from 'lucide-react';
 import {
   Currency,
@@ -13,11 +13,17 @@ import {
   WatchlistItem,
   WebSessionChatState,
 } from '../api';
+import { LoadingSpinner } from '../components/LoadingSpinner';
 import { AdvisorBriefingCard } from '../components/overview/AdvisorBriefingCard';
 import { PerformanceChart } from '../components/overview/PerformanceChart';
 import { PortfolioOverviewCard } from '../components/overview/PortfolioOverviewCard';
 import { PortfolioXrayCard } from '../components/overview/PortfolioXrayCard';
-import { HoldingsOverrideSection } from './settings/HoldingsOverrideSection';
+
+const HoldingsOverrideSection = lazy(() =>
+  import('./settings/HoldingsOverrideSection').then((m) => ({
+    default: m.HoldingsOverrideSection,
+  }))
+);
 
 interface OverviewPageProps {
   isVisible?: boolean;
@@ -223,26 +229,34 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
             >
               <X className="h-4 w-4" />
             </button>
-            <HoldingsOverrideSection
-              currency={currency}
-              fxRate={fx.rate || 34.5}
-              userTimezone={userTimezone}
-              isLoadingPortfolio={isLoadingPortfolio}
-              summary={summary}
-              holdings={holdings}
-              watchlist={watchlist}
-              recentTransactions={recentTransactions}
-              holdingsPage={holdingsPage}
-              onHoldingsPageChange={setHoldingsPage}
-              holdingsSearch={holdingsSearch}
-              onHoldingsSearchChange={setHoldingsSearch}
-              onEditingChange={() => {}}
-              onOpenTransactionModal={(preset) => {
-                setManagerOpen(false);
-                onOpenTransactionModal(preset);
-              }}
-              onPortfolioChanged={onPortfolioChanged}
-            />
+            <Suspense
+              fallback={
+                <div className="flex min-h-[260px] items-center justify-center">
+                  <LoadingSpinner label="Loading holdings manager..." />
+                </div>
+              }
+            >
+              <HoldingsOverrideSection
+                currency={currency}
+                fxRate={fx.rate || 34.5}
+                userTimezone={userTimezone}
+                isLoadingPortfolio={isLoadingPortfolio}
+                summary={summary}
+                holdings={holdings}
+                watchlist={watchlist}
+                recentTransactions={recentTransactions}
+                holdingsPage={holdingsPage}
+                onHoldingsPageChange={setHoldingsPage}
+                holdingsSearch={holdingsSearch}
+                onHoldingsSearchChange={setHoldingsSearch}
+                onEditingChange={() => {}}
+                onOpenTransactionModal={(preset) => {
+                  setManagerOpen(false);
+                  onOpenTransactionModal(preset);
+                }}
+                onPortfolioChanged={onPortfolioChanged}
+              />
+            </Suspense>
           </div>
         </div>
       )}

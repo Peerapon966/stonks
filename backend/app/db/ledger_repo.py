@@ -449,8 +449,8 @@ def override_holding(
     """
     ensure_ledger_baseline_seeded()
     ticker_clean = ticker.strip().upper()
-    if not ticker_clean:
-        raise ValueError("Ticker is required.")
+    if not ticker_clean or not WATCHLIST_TICKER_RE.match(ticker_clean):
+        raise ValueError("Invalid ticker format.")
     if shares < 0:
         raise ValueError("Shares cannot be negative.")
 
@@ -566,14 +566,18 @@ def get_ledger_performance_stats() -> Dict[str, Any]:
                 COALESCE(SUM(CASE WHEN event_type = 'DEPOSIT' THEN amount_usd ELSE 0 END), 0.0) AS deposits,
                 COALESCE(SUM(CASE WHEN event_type = 'WITHDRAW' THEN amount_usd ELSE 0 END), 0.0) AS withdrawals,
                 COALESCE(SUM(CASE WHEN event_type = 'DIVIDEND' THEN amount_usd ELSE 0 END), 0.0) AS dividends,
-                COALESCE(SUM(CASE WHEN event_type = 'SELL' THEN realized_pnl_usd ELSE 0 END), 0.0) AS realized_pnl
+                COALESCE(SUM(CASE WHEN event_type = 'SELL' THEN realized_pnl_usd ELSE 0 END), 0.0) AS realized_pnl,
+                COALESCE(SUM(CASE WHEN event_type = 'SELL' AND LOWER(TRIM(strategy_tag)) = 'core' THEN realized_pnl_usd ELSE 0 END), 0.0) AS pnl_core,
+                COALESCE(SUM(CASE WHEN event_type = 'SELL' AND LOWER(TRIM(strategy_tag)) = 'satellite' THEN realized_pnl_usd ELSE 0 END), 0.0) AS pnl_satellite,
+                COALESCE(SUM(CASE WHEN event_type = 'SELL' AND LOWER(TRIM(strategy_tag)) = 'trade' THEN realized_pnl_usd ELSE 0 END), 0.0) AS pnl_trade,
+                SUM(CASE WHEN event_type = 'SELL' THEN 1 ELSE 0 END) AS closed_cnt,
+                SUM(CASE WHEN event_type = 'SELL' AND realized_pnl_usd > 0 THEN 1 ELSE 0 END) AS win_cnt,
+                SUM(CASE WHEN event_type = 'SELL' AND realized_pnl_usd < 0 THEN 1 ELSE 0 END) AS loss_cnt,
+                COALESCE(SUM(CASE WHEN event_type = 'SELL' AND realized_pnl_usd > 0 THEN realized_pnl_usd ELSE 0 END), 0.0) AS win_sum,
+                COALESCE(SUM(CASE WHEN event_type = 'SELL' AND realized_pnl_usd < 0 THEN realized_pnl_usd ELSE 0 END), 0.0) AS loss_sum
             FROM portfolio_transactions
             """
         ).fetchone()
-
-        sell_rows = conn.execute(
-            "SELECT realized_pnl_usd, strategy_tag FROM portfolio_transactions WHERE event_type = 'SELL'"
-        ).fetchall()
 
         last_tx = conn.execute(
             "SELECT event_type FROM portfolio_transactions ORDER BY id DESC LIMIT 1"
@@ -585,21 +589,10 @@ def get_ledger_performance_stats() -> Dict[str, Any]:
     realized_pnl = round(float(agg["realized_pnl"] or 0.0), 4)
     net_contributed = round(base_h_cost + base_cash + deposits - withdrawals, 4)
 
-    realized_by_bucket: Dict[str, float] = {"core": 0.0, "satellite": 0.0, "trade": 0.0}
-    wins: List[float] = []
-    losses: List[float] = []
-    for r in sell_rows:
-        pnl = float(r["realized_pnl_usd"] or 0.0)
-        tag = (r["strategy_tag"] or "").strip().lower()
-        if tag in realized_by_bucket:
-            realized_by_bucket[tag] = round(realized_by_bucket[tag] + pnl, 4)
-        if pnl > 0:
-            wins.append(pnl)
-        elif pnl < 0:
-            losses.append(pnl)
-
-    closed_cnt = len(sell_rows)
-    win_rate = round((len(wins) / closed_cnt) * 100.0, 1) if closed_cnt > 0 else None
+    closed_cnt = int(agg["closed_cnt"] or 0)
+    win_cnt = int(agg["win_cnt"] or 0)
+    loss_cnt = int(agg["loss_cnt"] or 0)
+    win_rate = round((win_cnt / closed_cnt) * 100.0, 1) if closed_cnt > 0 else None
 
     is_neg = cash_usd < -0.005
     return {
@@ -609,14 +602,18 @@ def get_ledger_performance_stats() -> Dict[str, Any]:
         "net_contributed_capital_usd": round(net_contributed, 2),
         "realized_pnl_usd": round(realized_pnl, 2),
         "dividends_usd": round(dividends, 2),
-        "realized_by_bucket": {k: round(v, 2) for k, v in realized_by_bucket.items()},
+        "realized_by_bucket": {
+            "core": round(float(agg["pnl_core"] or 0.0), 2),
+            "satellite": round(float(agg["pnl_satellite"] or 0.0), 2),
+            "trade": round(float(agg["pnl_trade"] or 0.0), 2),
+        },
         "closed_trade_stats": {
             "closed_count": closed_cnt,
-            "win_count": len(wins),
-            "loss_count": len(losses),
+            "win_count": win_cnt,
+            "loss_count": loss_cnt,
             "win_rate_pct": win_rate,
-            "avg_win_usd": round(sum(wins) / len(wins), 2) if wins else 0.0,
-            "avg_loss_usd": round(sum(losses) / len(losses), 2) if losses else 0.0,
+            "avg_win_usd": round(float(agg["win_sum"] or 0.0) / win_cnt, 2) if win_cnt else 0.0,
+            "avg_loss_usd": round(float(agg["loss_sum"] or 0.0) / loss_cnt, 2) if loss_cnt else 0.0,
         },
         "can_undo_last": bool(last_tx and last_tx["event_type"] != "INIT"),
     }

@@ -1,8 +1,10 @@
+import asyncio
 import logging
 from typing import Any, Dict, List
 
 from app.database import get_settings
 from app.plugins.registry import get_all_plugin_manifests, get_plugin
+from app.services.security import redact_url_secrets
 
 logger = logging.getLogger(__name__)
 
@@ -58,15 +60,22 @@ async def dispatch_event_notification(
         return {"dispatched": False, "reason": f"Event {event_id} not subscribed"}
 
     selected_channels = settings.get("event_channels") or []
-    results: Dict[str, Any] = {}
+    active_plugins = [
+        (ch_id, p)
+        for ch_id in selected_channels
+        if (p := get_plugin(ch_id)) and p.is_configured_and_enabled()
+    ]
+    if not active_plugins:
+        return {"dispatched": False, "results": {}}
 
-    for ch_id in selected_channels:
-        plugin = get_plugin(ch_id)
-        if plugin and plugin.is_configured_and_enabled():
-            try:
-                results[ch_id] = await plugin.send_event_alert(title, details)
-            except Exception as exc:
-                logger.warning("Failed to dispatch event %s to plugin %s: %s", event_id, ch_id, exc)
-                results[ch_id] = {"ok": False, "error": str(exc)}
+    async def _send_one(ch_id: str, plugin: Any) -> tuple[str, Dict[str, Any]]:
+        try:
+            return ch_id, await plugin.send_event_alert(title, details)
+        except Exception as exc:
+            safe_err = redact_url_secrets(exc)
+            logger.warning("Failed to dispatch event %s to plugin %s: %s", event_id, ch_id, safe_err)
+            return ch_id, {"ok": False, "error": "Notification delivery failed."}
 
+    pairs = await asyncio.gather(*(_send_one(cid, p) for cid, p in active_plugins))
+    results = dict(pairs)
     return {"dispatched": bool(results), "results": results}

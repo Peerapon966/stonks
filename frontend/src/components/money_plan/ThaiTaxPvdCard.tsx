@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Calculator,
@@ -42,6 +42,15 @@ export const ThaiTaxPvdCard: React.FC<ThaiTaxPvdCardProps> = ({
   const [simResult, setSimResult] = useState<TaxWhatIfResult | null>(null);
   const [isSimulating, setIsSimulating] = useState(false);
   const [simError, setSimError] = useState<string | null>(null);
+  const simReqSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const runSimulation = async (overrides?: {
     pvdPct?: number;
@@ -51,6 +60,7 @@ export const ThaiTaxPvdCard: React.FC<ThaiTaxPvdCardProps> = ({
     const pvd = overrides?.pvdPct ?? candPvdPct;
     const rmf = overrides?.rmfThb ?? candRmfThb;
     const esg = overrides?.esgThb ?? candThaiEsgThb;
+    const reqId = ++simReqSeqRef.current;
 
     setIsSimulating(true);
     setSimError(null);
@@ -61,11 +71,15 @@ export const ThaiTaxPvdCard: React.FC<ThaiTaxPvdCardProps> = ({
         candidate_annual_rmf_thb: rmf,
         candidate_annual_thai_esg_thb: esg,
       });
+      if (!mountedRef.current || reqId !== simReqSeqRef.current) return;
       setSimResult(res);
     } catch (err) {
+      if (!mountedRef.current || reqId !== simReqSeqRef.current) return;
       setSimError(err instanceof Error ? err.message : 'Simulation failed');
     } finally {
-      setIsSimulating(false);
+      if (mountedRef.current && reqId === simReqSeqRef.current) {
+        setIsSimulating(false);
+      }
     }
   };
 

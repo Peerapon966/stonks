@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+import math
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.db.constants import (
@@ -72,6 +73,26 @@ def _find_active_phase(
     return None
 
 
+def _precompute_annual_factors(
+    annual_returns_pct: Dict[str, float],
+    inflation_pct: float = 0.0,
+    rate_shift_pct: float = 0.0,
+) -> Dict[str, Tuple[float, float]]:
+    """Precompute exact 12-month compounding factors (A_b, K_b) so each year is O(1) instead of 12 steps."""
+    infl = max(0.0, float(inflation_pct)) / 100.0
+    factors: Dict[str, Tuple[float, float]] = {}
+    for b in VALID_WEALTH_BUCKETS:
+        raw_r = float(annual_returns_pct.get(b, 6.0)) + float(rate_shift_pct)
+        raw_r = max(0.0, raw_r) if b == "cash_emergency" else max(-15.0, raw_r)
+        nom_r = raw_r / 100.0
+        eff_r = ((1.0 + nom_r) / (1.0 + infl) - 1.0) if infl > 0 else nom_r
+        r_m = (1.0 + eff_r) ** (1.0 / 12.0) - 1.0
+        a_b = (1.0 + r_m) ** 12
+        k_b = ((a_b - 1.0) / r_m) if abs(r_m) > 1e-12 else 12.0
+        factors[b] = (a_b, k_b)
+    return factors
+
+
 def _simulate_multi_bucket_path(
     start_balances: Dict[str, float],
     monthly_inflows: Dict[str, float],
@@ -87,25 +108,19 @@ def _simulate_multi_bucket_path(
     auto_retirement_monthly_thb: float = 0.0,
 ) -> List[Dict[str, float]]:
     """
-    Simulate month-by-month compounding across the 4 wealth buckets.
-    When `life_phases` covers a given age, uses that phase's monthly_dca_thb & annual_bonus_thb
-    (distributed across buckets via bonus_weights + automatic PVD/tax inflows).
+    Simulate exact monthly compounding across the 4 wealth buckets using closed-form
+    annual steps (mathematically identical to 12 monthly steps per year, 12x faster).
     """
     balances = {b: max(0.0, float(start_balances.get(b, 0.0))) for b in VALID_WEALTH_BUCKETS}
-    monthly_rates: Dict[str, float] = {}
     infl = max(0.0, float(inflation_pct)) / 100.0
-
-    for b in VALID_WEALTH_BUCKETS:
-        raw_r = float(annual_returns_pct.get(b, 6.0)) + float(rate_shift_pct)
-        if b == "cash_emergency":
-            raw_r = max(0.0, raw_r)
-        else:
-            raw_r = max(-15.0, raw_r)
-        nom_r = raw_r / 100.0
-        eff_r = ((1.0 + nom_r) / (1.0 + infl) - 1.0) if infl > 0 else nom_r
-        monthly_rates[b] = (1.0 + eff_r) ** (1.0 / 12.0) - 1.0
-
+    factors = _precompute_annual_factors(annual_returns_pct, inflation_pct, rate_shift_pct)
     g_y = float(annual_growth_pct) / 100.0
+    step_mult = ((1.0 + g_y) / (1.0 + infl)) if infl > 0 else (1.0 + g_y)
+    infl_mult = (1.0 + infl) if infl > 0 else 1.0
+    b_weights = {b: float(bonus_weights.get(b, 0.0)) for b in VALID_WEALTH_BUCKETS}
+    base_inflows = {b: max(0.0, float(monthly_inflows.get(b, 0.0))) for b in VALID_WEALTH_BUCKETS}
+    auto_ret_base = max(0.0, float(auto_retirement_monthly_thb))
+
     points: List[Dict[str, float]] = [
         {
             "year_offset": 0,
@@ -114,43 +129,27 @@ def _simulate_multi_bucket_path(
         }
     ]
 
+    step_factor = 1.0
+    real_deflator = 1.0
     for yr in range(1, years + 1):
-        age_for_yr = current_age + yr - 1
-        phase = _find_active_phase(age_for_yr, life_phases)
-
-        if infl > 0:
-            step_factor = ((1.0 + g_y) / (1.0 + infl)) ** (yr - 1)
-            real_deflator = (1.0 + infl) ** (yr - 1)
-        else:
-            step_factor = (1.0 + g_y) ** (yr - 1)
-            real_deflator = 1.0
-
+        phase = _find_active_phase(current_age + yr - 1, life_phases) if life_phases else None
         if phase is not None:
             phase_dca = max(0.0, float(phase.get("monthly_dca_thb", 0.0))) / real_deflator
-            phase_bonus = max(0.0, float(phase.get("annual_bonus_thb", 0.0))) / real_deflator
-            auto_ret_adj = max(0.0, float(auto_retirement_monthly_thb)) * step_factor
-            yr_monthly_by_bucket = {
-                b: phase_dca * float(bonus_weights.get(b, 0.0))
-                + (auto_ret_adj if b == "thai_retirement" else 0.0)
-                for b in VALID_WEALTH_BUCKETS
-            }
-            yr_bonus = phase_bonus
+            yr_bonus = max(0.0, float(phase.get("annual_bonus_thb", 0.0))) / real_deflator
+            auto_ret_adj = auto_ret_base * step_factor
+            for b in VALID_WEALTH_BUCKETS:
+                a_b, k_b = factors[b]
+                c_b = phase_dca * b_weights[b] + (auto_ret_adj if b == "thai_retirement" else 0.0)
+                balances[b] = balances[b] * a_b + c_b * k_b + yr_bonus * b_weights[b]
         else:
-            yr_monthly_by_bucket = {
-                b: max(0.0, float(monthly_inflows.get(b, 0.0))) * step_factor
-                for b in VALID_WEALTH_BUCKETS
-            }
             yr_bonus = annual_bonus_net_thb * step_factor
-
-        for _m in range(12):
             for b in VALID_WEALTH_BUCKETS:
-                balances[b] = balances[b] * (1.0 + monthly_rates[b]) + yr_monthly_by_bucket[b]
-
-        if yr_bonus > 0:
-            for b in VALID_WEALTH_BUCKETS:
-                w = float(bonus_weights.get(b, 0.0))
-                if w > 0:
-                    balances[b] += yr_bonus * w
+                a_b, k_b = factors[b]
+                balances[b] = (
+                    balances[b] * a_b
+                    + (base_inflows[b] * step_factor) * k_b
+                    + yr_bonus * b_weights[b]
+                )
 
         points.append(
             {
@@ -159,6 +158,8 @@ def _simulate_multi_bucket_path(
                 **{b: round(balances[b], 2) for b in VALID_WEALTH_BUCKETS},
             }
         )
+        step_factor *= step_mult
+        real_deflator *= infl_mult
 
     return points
 
@@ -175,47 +176,36 @@ def _solve_required_extra_monthly_dca(
     years: int,
 ) -> float:
     """
-    Binary search for the total discretionary monthly DCA (THB/mo, on top of automatic
-    PVD/RMF/Thai ESG payroll/tax flows) needed to hit target_net_worth_thb at Base CAGR.
+    Exact O(Y) closed-form solver for discretionary monthly DCA needed to hit target_net_worth_thb.
+    Exploits strict affine linearity: FV(dca) = FV(0) + dca * unit_slope (replaces ~48 full simulations).
     """
-    if years <= 0:
+    if years <= 0 or not math.isfinite(target_net_worth_thb):
         return 0.0
 
-    def final_value_for_dca(total_dca_m: float) -> float:
-        inflows = {
-            b: total_dca_m * float(dca_weights.get(b, 0.0))
-            + (fixed_retirement_monthly_thb if b == "thai_retirement" else 0.0)
-            for b in VALID_WEALTH_BUCKETS
-        }
-        pts = _simulate_multi_bucket_path(
-            start_balances=start_balances,
-            monthly_inflows=inflows,
-            annual_returns_pct=annual_returns_pct,
-            annual_bonus_net_thb=annual_bonus_net_thb,
-            bonus_weights=bonus_weights,
-            annual_growth_pct=annual_growth_pct,
-            years=years,
-            inflation_pct=0.0,
-            rate_shift_pct=0.0,
-        )
-        return pts[-1]["total_thb"]
+    factors = _precompute_annual_factors(annual_returns_pct)
+    g_mult = 1.0 + float(annual_growth_pct) / 100.0
+    fv_zero = 0.0
+    unit_slope = 0.0
 
-    if final_value_for_dca(0.0) >= target_net_worth_thb:
+    for b in VALID_WEALTH_BUCKETS:
+        a_b, k_b = factors[b]
+        bal = max(0.0, float(start_balances.get(b, 0.0)))
+        fixed_m = max(0.0, fixed_retirement_monthly_thb) if b == "thai_retirement" else 0.0
+        w_bonus = float(bonus_weights.get(b, 0.0))
+        w_dca = max(0.0, float(dca_weights.get(b, 0.0)))
+        slope_b = 0.0
+        step = 1.0
+        for _ in range(years):
+            bal = bal * a_b + (fixed_m * step) * k_b + (annual_bonus_net_thb * step) * w_bonus
+            slope_b = slope_b * a_b + (w_dca * step) * k_b
+            step *= g_mult
+        fv_zero += bal
+        unit_slope += slope_b
+
+    if fv_zero >= target_net_worth_thb or unit_slope <= 1e-12:
         return 0.0
-
-    lo = 0.0
-    hi = max(50_000.0, target_net_worth_thb / max(1, years * 12))
-    while final_value_for_dca(hi) < target_net_worth_thb and hi < 10_000_000.0:
-        hi *= 2.0
-
-    for _ in range(45):
-        mid = (lo + hi) / 2.0
-        if final_value_for_dca(mid) >= target_net_worth_thb:
-            hi = mid
-        else:
-            lo = mid
-
-    return round(hi, 2)
+    req = (target_net_worth_thb - fv_zero) / unit_slope
+    return round(min(req, 10_000_000.0), 2)
 
 
 def _solve_required_annual_ramp_pct(
@@ -227,21 +217,41 @@ def _solve_required_annual_ramp_pct(
     bonus_weights: Dict[str, float],
     years: int,
 ) -> Optional[float]:
-    """Solve for the annual DCA growth % needed (from current DCA) to hit target_net_worth_thb."""
-    if years <= 1 or sum(monthly_inflows.values()) <= 0:
+    """Zero-allocation scalar solver for the annual DCA growth % needed to hit target_net_worth_thb."""
+    if years <= 1 or sum(monthly_inflows.values()) <= 0 or not math.isfinite(target_net_worth_thb):
         return None
 
-    def final_for_ramp(ramp_pct: float) -> float:
-        pts = _simulate_multi_bucket_path(
-            start_balances=start_balances,
-            monthly_inflows=monthly_inflows,
-            annual_returns_pct=annual_returns_pct,
-            annual_bonus_net_thb=annual_bonus_net_thb,
-            bonus_weights=bonus_weights,
-            annual_growth_pct=ramp_pct,
-            years=years,
+    factors = _precompute_annual_factors(annual_returns_pct)
+    # Precompute start-balance FV (independent of ramp) + per-bucket base annual cashflow
+    start_fv = sum(
+        max(0.0, float(start_balances.get(b, 0.0))) * (factors[b][0] ** years)
+        for b in VALID_WEALTH_BUCKETS
+    )
+    if start_fv >= target_net_worth_thb:
+        return 0.0
+
+    # For each bucket, year y (0..years-1) contributes base_yr_cf * (1+g)^y * A_b^(years-1-y)
+    bucket_terms: List[Tuple[float, float]] = []
+    for b in VALID_WEALTH_BUCKETS:
+        a_b, k_b = factors[b]
+        base_cf = (
+            max(0.0, float(monthly_inflows.get(b, 0.0))) * k_b
+            + annual_bonus_net_thb * float(bonus_weights.get(b, 0.0))
         )
-        return pts[-1]["total_thb"]
+        if base_cf > 0:
+            bucket_terms.append((a_b, base_cf))
+
+    def final_for_ramp(ramp_pct: float) -> float:
+        g_m = 1.0 + ramp_pct / 100.0
+        total = start_fv
+        for a_b, base_cf in bucket_terms:
+            # Closed-form geometric sum: sum_{y=0}^{Y-1} g_m^y * a_b^(Y-1-y)
+            if abs(a_b - g_m) < 1e-12:
+                geom = years * (a_b ** (years - 1))
+            else:
+                geom = (a_b ** years - g_m ** years) / (a_b - g_m)
+            total += base_cf * geom
+        return total
 
     if final_for_ramp(0.0) >= target_net_worth_thb:
         return 0.0
@@ -249,7 +259,7 @@ def _solve_required_annual_ramp_pct(
         return None
 
     lo, hi = 0.0, 80.0
-    for _ in range(35):
+    for _ in range(24):
         mid = (lo + hi) / 2.0
         if final_for_ramp(mid) >= target_net_worth_thb:
             hi = mid

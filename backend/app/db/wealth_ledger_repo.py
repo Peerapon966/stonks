@@ -68,19 +68,23 @@ def ensure_wealth_ledger_seeded() -> None:
     """
     ts = now_iso()
     with get_db() as conn:
-        accounts = conn.execute("SELECT * FROM wealth_accounts ORDER BY id ASC").fetchall()
+        accounts = conn.execute(
+            """
+            SELECT wa.*, COALESCE(tc.cnt, 0) AS tx_cnt
+            FROM wealth_accounts wa
+            LEFT JOIN (
+                SELECT account_id, COUNT(*) AS cnt FROM wealth_transactions GROUP BY account_id
+            ) tc ON tc.account_id = wa.id
+            ORDER BY wa.id ASC
+            """
+        ).fetchall()
         for acc in accounts:
             acc_id = int(acc["id"])
             bucket = acc["bucket"]
             raw_type = acc["asset_type"] if "asset_type" in acc.keys() else "OTHER"
             resolved_type = infer_or_validate_asset_type(bucket, raw_type, acc["name"])
 
-            tx_cnt = int(
-                conn.execute(
-                    "SELECT COUNT(*) AS c FROM wealth_transactions WHERE account_id = ?",
-                    (acc_id,),
-                ).fetchone()["c"]
-            )
+            tx_cnt = int(acc["tx_cnt"] or 0)
             bal = round(float(acc["balance"] or 0.0), 2)
             curr_cost = round(float(acc["cost_basis"] or 0.0), 2)
 
@@ -441,15 +445,16 @@ def get_ytd_tax_deductible_totals(tax_year: int, fx_rate: float = 34.5) -> Dict[
     Automatically sum calendar-year net BUY contributions into RMF and THAI_ESG accounts.
     Opening INIT balances from prior years are excluded per Thai Revenue Dept rules.
     """
-    prefix = f"{int(tax_year)}-%"
+    start_date = f"{int(tax_year):04d}-01-01"
+    end_date = f"{int(tax_year) + 1:04d}-01-01"
     with get_db() as conn:
         rows = conn.execute(
             """
             SELECT asset_type, currency, event_type, amount, prev_cost_basis, resulting_cost_basis
             FROM wealth_transactions
-            WHERE tx_date LIKE ? AND asset_type IN ('RMF', 'THAI_ESG') AND event_type IN ('BUY', 'SELL')
+            WHERE tx_date >= ? AND tx_date < ? AND asset_type IN ('RMF', 'THAI_ESG') AND event_type IN ('BUY', 'SELL')
             """,
-            (prefix,),
+            (start_date, end_date),
         ).fetchall()
 
     rmf_thb = 0.0

@@ -40,16 +40,17 @@ export * from './utils/format';
 
 const TOKEN_STORAGE_KEY = 'stonks_auth_token';
 
-export function setStoredAuthToken(token: string | null) {
-  if (token) {
-    localStorage.setItem(TOKEN_STORAGE_KEY, token);
-  } else {
+// Session auth relies on HttpOnly cookies (credentials: 'include'); never persist bearer tokens in localStorage.
+export function setStoredAuthToken(_token: string | null) {
+  try {
     localStorage.removeItem(TOKEN_STORAGE_KEY);
+  } catch {
+    // ignore storage errors
   }
 }
 
 export function getStoredAuthToken(): string | null {
-  return localStorage.getItem(TOKEN_STORAGE_KEY);
+  return null;
 }
 
 export class ApiHttpError extends Error {
@@ -583,6 +584,7 @@ export function connectLiveEvents(
 ): () => void {
   let stopped = false;
   let hasConnectedOnce = false;
+  let reconnectAttempt = 0;
   let ws: WebSocket | null = null;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
   let pingTimer: ReturnType<typeof setInterval> | null = null;
@@ -603,15 +605,15 @@ export function connectLiveEvents(
     clearTimers();
 
     const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const token = getStoredAuthToken();
-    const qs = token ? `?token=${encodeURIComponent(token)}` : '';
-    const socket = new WebSocket(`${wsProto}//${window.location.host}/api/ws${qs}`);
+    // Auth uses HttpOnly session cookie automatically on same-origin WS handshake (no ?token= leak in logs)
+    const socket = new WebSocket(`${wsProto}//${window.location.host}/api/ws`);
     ws = socket;
     let isReconnectAttempt = hasConnectedOnce;
 
     socket.onopen = () => {
       isReconnectAttempt = hasConnectedOnce;
       hasConnectedOnce = true;
+      reconnectAttempt = 0;
       if (pingTimer) clearInterval(pingTimer);
       pingTimer = setInterval(() => {
         if (socket.readyState === WebSocket.OPEN) {
@@ -661,10 +663,14 @@ export function connectLiveEvents(
         return;
       }
       if (!stopped) {
+        // Exponential backoff with jitter (1.5s -> 3s -> 6s -> 12s -> 24s -> max 30s)
+        const baseMs = Math.min(30_000, 1500 * Math.pow(2, reconnectAttempt));
+        const jitterMs = Math.floor(Math.random() * 600);
+        reconnectAttempt = Math.min(reconnectAttempt + 1, 6);
         retryTimer = setTimeout(() => {
           retryTimer = null;
           connect();
-        }, 1200);
+        }, baseMs + jitterMs);
       }
     };
 
