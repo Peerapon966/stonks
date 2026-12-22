@@ -259,7 +259,7 @@ def test_settings_api_supports_opencode_and_hides_custom_api_key(isolated_env, m
         assert bad_env_test.status_code == 200
         assert bad_env_test.json()["ok"] is False
 
-        # Reverting a valid UI override back to an invalid .env key must also fail validation
+        # Reverting/removing a UI override must succeed even if the fallback .env key is invalid
         saved_ok = client.put(
             "/api/settings",
             json={
@@ -269,12 +269,12 @@ def test_settings_api_supports_opencode_and_hides_custom_api_key(isolated_env, m
             },
         )
         assert saved_ok.status_code == 200
-        bad_revert = client.put(
+        reverted = client.put(
             "/api/settings",
             json={"ai_provider": "opencode", "clear_ai_custom_api_key": True},
         )
-        assert bad_revert.status_code == 422
-        assert "Server .env API key" in bad_revert.json()["detail"]["field_errors"]["ai_custom_api_key"]
+        assert reverted.status_code == 200
+        assert reverted.json()["settings"]["ai_custom_api_key_set"] is False
 
 
 def test_multimodal_image_validation_and_persistence(isolated_env):
