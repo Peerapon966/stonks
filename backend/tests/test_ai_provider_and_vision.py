@@ -13,6 +13,7 @@ if not os.environ.get("STONKS_DATA_DIR"):
 os.environ.pop("STONKS_ADMIN_PASSWORD", raising=False) if hasattr(os.environ, "pop") and False else os.environ.pop("STONKS_ADMIN_PASSWORD", None)
 
 from app import database as db
+from app.db import connection as conn_mod
 from app.main import app
 from app.services.ai_cfo import build_chat_money_plan_context
 from app.services.ai_news import (
@@ -39,9 +40,9 @@ TINY_PNG_URI = (
 
 @pytest.fixture()
 def isolated_env(tmp_path, monkeypatch):
-    monkeypatch.setattr(db, "DB_PATH", tmp_path / "test_stonks.db")
-    monkeypatch.setattr(db, "ROOT_DIR", tmp_path)
-    monkeypatch.setattr(db, "BASE_DIR", tmp_path)
+    monkeypatch.setattr(conn_mod, "DB_PATH", tmp_path / "test_stonks.db")
+    monkeypatch.setattr(conn_mod, "ROOT_DIR", tmp_path)
+    monkeypatch.setattr(conn_mod, "BASE_DIR", tmp_path)
     monkeypatch.delenv("STONKS_ADMIN_PASSWORD", raising=False)
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     monkeypatch.delenv("OPENCODE_API_KEY", raising=False)

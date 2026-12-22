@@ -17,6 +17,7 @@ if not os.environ.get("STONKS_DATA_DIR"):
     os.environ["STONKS_DATA_DIR"] = tempfile.mkdtemp(prefix="stonks_sec_test_")
 
 from app import database as db
+from app.db import connection as conn_mod
 from app.main import app
 from app.plugins.line_plugin import consume_trade_confirm_nonce, issue_trade_confirm_nonce
 from app.services.ai_news import resolve_ai_provider_config, sanitize_chat_images
@@ -25,9 +26,9 @@ from app.services.security import is_safe_http_url, rate_limiter, validate_safe_
 
 @pytest.fixture()
 def sec_env(tmp_path, monkeypatch):
-    monkeypatch.setattr(db, "DB_PATH", tmp_path / "test_sec.db")
-    monkeypatch.setattr(db, "ROOT_DIR", tmp_path)
-    monkeypatch.setattr(db, "BASE_DIR", tmp_path)
+    monkeypatch.setattr(conn_mod, "DB_PATH", tmp_path / "test_sec.db")
+    monkeypatch.setattr(conn_mod, "ROOT_DIR", tmp_path)
+    monkeypatch.setattr(conn_mod, "BASE_DIR", tmp_path)
     monkeypatch.delenv("STONKS_ADMIN_PASSWORD", raising=False)
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     monkeypatch.delenv("OPENCODE_API_KEY", raising=False)

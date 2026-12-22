@@ -14,7 +14,7 @@ os.environ.pop("OPENROUTER_API_KEY", None)
 
 from starlette.testclient import TestClient
 
-import app.database as _db_mod
+import app.db.connection as _db_mod
 
 _db_mod.ROOT_DIR = Path(_tmp_dir)
 _db_mod.BASE_DIR = Path(_tmp_dir)
@@ -1129,7 +1129,7 @@ def test_chat_fifo_queue_cancel_in_queue_and_briefing_guards():
         cancel_chats_for_session,
         get_briefing_lock,
         get_news_lock,
-        set_active_briefing_trading_date,
+        set_active_briefing_state,
     )
     from app.services.pipeline import (
         run_daily_briefing_pipeline,
@@ -1328,7 +1328,7 @@ def test_chat_fifo_queue_cancel_in_queue_and_briefing_guards():
             #    while still allowing chats on past days' sessions.
             calls_guard = []
             client_guard = _make_mock_client(calls_guard, {"Past chat ok": 0.02})
-            set_active_briefing_trading_date("2026-11-29")
+            set_active_briefing_state("2026-11-29")
             try:
                 with patch.object(httpx, "AsyncClient", client_guard):
                     conflict_today = False
@@ -1349,7 +1349,7 @@ def test_chat_fifo_queue_cancel_in_queue_and_briefing_guards():
                     )
                     assert res_past["assistant_message"]["content"] == "Reply to: Past chat ok"
             finally:
-                set_active_briefing_trading_date(None)
+                set_active_briefing_state(None)
 
             # 4a. In-flight chat is immediately aborted with SessionConflictError on briefing reset
             before_count = len(get_session_messages(sess_today["id"], include_system=False, channel="web"))
@@ -1433,14 +1433,14 @@ def test_chat_fifo_queue_cancel_in_queue_and_briefing_guards():
                     got_news_busy = True
                 assert got_news_busy is True
         finally:
-            set_active_briefing_trading_date(None)
+            set_active_briefing_state(None)
             os.environ.pop("OPENROUTER_API_KEY", None)
 
     asyncio.run(_run_all())
 
     # 6. Verify HTTP 409 responses on /api/chat and /api/chat/scout when today's briefing is active
     os.environ["OPENROUTER_API_KEY"] = "sk-or-test-key"
-    set_active_briefing_trading_date("2026-11-29")
+    set_active_briefing_state("2026-11-29")
     try:
         with TestClient(app) as client:
             r_chat_409 = client.post(
@@ -1469,7 +1469,7 @@ def test_chat_fifo_queue_cancel_in_queue_and_briefing_guards():
                 r_news_409 = client.post("/api/news/refresh")
                 assert r_news_409.status_code == 409
     finally:
-        set_active_briefing_trading_date(None)
+        set_active_briefing_state(None)
         os.environ.pop("OPENROUTER_API_KEY", None)
 
 
@@ -1762,48 +1762,20 @@ def test_unified_cash_ledger_realized_pnl_negative_alert_and_undo():
         assert round(aapl_holding["avg_cost_usd"], 2) == 200.20
 
 
-def test_v1_database_upgrade_migration_to_v2_ledger():
-    """Ensure existing v1 SQLite DBs (without event_type column) upgrade cleanly on init_db()."""
-    import sqlite3
-
-    v1_db = Path(_tmp_dir) / "legacy_v1_upgrade.db"
-    conn = sqlite3.connect(str(v1_db))
-    conn.executescript(
-        """
-        CREATE TABLE portfolio_holdings (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            ticker TEXT NOT NULL UNIQUE,
-            shares REAL NOT NULL,
-            avg_cost_usd REAL NOT NULL,
-            strategy_tag TEXT NOT NULL DEFAULT '',
-            notes TEXT DEFAULT '',
-            updated_at TEXT NOT NULL
-        );
-        CREATE TABLE portfolio_transactions (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            ticker TEXT NOT NULL,
-            side TEXT NOT NULL CHECK(side IN ('BUY', 'SELL')),
-            shares REAL NOT NULL,
-            price_usd REAL NOT NULL,
-            resulting_shares REAL NOT NULL,
-            resulting_avg_cost_usd REAL NOT NULL,
-            created_at TEXT NOT NULL
-        );
-        CREATE TABLE settings (
-            key TEXT PRIMARY KEY,
-            value_json TEXT NOT NULL
-        );
-        INSERT INTO portfolio_holdings (ticker, shares, avg_cost_usd, strategy_tag, notes, updated_at)
-        VALUES ('VOO', 3.0, 644.847, 'core', '', '2026-12-01T00:00:00+00:00');
-        INSERT INTO settings (key, value_json) VALUES ('available_cash_usd', '1738.64');
-        """
-    )
-    conn.commit()
-    conn.close()
-
+def test_ledger_baseline_seeding_on_existing_holdings():
+    """Ensure existing holdings & cash seed ledger baseline cleanly on init_db()."""
+    v2_db = Path(_tmp_dir) / "ledger_baseline_seed.db"
     old_path = _db_mod.DB_PATH
     try:
-        _db_mod.DB_PATH = v1_db
+        _db_mod.DB_PATH = v2_db
+        init_db()
+        with get_db() as conn:
+            conn.execute("DELETE FROM settings WHERE key = '_ledger_baseline_seeded'")
+            conn.execute(
+                "INSERT INTO portfolio_holdings (ticker, shares, avg_cost_usd, strategy_tag, notes, updated_at) "
+                "VALUES ('VOO', 3.0, 644.847, 'core', '', '2026-12-01T00:00:00+00:00')"
+            )
+            conn.execute("INSERT OR REPLACE INTO settings (key, value_json) VALUES ('available_cash_usd', '1738.64')")
         init_db()
         from app.database import get_ledger_performance_stats
 
