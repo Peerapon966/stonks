@@ -11,6 +11,7 @@ from app.database import (
     list_watchlist,
 )
 from app.services.ai_prompts import format_scout_candidate_block
+from app.services.concurrency import TTLCache
 from app.services.market_catalog import (
     BROAD_EQUITY_CATALOG,
     CASE_SENSITIVE_CATALOG_SYMS,
@@ -35,8 +36,7 @@ from app.services.market_data import (
 logger = logging.getLogger(__name__)
 
 DISCOVERY_CACHE_TTL_SECONDS = 1800  # 30 minutes
-_discovery_batch_cache: Dict[str, Any] = {"ts": 0.0, "metrics": {}}
-_inflight_discovery: Optional[asyncio.Task[Dict[str, Dict[str, Any]]]] = None
+_discovery_cache = TTLCache(DISCOVERY_CACHE_TTL_SECONDS, max_size=2)
 
 # Pre-compiled module-level regexes & catalog symbol set (avoids rebuilding per chat turn)
 _KNOWN_CATALOG_SYMS: frozenset[str] = frozenset(
@@ -107,35 +107,12 @@ async def _download_discovery_batch_async(symbols: List[str]) -> Dict[str, Dict[
 
 
 async def get_cached_discovery_metrics(force_refresh: bool = False) -> Dict[str, Dict[str, Any]]:
-    global _inflight_discovery
-    now_ts = time.time()
-    if (
-        not force_refresh
-        and _discovery_batch_cache["metrics"]
-        and (now_ts - float(_discovery_batch_cache["ts"])) < DISCOVERY_CACHE_TTL_SECONDS
-    ):
-        return _discovery_batch_cache["metrics"]
-
-    if not force_refresh and _inflight_discovery is not None and not _inflight_discovery.done():
-        return await _inflight_discovery
-
-    all_syms = sorted(
-        set(SECTOR_BENCHMARK_ETFS.keys())
-        | set(CORE_ETF_CATALOG.keys())
-        | set(BROAD_EQUITY_CATALOG.keys())
-    )
-    task = asyncio.create_task(_download_discovery_batch_async(all_syms))
-    _inflight_discovery = task
-    try:
-        fetched = await task
-        if fetched:
-            _discovery_batch_cache["metrics"] = fetched
-            _discovery_batch_cache["ts"] = time.time()
-            return fetched
-        return _discovery_batch_cache.get("metrics") or {}
-    finally:
-        if _inflight_discovery is task:
-            _inflight_discovery = None
+    all_syms = sorted(set(SECTOR_BENCHMARK_ETFS) | set(CORE_ETF_CATALOG) | set(BROAD_EQUITY_CATALOG))
+    fetched = await _discovery_cache.get_or_fetch("batch", lambda: _download_discovery_batch_async(all_syms), force_refresh=force_refresh)
+    if fetched:
+        return fetched
+    _, stale = _discovery_cache.get("batch", allow_stale=True)
+    return stale or {}
 
 
 def _classify_swing_setup(m: Dict[str, Any]) -> Tuple[str, float]:

@@ -16,6 +16,7 @@ os.environ.pop("STONKS_ADMIN_PASSWORD", None)
 os.environ.pop("OPENROUTER_API_KEY", None)
 
 import app.database as db_mod
+import app.db.connection as conn_mod
 from app.main import app
 from app.services.money_plan_engine import build_money_plan_dashboard
 from app.services.thai_tax_engine import (
@@ -31,9 +32,9 @@ os.environ.pop("OPENROUTER_API_KEY", None)
 @pytest.fixture()
 def isolated_db(tmp_path, monkeypatch):
     db_file = tmp_path / "money_plan_test.db"
-    monkeypatch.setattr(db_mod, "DB_PATH", db_file)
-    monkeypatch.setattr(db_mod, "ROOT_DIR", tmp_path)
-    monkeypatch.setattr(db_mod, "BASE_DIR", tmp_path)
+    monkeypatch.setattr(conn_mod, "DB_PATH", db_file)
+    monkeypatch.setattr(conn_mod, "ROOT_DIR", tmp_path)
+    monkeypatch.setattr(conn_mod, "BASE_DIR", tmp_path)
     monkeypatch.delenv("STONKS_ADMIN_PASSWORD", raising=False)
     db_mod.init_db()
     return db_file

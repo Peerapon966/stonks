@@ -1,7 +1,4 @@
-import copy
-import json
-import re
-import sqlite3
+import copy, json, re, sqlite3
 from typing import Any, Dict, Optional
 
 from app.db.connection import get_db, get_env_var, upsert_setting
@@ -12,151 +9,71 @@ from app.db.constants import (
     normalize_market_schedules,
 )
 
-_OPENROUTER_MODEL_RE = re.compile(r"^[a-zA-Z0-9._-]+/[a-zA-Z0-9._:@/-]+$")
-_NON_SLASH_MODEL_RE = re.compile(r"^[a-zA-Z0-9._:@-]+$")
-_NON_MODEL_MARKERS = ("no api key", "quantitative-", "raw headlines")
+_OR_MODEL_RE, _OC_MODEL_RE = re.compile(r"^[a-zA-Z0-9._-]+/[a-zA-Z0-9._:@/-]+$"), re.compile(r"^[a-zA-Z0-9._:@-]+$")
 
 
-def _clean_recorded_model_id(raw: Any) -> str:
-    txt = str(raw or "").strip()
-    for suffix in (" (error)", " (fallback)"):
-        if txt.lower().endswith(suffix):
-            txt = txt[: -len(suffix)].strip()
-    low = txt.lower()
-    if not txt or any(m in low for m in _NON_MODEL_MARKERS):
-        return ""
-    return txt
-
-
-def _infer_historical_provider_models(conn: sqlite3.Connection) -> Dict[str, str]:
-    """Recover the user's most recently used OpenRouter / OpenCode model IDs from DB history."""
-    found: Dict[str, str] = {"openrouter": "", "opencode": ""}
-    queries = [
-        "SELECT model_used FROM money_plan_digests ORDER BY id DESC LIMIT 15",
-        "SELECT model_used FROM daily_sessions ORDER BY id DESC LIMIT 15",
-        "SELECT model_used FROM ticker_news_snapshots ORDER BY updated_at DESC LIMIT 15",
-    ]
-    for sql in queries:
+def _infer_historical_models(conn: sqlite3.Connection) -> Dict[str, str]:
+    found = {"openrouter": "", "opencode": ""}
+    for sql in ("SELECT model_used FROM money_plan_digests ORDER BY id DESC LIMIT 15", "SELECT model_used FROM daily_sessions ORDER BY id DESC LIMIT 15", "SELECT model_used FROM ticker_news_snapshots ORDER BY updated_at DESC LIMIT 15"):
         try:
             for row in conn.execute(sql).fetchall():
-                mid = _clean_recorded_model_id(row["model_used"])
-                if not mid:
-                    continue
-                if not found["openrouter"] and _OPENROUTER_MODEL_RE.match(mid):
-                    found["openrouter"] = mid
-                elif not found["opencode"] and "/" not in mid and _NON_SLASH_MODEL_RE.match(mid):
-                    found["opencode"] = mid
-                if found["openrouter"] and found["opencode"]:
-                    return found
-        except Exception:
-            continue
+                txt = re.sub(r"\s+\((error|fallback)\)$", "", str(row["model_used"] or "").strip(), flags=re.I).strip()
+                if not txt or any(m in txt.lower() for m in ("no api key", "quantitative-", "raw headlines")): continue
+                if not found["openrouter"] and _OR_MODEL_RE.match(txt): found["openrouter"] = txt
+                elif not found["opencode"] and "/" not in txt and _OC_MODEL_RE.match(txt): found["opencode"] = txt
+                if found["openrouter"] and found["opencode"]: return found
+        except Exception: continue
     return found
 
 
-def _normalize_ai_provider(raw: Any) -> str:
+def _norm_provider(raw: Any) -> str:
     val = str(raw or "openrouter").strip().lower()
     return val if val in VALID_AI_PROVIDERS else "openrouter"
 
 
-def _normalize_provider_keys(raw: Any, legacy_key: str, provider: str) -> Dict[str, str]:
-    keys: Dict[str, str] = {p: "" for p in VALID_AI_PROVIDERS}
-    if isinstance(raw, dict):
-        for p in VALID_AI_PROVIDERS:
-            val = raw.get(p)
-            if isinstance(val, str):
-                keys[p] = val.strip()
-    # Backward-compat migration: if an existing user saved ai_custom_api_key before per-provider keys existed
-    clean_legacy = str(legacy_key or "").strip()
-    if clean_legacy and not keys.get(provider):
-        keys[provider] = clean_legacy
-    return keys
+def _norm_provider_keys(raw: Any) -> Dict[str, str]:
+    d = raw if isinstance(raw, dict) else {}
+    return {p: val.strip() if isinstance((val := d.get(p)), str) else "" for p in VALID_AI_PROVIDERS}
 
 
-def _normalize_provider_models(
-    raw: Any,
-    provider: str,
-    current_flagship: str,
-    current_news: str,
-    historical: Optional[Dict[str, str]] = None,
-) -> Dict[str, Dict[str, str]]:
-    models: Dict[str, Dict[str, str]] = {
-        p: {"flagship": "", "news": ""} for p in VALID_AI_PROVIDERS
+def _norm_provider_models(raw: Any, provider: str, flagship: str, news: str, hist: Optional[Dict[str, str]] = None) -> Dict[str, Dict[str, str]]:
+    d = raw if isinstance(raw, dict) else {}
+    models = {
+        p: {
+            "flagship": str(e.get("flagship") or "").strip(),
+            "news": str(e.get("news") or "").strip(),
+        } if isinstance((e := d.get(p)), dict) else {"flagship": "", "news": ""}
+        for p in VALID_AI_PROVIDERS
     }
-    if isinstance(raw, dict):
-        for p in VALID_AI_PROVIDERS:
-            entry = raw.get(p)
-            if isinstance(entry, dict):
-                models[p] = {
-                    "flagship": str(entry.get("flagship") or "").strip(),
-                    "news": str(entry.get("news") or "").strip(),
-                }
-    # Always keep the active provider's slot seeded with its active configured models
-    clean_flagship = str(current_flagship or "").strip()
-    clean_news = str(current_news or "").strip()
-    if clean_flagship and not models[provider]["flagship"]:
-        models[provider]["flagship"] = clean_flagship
-    if clean_news and not models[provider]["news"]:
-        models[provider]["news"] = clean_news
-
-    hist = historical or {}
-    if not models["openrouter"]["flagship"]:
-        models["openrouter"]["flagship"] = (
-            hist.get("openrouter")
-            or str(DEFAULT_SETTINGS.get("ai_flagship_model") or "anthropic/claude-opus-4.6")
-        )
-    if not models["opencode"]["flagship"]:
-        models["opencode"]["flagship"] = hist.get("opencode") or "glm-5.3-flash"
+    if (cf := str(flagship or "").strip()) and not models[provider]["flagship"]:
+        models[provider]["flagship"] = cf
+    if (cn := str(news or "").strip()) and not models[provider]["news"]:
+        models[provider]["news"] = cn
+    h = hist or {}
+    models["openrouter"]["flagship"] = models["openrouter"]["flagship"] or h.get("openrouter") or str(DEFAULT_SETTINGS.get("ai_flagship_model") or "anthropic/claude-opus-4.6")
+    models["opencode"]["flagship"] = models["opencode"]["flagship"] or h.get("opencode") or "glm-5.3-flash"
     return models
 
 
-def _read_settings_on_conn(
-    conn: sqlite3.Connection, include_raw_secrets: bool = True
-) -> Dict[str, Any]:
-    result = copy.deepcopy(DEFAULT_SETTINGS)
-    rows = conn.execute("SELECT key, value_json FROM settings").fetchall()
-    for row in rows:
+def _read_settings_on_conn(conn: sqlite3.Connection, include_raw_secrets: bool = True) -> Dict[str, Any]:
+    res = copy.deepcopy(DEFAULT_SETTINGS)
+    for row in conn.execute("SELECT key, value_json FROM settings").fetchall():
         if row["key"].startswith("_") or row["key"] not in DEFAULT_SETTINGS:
             continue
-        try:
-            result[row["key"]] = json.loads(row["value_json"])
-        except Exception:
-            result[row["key"]] = row["value_json"]
+        try: res[row["key"]] = json.loads(row["value_json"])
+        except Exception: res[row["key"]] = row["value_json"]
 
-    provider = _normalize_ai_provider(result.get("ai_provider"))
-    result["ai_provider"] = provider
-    result["ai_custom_base_url"] = _normalize_base_url(result.get("ai_custom_base_url"))
-    legacy_key = str(result.get("ai_custom_api_key") or "").strip()
-    provider_keys = _normalize_provider_keys(
-        result.get("ai_provider_keys"), legacy_key, provider
-    )
-
-    # Only scan historical DB tables when openrouter/opencode model slots are actually missing
-    raw_pm = result.get("ai_provider_models")
-    needs_hist = True
-    if isinstance(raw_pm, dict):
-        or_f = str((raw_pm.get("openrouter") or {}).get("flagship") or "").strip() if isinstance(raw_pm.get("openrouter"), dict) else ""
-        oc_f = str((raw_pm.get("opencode") or {}).get("flagship") or "").strip() if isinstance(raw_pm.get("opencode"), dict) else ""
-        if provider == "openrouter" and not or_f:
-            or_f = str(result.get("ai_flagship_model") or "").strip()
-        elif provider == "opencode" and not oc_f:
-            oc_f = str(result.get("ai_flagship_model") or "").strip()
-        needs_hist = not (or_f and oc_f)
-    historical_models = _infer_historical_provider_models(conn) if needs_hist else None
-
-    result["ai_provider_models"] = _normalize_provider_models(
-        raw_pm,
-        provider,
-        str(result.get("ai_flagship_model") or ""),
-        str(result.get("ai_news_model") or ""),
-        historical=historical_models,
-    )
-
-    result["market_schedules"] = normalize_market_schedules(
-        result.get("market_schedules")
-    )
-    us_sched = result["market_schedules"]["US"]
-    result["schedule_minutes_before_open"] = us_sched["offset_minutes"]
-    result["schedule_enabled"] = us_sched["enabled"]
+    provider = res["ai_provider"] = _norm_provider(res.get("ai_provider"))
+    res["ai_custom_base_url"] = _normalize_base_url(res.get("ai_custom_base_url"))
+    provider_keys = _norm_provider_keys(res.get("ai_provider_keys"))
+    raw_pm = res.get("ai_provider_models")
+    pm = _norm_provider_models(raw_pm, provider, str(res.get("ai_flagship_model") or ""), str(res.get("ai_news_model") or ""))
+    if not (isinstance(raw_pm, dict) and all(str((raw_pm.get(p) or {}).get("flagship") or "").strip() for p in ("openrouter", "opencode") if isinstance(raw_pm.get(p), dict)) and all(p in raw_pm for p in ("openrouter", "opencode"))):
+        pm = _norm_provider_models(raw_pm, provider, str(res.get("ai_flagship_model") or ""), str(res.get("ai_news_model") or ""), _infer_historical_models(conn))
+    res["ai_provider_models"] = pm
+    res["market_schedules"] = normalize_market_schedules(res.get("market_schedules"))
+    us_sched = res["market_schedules"]["US"]
+    res["schedule_minutes_before_open"], res["schedule_enabled"] = us_sched["offset_minutes"], us_sched["enabled"]
 
     env_keys = {
         "openrouter": get_env_var("OPENROUTER_API_KEY"),
@@ -164,37 +81,26 @@ def _read_settings_on_conn(
         "custom": get_env_var("CUSTOM_AI_API_KEY"),
     }
     key_status = {
-        p: {
-            "active": bool(provider_keys[p] or env_keys[p]),
-            "has_saved_override": bool(provider_keys[p]),
-            "has_server_key": bool(env_keys[p]),
-        }
+        p: {"active": bool(provider_keys[p] or env_keys[p]), "has_saved_override": bool(provider_keys[p]), "has_server_key": bool(env_keys[p])}
         for p in VALID_AI_PROVIDERS
     }
-
-    if provider == "custom":
-        # Never fall back to OPENROUTER_API_KEY for arbitrary custom endpoints (SSRF secret leak guard)
-        provider_ready = bool(result["ai_custom_base_url"] and key_status["custom"]["active"])
-    else:
-        provider_ready = key_status[provider]["active"]
+    provider_ready = bool(res["ai_custom_base_url"] and key_status["custom"]["active"]) if provider == "custom" else key_status[provider]["active"]
 
     if include_raw_secrets:
-        result["openrouter_api_key"] = env_keys["openrouter"]
-        result["opencode_api_key"] = env_keys["opencode"]
-        result["custom_ai_api_key"] = env_keys["custom"]
-        result["ai_provider_keys"] = provider_keys
-        result["ai_custom_api_key"] = provider_keys[provider]
-        result["finnhub_api_key"] = get_env_var("FINNHUB_API_KEY")
+        res.update(
+            openrouter_api_key=env_keys["openrouter"], opencode_api_key=env_keys["opencode"],
+            custom_ai_api_key=env_keys["custom"], ai_provider_keys=provider_keys,
+            ai_custom_api_key=provider_keys[provider], finnhub_api_key=get_env_var("FINNHUB_API_KEY"),
+        )
     else:
-        result.pop("ai_custom_api_key", None)
-        result.pop("ai_provider_keys", None)
-        result["ai_provider_key_status"] = key_status
-        result["ai_custom_api_key_set"] = key_status[provider]["has_saved_override"]
-        result["openrouter_server_ready"] = bool(env_keys["openrouter"])
-        result["opencode_server_ready"] = bool(env_keys["opencode"])
-        result["ai_server_ready"] = provider_ready
-
-    return result
+        res.pop("ai_custom_api_key", None)
+        res.pop("ai_provider_keys", None)
+        res.update(
+            ai_provider_key_status=key_status, ai_custom_api_key_set=key_status[provider]["has_saved_override"],
+            openrouter_server_ready=bool(env_keys["openrouter"]), opencode_server_ready=bool(env_keys["opencode"]),
+            ai_server_ready=provider_ready,
+        )
+    return res
 
 
 def get_settings(include_raw_secrets: bool = True) -> Dict[str, Any]:
@@ -203,63 +109,41 @@ def get_settings(include_raw_secrets: bool = True) -> Dict[str, Any]:
 
 
 def get_public_settings() -> Dict[str, Any]:
-    """Return strictly USER CONFIG safe for frontend responses (zero API keys or system secrets)."""
     return get_settings(include_raw_secrets=False)
 
 
 def update_settings(updates: Dict[str, Any]) -> Dict[str, Any]:
     with get_db() as conn:
         current = _read_settings_on_conn(conn, include_raw_secrets=True)
-        target_provider = _normalize_ai_provider(
-            updates.get("ai_provider", current.get("ai_provider"))
-        )
-        provider_keys = copy.deepcopy(
-            current.get("ai_provider_keys") or {p: "" for p in VALID_AI_PROVIDERS}
-        )
-        provider_models = copy.deepcopy(
-            current.get("ai_provider_models")
-            or {p: {"flagship": "", "news": ""} for p in VALID_AI_PROVIDERS}
-        )
-        prev_provider = _normalize_ai_provider(current.get("ai_provider"))
-        if prev_provider in provider_models and not provider_models[prev_provider]["flagship"]:
-            provider_models[prev_provider]["flagship"] = str(current.get("ai_flagship_model") or "").strip()
-            provider_models[prev_provider]["news"] = str(current.get("ai_news_model") or "").strip()
+        prev_p = _norm_provider(current.get("ai_provider"))
+        target_p = _norm_provider(updates.get("ai_provider", prev_p))
+        provider_keys = copy.deepcopy(current.get("ai_provider_keys") or {p: "" for p in VALID_AI_PROVIDERS})
+        provider_models = copy.deepcopy(current.get("ai_provider_models") or {p: {"flagship": "", "news": ""} for p in VALID_AI_PROVIDERS})
+        if prev_p in provider_models and not provider_models[prev_p]["flagship"]:
+            provider_models[prev_p] = {
+                "flagship": str(current.get("ai_flagship_model") or "").strip(),
+                "news": str(current.get("ai_news_model") or "").strip(),
+            }
 
         models_dirty = False
-        incoming_pm = updates.get("ai_provider_models")
-        if isinstance(incoming_pm, dict):
+        if isinstance((inc_pm := updates.get("ai_provider_models")), dict):
             for p in VALID_AI_PROVIDERS:
-                entry = incoming_pm.get(p)
-                if isinstance(entry, dict):
-                    f_val = str(entry.get("flagship") or "").strip()
-                    n_val = str(entry.get("news") or "").strip()
+                if isinstance((entry := inc_pm.get(p)), dict):
+                    f_val, n_val = str(entry.get("flagship") or "").strip(), str(entry.get("news") or "").strip()
                     if f_val or n_val:
-                        provider_models[p] = {"flagship": f_val, "news": n_val}
-                        models_dirty = True
-
-        if "ai_flagship_model" in updates or "ai_news_model" in updates or "ai_provider" in updates:
-            eff_flagship = str(
-                updates.get("ai_flagship_model", current.get("ai_flagship_model")) or ""
-            ).strip()
-            eff_news = str(
-                updates.get("ai_news_model", current.get("ai_news_model")) or ""
-            ).strip()
-            provider_models[target_provider] = {
-                "flagship": eff_flagship,
-                "news": eff_news,
+                        provider_models[p], models_dirty = {"flagship": f_val, "news": n_val}, True
+        if any(k in updates for k in ("ai_flagship_model", "ai_news_model", "ai_provider")):
+            provider_models[target_p] = {
+                "flagship": str(updates.get("ai_flagship_model", current.get("ai_flagship_model")) or "").strip(),
+                "news": str(updates.get("ai_news_model", current.get("ai_news_model")) or "").strip(),
             }
             models_dirty = True
 
-        clear_custom_key = bool(updates.get("clear_ai_custom_api_key"))
         keys_dirty = False
-        if clear_custom_key:
-            provider_keys[target_provider] = ""
-            keys_dirty = True
-        elif "ai_custom_api_key" in updates:
-            cleaned_key = str(updates.get("ai_custom_api_key") or "").strip()
-            if cleaned_key:
-                provider_keys[target_provider] = cleaned_key
-                keys_dirty = True
+        if updates.get("clear_ai_custom_api_key"):
+            provider_keys[target_p], keys_dirty = "", True
+        elif "ai_custom_api_key" in updates and (cleaned_key := str(updates.get("ai_custom_api_key") or "").strip()):
+            provider_keys[target_p], keys_dirty = cleaned_key, True
 
         if models_dirty:
             upsert_setting(conn, "ai_provider_models", provider_models)
@@ -268,18 +152,13 @@ def update_settings(updates: Dict[str, Any]) -> Dict[str, Any]:
             upsert_setting(conn, "ai_custom_api_key", "")
 
         for k, v in updates.items():
-            if k in DEFAULT_SETTINGS:
-                if k in ("ai_custom_api_key", "ai_provider_keys", "ai_provider_models"):
-                    continue
-                if k == "ai_provider":
-                    v = _normalize_ai_provider(v)
-                elif k == "ai_custom_base_url":
-                    v = _normalize_base_url(v)
-                elif k == "market_schedules":
-                    v = normalize_market_schedules(v)
-                elif k == "investor_level":
-                    v = str(v or "beginner").strip().lower()
-                    if v not in ("beginner", "intermediate", "pro"):
-                        v = "beginner"
-                upsert_setting(conn, k, v)
+            if k not in DEFAULT_SETTINGS or k in ("ai_custom_api_key", "ai_provider_keys", "ai_provider_models"):
+                continue
+            if k == "ai_provider": v = _norm_provider(v)
+            elif k == "ai_custom_base_url": v = _normalize_base_url(v)
+            elif k == "market_schedules": v = normalize_market_schedules(v)
+            elif k == "investor_level":
+                v = str(v or "beginner").strip().lower()
+                if v not in ("beginner", "intermediate", "pro"): v = "beginner"
+            upsert_setting(conn, k, v)
         return _read_settings_on_conn(conn, include_raw_secrets=True)

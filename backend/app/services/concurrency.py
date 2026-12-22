@@ -1,12 +1,10 @@
-"""In-process async concurrency primitives, live job states, chat registry, and bounded WS bus."""
+"""In-process async concurrency primitives, live job states, chat registry, bounded WS bus & TTL cache."""
 
-import asyncio
+import asyncio, itertools, time, weakref
 from collections import OrderedDict
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-import itertools
 from typing import Any, Awaitable, Callable, Dict, Iterator, List, Optional, Set, Tuple
-import weakref
 
 
 class ChatCancelledError(RuntimeError): pass
@@ -14,6 +12,57 @@ class SessionConflictError(RuntimeError): pass
 class BriefingInProgressError(RuntimeError): pass
 class NewsRefreshInProgressError(RuntimeError): pass
 class CfoReviewInProgressError(RuntimeError): pass
+
+
+class TTLCache:
+    """Bounded LRU+TTL cache with optional per-key singleflight coalescing."""
+
+    def __init__(self, ttl: float, max_size: int = 256):
+        self.ttl, self.max_size = ttl, max_size
+        self._data: "OrderedDict[str, Tuple[float, Any]]" = OrderedDict()
+        self._inflight: Dict[str, asyncio.Task[Any]] = {}
+
+    def get(self, key: str, *, allow_stale: bool = False) -> Tuple[bool, Any]:
+        entry = self._data.get(key)
+        if entry is None: return False, None
+        if allow_stale or (time.time() - entry[0]) < self.ttl:
+            self._data.move_to_end(key)
+            return True, entry[1]
+        return False, None
+
+    def set(self, key: str, value: Any) -> None:
+        self._data[key] = (time.time(), value)
+        self._data.move_to_end(key)
+        while len(self._data) > self.max_size:
+            self._data.popitem(last=False)
+
+    def split(self, keys: List[str], force_refresh: bool = False) -> Tuple[Dict[str, Any], List[str]]:
+        now = time.time()
+        hits, misses = {}, []
+        for k in keys:
+            entry = self._data.get(k)
+            if not force_refresh and entry is not None and (now - entry[0]) < self.ttl:
+                self._data.move_to_end(k)
+                hits[k] = entry[1]
+            else:
+                misses.append(k)
+        return hits, misses
+
+    async def get_or_fetch(self, key: str, fetcher: Callable[[], Awaitable[Any]], *, force_refresh: bool = False, should_cache: Callable[[Any], bool] = lambda v: bool(v)) -> Any:
+        if not force_refresh:
+            ok, val = self.get(key)
+            if ok: return val
+            if (existing := self._inflight.get(key)) is not None and not existing.done():
+                return await existing
+        task = asyncio.create_task(fetcher())
+        self._inflight[key] = task
+        try:
+            res = await task
+            if should_cache(res): self.set(key, res)
+            return res
+        finally:
+            if self._inflight.get(key) is task:
+                self._inflight.pop(key, None)
 
 
 _ENTRY_SEQ = itertools.count(1)
@@ -55,16 +104,13 @@ _ACTIVE_CFO_SOURCE: Optional[str] = None
 
 def _state() -> _LoopState:
     loop = asyncio.get_running_loop()
-    st = _LOOP_STATES.get(loop)
-    if st is None:
-        st = _LoopState()
-        _LOOP_STATES[loop] = st
+    if (st := _LOOP_STATES.get(loop)) is None:
+        st = _LOOP_STATES[loop] = _LoopState()
     return st
 
 
 def get_session_chat_lock(session_id: int, channel: str) -> asyncio.Lock:
-    locks = _state().session_locks
-    key = (int(session_id), (channel or "web").strip().lower())
+    locks, key = _state().session_locks, (int(session_id), (channel or "web").strip().lower())
     if (lock := locks.get(key)) is not None:
         locks.move_to_end(key)
         return lock
@@ -90,8 +136,7 @@ def signal_sse_shutdown() -> None:
 @contextmanager
 def subscribe_sse() -> Iterator[asyncio.Queue[Dict[str, Any]]]:
     subs = _state().sse_subscribers
-    if len(subs) >= MAX_SSE_SUBSCRIBERS:
-        raise RuntimeError("Too many active real-time connections.")
+    if len(subs) >= MAX_SSE_SUBSCRIBERS: raise RuntimeError("Too many active real-time connections.")
     q: asyncio.Queue[Dict[str, Any]] = asyncio.Queue(maxsize=128)
     subs.add(q)
     try: yield q
@@ -102,8 +147,7 @@ def broadcast_event(event_type: str, payload: Optional[Dict[str, Any]] = None) -
     try: subs = _state().sse_subscribers
     except RuntimeError: return 0
     if not subs: return 0
-    msg: Dict[str, Any] = {"type": event_type, **(payload or {})}
-    delivered = 0
+    msg, delivered = {"type": event_type, **(payload or {})}, 0
     for q in list(subs):
         if q.full():
             try:
@@ -111,13 +155,11 @@ def broadcast_event(event_type: str, payload: Optional[Dict[str, Any]] = None) -
                 if dropped.get("type") == "auth_sessions_changed" and event_type != "auth_sessions_changed":
                     q.put_nowait(dropped)
                     continue
-            except (asyncio.QueueEmpty, asyncio.QueueFull):
-                pass
+            except (asyncio.QueueEmpty, asyncio.QueueFull): pass
         try:
             q.put_nowait(msg)
             delivered += 1
-        except asyncio.QueueFull:
-            pass
+        except asyncio.QueueFull: pass
     return delivered
 
 
@@ -127,26 +169,20 @@ def _is_locked(getter: Callable[[], asyncio.Lock]) -> bool:
 
 
 def get_active_briefing_trading_date() -> Optional[str]: return _ACTIVE_BRIEFING_TRADING_DATE
-def set_active_briefing_trading_date(trading_date: Optional[str]) -> None: set_active_briefing_state(trading_date=trading_date)
 
 
 def set_active_briefing_state(trading_date: Optional[str], refresh_news: bool = False, source: str = "manual") -> None:
     global _ACTIVE_BRIEFING_TRADING_DATE, _ACTIVE_BRIEFING_META
     _ACTIVE_BRIEFING_TRADING_DATE = trading_date
-    if trading_date is None:
-        _ACTIVE_BRIEFING_META = None
-        payload = {"running": False, "trading_date": None, "refresh_news": False, "source": None}
-    else:
-        _ACTIVE_BRIEFING_META = {"trading_date": trading_date, "refresh_news": bool(refresh_news), "source": source}
-        payload = {"running": True, **_ACTIVE_BRIEFING_META}
-    broadcast_event("briefing_status", payload)
+    _ACTIVE_BRIEFING_META = None if trading_date is None else {"trading_date": trading_date, "refresh_news": bool(refresh_news), "source": source}
+    broadcast_event("briefing_status", {"running": False, "trading_date": None, "refresh_news": False, "source": None} if trading_date is None else {"running": True, **_ACTIVE_BRIEFING_META})
 
 
 def get_active_briefing_state() -> Dict[str, Any]:
     if not is_briefing_running():
         return {"running": False, "trading_date": None, "refresh_news": False, "source": None}
-    meta = _ACTIVE_BRIEFING_META or {}
-    return {"running": True, "trading_date": meta.get("trading_date", _ACTIVE_BRIEFING_TRADING_DATE), "refresh_news": bool(meta.get("refresh_news", False)), "source": meta.get("source") or "manual"}
+    m = _ACTIVE_BRIEFING_META or {}
+    return {"running": True, "trading_date": m.get("trading_date", _ACTIVE_BRIEFING_TRADING_DATE), "refresh_news": bool(m.get("refresh_news", False)), "source": m.get("source") or "manual"}
 
 
 def is_briefing_running(trading_date: Optional[str] = None) -> bool:
@@ -177,10 +213,8 @@ def get_web_session_chat_state(session_id: int) -> Dict[str, Any]:
     active_id = active_mode = None
     queued_ids: List[str] = []
     for e in entries:
-        if e.status == "active" and active_id is None:
-            active_id, active_mode = e.public_id, e.mode
-        elif e.status == "queued":
-            queued_ids.append(e.public_id)
+        if e.status == "active" and active_id is None: active_id, active_mode = e.public_id, e.mode
+        elif e.status == "queued": queued_ids.append(e.public_id)
     scouting_prep = any(e.mode == "scout" and e.status == "prep" for e in entries)
     scouting_active = scouting_prep or any(e.mode == "scout" for e in entries)
     return {"session_id": sid, "active_request_id": active_id, "active_mode": active_mode or ("scout" if scouting_active else None), "queued_request_ids": queued_ids, "scouting_prep": scouting_prep, "scouting_active": scouting_active}
@@ -191,22 +225,17 @@ def is_web_scout_running(session_id: int) -> bool:
 
 
 def get_live_runtime_snapshot() -> Dict[str, Any]:
-    web_chats = {
-        str(sid): st for sid in list(_CHAT_ENTRIES_BY_SESSION)
-        if (st := get_web_session_chat_state(sid)) and (st["active_request_id"] or st["queued_request_ids"] or st["scouting_active"])
-    }
+    web_chats = {str(sid): st for sid in list(_CHAT_ENTRIES_BY_SESSION) if (st := get_web_session_chat_state(sid)) and (st["active_request_id"] or st["queued_request_ids"] or st["scouting_active"])}
     return {"briefing": get_active_briefing_state(), "news_refreshing": is_news_refresh_running(), "cfo_review_running": is_cfo_review_running(), "web_chats": web_chats}
 
 
-def _broadcast_web_chat_state(session_id: int) -> None:
-    broadcast_event("chat_state", get_web_session_chat_state(session_id))
+def _broadcast_web_chat_state(session_id: int) -> None: broadcast_event("chat_state", get_web_session_chat_state(session_id))
 
 
 def register_chat_entry(session_id: int, channel: str, request_id: Optional[str] = None, mode: str = "chat", initial_status: str = "queued") -> ChatExecutionEntry:
     seq, req_key, norm_ch = next(_ENTRY_SEQ), (request_id or "").strip(), (channel or "web").strip().lower()
     entry = ChatExecutionEntry(session_id=int(session_id), channel=norm_ch, request_id=req_key, public_id=req_key or f"anon-{seq}", order_seq=seq, mode=mode, status=initial_status)
-    if req_key and req_key not in _CHAT_ENTRIES_BY_REQ_ID:
-        _CHAT_ENTRIES_BY_REQ_ID[req_key] = entry
+    if req_key and req_key not in _CHAT_ENTRIES_BY_REQ_ID: _CHAT_ENTRIES_BY_REQ_ID[req_key] = entry
     _CHAT_ENTRIES_BY_SESSION.setdefault(int(session_id), set()).add(entry)
     if norm_ch == "web" and (_is_locked(lambda: get_session_chat_lock(session_id, norm_ch)) or initial_status == "prep" or mode == "scout"):
         _broadcast_web_chat_state(int(session_id))
@@ -229,17 +258,15 @@ def unregister_chat_entry(entry: ChatExecutionEntry) -> None:
     if entry.request_id and _CHAT_ENTRIES_BY_REQ_ID.get(entry.request_id) is entry:
         _CHAT_ENTRIES_BY_REQ_ID.pop(entry.request_id, None)
         removed = True
-    sess_set = _CHAT_ENTRIES_BY_SESSION.get(entry.session_id)
-    if sess_set is not None and entry in sess_set:
-        sess_set.discard(entry)
+    if (ss := _CHAT_ENTRIES_BY_SESSION.get(entry.session_id)) is not None and entry in ss:
+        ss.discard(entry)
         removed = True
-        if not sess_set: _CHAT_ENTRIES_BY_SESSION.pop(entry.session_id, None)
+        if not ss: _CHAT_ENTRIES_BY_SESSION.pop(entry.session_id, None)
     if removed and entry.channel == "web": _broadcast_web_chat_state(entry.session_id)
 
 
 def cancel_active_chat_request(request_id: str) -> bool:
-    entry = _CHAT_ENTRIES_BY_REQ_ID.get((request_id or "").strip())
-    if entry is None: return False
+    if (entry := _CHAT_ENTRIES_BY_REQ_ID.get((request_id or "").strip())) is None: return False
     entry.cancel_reason = entry.cancel_reason or "user"
     entry.cancel_event.set()
     if entry.channel == "web": _broadcast_web_chat_state(entry.session_id)
@@ -248,12 +275,10 @@ def cancel_active_chat_request(request_id: str) -> bool:
 
 def cancel_chats_for_session(session_id: int, reason: str = "briefing_reset") -> int:
     entries = list(_CHAT_ENTRIES_BY_SESSION.get(int(session_id), set()))
-    has_web = False
     for e in entries:
         e.cancel_reason = e.cancel_reason or reason
         e.cancel_event.set()
-        has_web = has_web or (e.channel == "web")
-    if has_web: _broadcast_web_chat_state(int(session_id))
+    if any(e.channel == "web" for e in entries): _broadcast_web_chat_state(int(session_id))
     return len(entries)
 
 
@@ -270,7 +295,6 @@ async def run_cancellable_task(
     task = asyncio.create_task(coro)
     watchers: List[asyncio.Task[Any]] = [asyncio.create_task(cancel_event.wait())]
     if is_disconnected_cb is not None: watchers.append(asyncio.create_task(_watch_disconnect()))
-
     try:
         done, _ = await asyncio.wait({task, *watchers}, return_when=asyncio.FIRST_COMPLETED)
         if task in done and not task.cancelled() and not cancel_event.is_set():
@@ -296,13 +320,8 @@ async def run_cancellable_task(
                 except (asyncio.CancelledError, Exception): pass
 
 
-async def acquire_lock_cancellable(
-    lock: asyncio.Lock, cancel_event: asyncio.Event,
-    is_disconnected_cb: Optional[Callable[[], Awaitable[bool]]] = None,
-) -> bool:
-    async def _cancelled() -> bool:
-        return cancel_event.is_set() or (is_disconnected_cb is not None and await is_disconnected_cb())
-
+async def acquire_lock_cancellable(lock: asyncio.Lock, cancel_event: asyncio.Event, is_disconnected_cb: Optional[Callable[[], Awaitable[bool]]] = None) -> bool:
+    async def _cancelled() -> bool: return cancel_event.is_set() or (is_disconnected_cb is not None and await is_disconnected_cb())
     if await _cancelled(): return False
     if not lock.locked():
         await lock.acquire()
@@ -310,11 +329,7 @@ async def acquire_lock_cancellable(
             lock.release()
             return False
         return True
-
-    completed, _ = await run_cancellable_task(
-        lock.acquire(), cancel_event, is_disconnected_cb=is_disconnected_cb, poll_interval=0.25,
-        on_cancelled_result=lambda res: lock.release() if res is True else None,
-    )
+    completed, _ = await run_cancellable_task(lock.acquire(), cancel_event, is_disconnected_cb=is_disconnected_cb, poll_interval=0.25, on_cancelled_result=lambda res: lock.release() if res is True else None)
     if completed and await _cancelled():
         lock.release()
         return False

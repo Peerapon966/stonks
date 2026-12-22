@@ -5,7 +5,6 @@ while parallelizing quotes, macro pulse, catalysts, and news with singleflight c
 """
 
 import asyncio
-from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
 import html
 import logging
@@ -17,6 +16,7 @@ from urllib.parse import quote_plus
 import xml.etree.ElementTree as ET
 
 from app.database import now_iso
+from app.services.concurrency import TTLCache
 from app.services.http_client import get_http_client
 from app.services.security import is_safe_http_url, redact_url_secrets
 
@@ -40,20 +40,12 @@ _HTML_TAG_RE = re.compile(r"<[^>]+>")
 _WHITESPACE_RE = re.compile(r"\s+")
 _NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
 
-_fx_cache: Dict[str, Any] = {
-    "rate": 34.50,
-    "updated_at": None,
-    "timestamp": 0.0,
-    "source": "default",
-}
-_macro_cache: Dict[str, Any] = {"ts": 0.0, "data": {}}
-_quote_cache: "OrderedDict[str, Tuple[float, Dict[str, Any]]]" = OrderedDict()
-_deep_catalyst_cache: "OrderedDict[str, Tuple[float, Dict[str, Any]]]" = OrderedDict()
-_search_cache: "OrderedDict[str, Tuple[float, List[Dict[str, Any]]]]" = OrderedDict()
-
-# Singleflight in-flight registries (prevent thundering herd on concurrent cache misses)
-_inflight_fx: Optional[asyncio.Task[Dict[str, Any]]] = None
-_inflight_quotes: Dict[str, asyncio.Task[Dict[str, Any]]] = {}
+_fx_cache: Dict[str, Any] = {"rate": 34.50, "updated_at": None, "timestamp": 0.0, "source": "default"}
+_fx_ttl = TTLCache(CACHE_TTL_SECONDS, max_size=2)
+_macro_cache = TTLCache(CACHE_TTL_SECONDS, max_size=2)
+_quote_cache = TTLCache(CACHE_TTL_SECONDS, max_size=MAX_CACHE_SYMBOLS)
+_deep_catalyst_cache = TTLCache(DEEP_CATALYST_TTL_SECONDS, max_size=MAX_CACHE_SYMBOLS)
+_search_cache = TTLCache(SEARCH_CACHE_TTL_SECONDS, max_size=128)
 
 _YF_TO_TV_EXCHANGE: Dict[str, str] = {
     code: tv
@@ -95,32 +87,6 @@ POPULAR_US_TICKERS: List[Dict[str, str]] = [
     {"symbol": s, "name": n, "exchange": e, "type": "ETF" if "ETF" in n else "EQUITY"}
     for s, n, e in _POPULAR_US_TUPLES
 ]
-
-
-def _lru_set(cache: OrderedDict, key: str, value: Any, max_size: int = MAX_CACHE_SYMBOLS) -> None:
-    cache[key] = value
-    cache.move_to_end(key)
-    while len(cache) > max_size:
-        cache.popitem(last=False)
-
-
-def _lru_split(
-    cache: OrderedDict,
-    keys: List[str],
-    ttl: float,
-    force_refresh: bool = False,
-) -> Tuple[Dict[str, Any], List[str]]:
-    now_ts = time.time()
-    hits: Dict[str, Any] = {}
-    misses: List[str] = []
-    for k in keys:
-        entry = cache.get(k)
-        if not force_refresh and entry is not None and (now_ts - entry[0]) < ttl:
-            cache.move_to_end(k)
-            hits[k] = entry[1]
-        else:
-            misses.append(k)
-    return hits, misses
 
 
 def _safe_float(val: Any) -> Optional[float]:
@@ -320,25 +286,7 @@ async def _fetch_fx_live() -> Dict[str, Any]:
 
 async def get_usd_thb_rate(force_refresh: bool = False) -> Dict[str, Any]:
     """Return USD/THB rate cached for 2 minutes with singleflight coalescing."""
-    global _inflight_fx
-    now_ts = time.time()
-    if (
-        not force_refresh
-        and _fx_cache["timestamp"] > 0
-        and (now_ts - _fx_cache["timestamp"]) < CACHE_TTL_SECONDS
-    ):
-        return _fx_cache
-
-    if _inflight_fx is not None and not _inflight_fx.done():
-        return await _inflight_fx
-
-    task = asyncio.create_task(_fetch_fx_live())
-    _inflight_fx = task
-    try:
-        return await task
-    finally:
-        if _inflight_fx is task:
-            _inflight_fx = None
+    return await _fx_ttl.get_or_fetch("fx", _fetch_fx_live, force_refresh=force_refresh, should_cache=lambda r: r.get("timestamp", 0) > 0)
 
 
 async def _fetch_single_ticker_quote(
@@ -408,33 +356,18 @@ async def get_quotes_for_tickers(
     if not clean_tickers:
         return {}
 
-    output, to_fetch = _lru_split(_quote_cache, clean_tickers, CACHE_TTL_SECONDS, force_refresh)
+    output, to_fetch = _quote_cache.split(clean_tickers, force_refresh)
     if not to_fetch:
         return output
 
     sem = asyncio.Semaphore(12)
 
     async def _fetch_coalesced(sym: str) -> Tuple[str, Dict[str, Any]]:
-        if not force_refresh:
-            existing_task = _inflight_quotes.get(sym)
-            if existing_task is not None and not existing_task.done():
-                return sym, await existing_task
-
         async def _worker() -> Dict[str, Any]:
             async with sem:
                 return await _fetch_single_ticker_quote(sym, finnhub_api_key)
-
-        task = asyncio.create_task(_worker())
-        _inflight_quotes[sym] = task
-        try:
-            q = await task
-            # Only cache valid non-zero quotes (never negative-cache failed lookups for 120s)
-            if q.get("price", 0.0) > 0:
-                _lru_set(_quote_cache, sym, (time.time(), q))
-            return sym, q
-        finally:
-            if _inflight_quotes.get(sym) is task:
-                _inflight_quotes.pop(sym, None)
+        q = await _quote_cache.get_or_fetch(sym, _worker, force_refresh=force_refresh, should_cache=lambda r: r.get("price", 0.0) > 0)
+        return sym, q
 
     fetched = await asyncio.gather(*(_fetch_coalesced(sym) for sym in to_fetch))
     for sym, q in fetched:
@@ -458,7 +391,7 @@ async def get_deep_catalysts_for_tickers(
         if str((quote_types or {}).get(sym) or ((quotes_map or {}).get(sym) or {}).get("quote_type") or "").upper()
         not in ("ETF", "INDEX", "MUTUALFUND")
     ]
-    out, to_fetch = _lru_split(_deep_catalyst_cache, eligible, DEEP_CATALYST_TTL_SECONDS, force_refresh)
+    out, to_fetch = _deep_catalyst_cache.split(eligible, force_refresh)
     if not to_fetch:
         return out
 
@@ -512,35 +445,26 @@ async def get_deep_catalysts_for_tickers(
     fetched = await asyncio.gather(*(_fetch_cat(s) for s in to_fetch))
     for sym, payload in fetched:
         if payload is not None:
-            _lru_set(_deep_catalyst_cache, sym, (time.time(), payload))
+            _deep_catalyst_cache.set(sym, payload)
             out[sym] = payload
     return out
 
 
 async def fetch_macro_pulse(force_refresh: bool = False) -> Dict[str, Any]:
     """Fetch SPY, QQQ, ^VIX, and ^TNX concurrently with 2-min caching."""
-    now_ts = time.time()
-    if not force_refresh and _macro_cache["data"] and (now_ts - _macro_cache["ts"]) < CACHE_TTL_SECONDS:
-        return _macro_cache["data"]
-
     symbols = {"SPY": "S&P 500 (SPY)", "QQQ": "Nasdaq 100 (QQQ)", "^VIX": "Volatility (VIX)", "^TNX": "10Y Treasury Yield"}
 
-    async def _one(sym: str, label: str) -> Tuple[str, Optional[Dict[str, Any]]]:
-        chart = await fetch_yahoo_chart(sym, range_str="5d", interval="1d", prepost=True)
-        if not chart or not chart[1]:
-            return sym, None
-        closes = chart[1]
-        curr = closes[-1]
-        prev = closes[-2] if len(closes) >= 2 else curr
-        chg_pct = ((curr - prev) / prev * 100.0) if prev > 0 else 0.0
-        return sym, {"label": label, "price": round(curr, 2), "change_1d_pct": round(chg_pct, 2)}
+    async def _fetch() -> Dict[str, Any]:
+        async def _one(sym: str, label: str) -> Tuple[str, Optional[Dict[str, Any]]]:
+            chart = await fetch_yahoo_chart(sym, range_str="5d", interval="1d", prepost=True)
+            if not chart or not chart[1]: return sym, None
+            closes = chart[1]
+            curr, prev = closes[-1], closes[-2] if len(closes) >= 2 else closes[-1]
+            return sym, {"label": label, "price": round(curr, 2), "change_1d_pct": round(((curr - prev) / prev * 100.0) if prev > 0 else 0.0, 2)}
+        pairs = await asyncio.gather(*(_one(s, lbl) for s, lbl in symbols.items()))
+        return {sym: data for sym, data in pairs if data is not None}
 
-    pairs = await asyncio.gather(*(_one(s, lbl) for s, lbl in symbols.items()))
-    macro = {sym: data for sym, data in pairs if data is not None}
-    if macro:
-        _macro_cache["ts"] = time.time()
-        _macro_cache["data"] = macro
-    return macro
+    return await _macro_cache.get_or_fetch("macro", _fetch, force_refresh=force_refresh)
 
 
 def _clean_text(raw: str, max_len: int = 240) -> str:
@@ -702,10 +626,9 @@ async def search_tickers(
         return [dict(item) for item in POPULAR_US_TICKERS[:limit]]
 
     cache_key = f"{q.upper()}:{limit}"
-    cached = _search_cache.get(cache_key)
-    if cached is not None and (time.time() - cached[0]) < SEARCH_CACHE_TTL_SECONDS:
-        _search_cache.move_to_end(cache_key)
-        return cached[1]
+    hit, cached = _search_cache.get(cache_key)
+    if hit:
+        return cached
 
     q_upper = q.upper()
     q_lower = q.lower()
@@ -772,5 +695,5 @@ async def search_tickers(
         )
     )
     final = results[:limit]
-    _lru_set(_search_cache, cache_key, (time.time(), final), max_size=128)
+    _search_cache.set(cache_key, final)
     return final
