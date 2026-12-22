@@ -8,58 +8,31 @@ from app.db.constants import (
     MODEL_BASELINE_RETURN_PCT,
     VALID_WEALTH_BUCKETS,
 )
-from app.services.money_plan_performance import compute_money_plan_performance
-from app.services.thai_tax_engine import calculate_thai_tax_summary
+from app.services.money_plan_performance import (
+    compute_money_plan_performance,
+    days_since_iso,
+    us_total_capital_usd,
+)
+from app.services.thai_tax_engine import (
+    annual_compounding_factors,
+    calculate_thai_tax_from_profile,
+)
 
 STALE_CHECKIN_DAYS = 30
 
+_BUCKET_META_SPECS = (
+    ("us_portfolio", "US Portfolio", "US Stocks", "Auto-synced live from Stonks US holdings & brokerage cash", True, True),
+    ("cash_emergency", "Cash & Emergency Fund", "Cash", "THB savings, FCD, high-yield & money market accounts", False, True),
+    ("thai_retirement", "Thai Tax-Advantaged & Retirement", "PVD / RMF / ESG", "PVD, RMF, SSF & Thai ESG retirement funds", False, False),
+    ("gold_crypto", "Gold & Crypto / Alternatives", "Gold & Crypto", "Physical/digital gold, crypto & alternative stores of value", False, True),
+)
 BUCKET_DISPLAY_META: Dict[str, Dict[str, Any]] = {
-    "us_portfolio": {
-        "id": "us_portfolio",
-        "label": "US Portfolio",
-        "short_label": "US Stocks",
-        "description": "Auto-synced live from Stonks US holdings & brokerage cash",
-        "is_auto": True,
-        "default_liquid": True,
-    },
-    "cash_emergency": {
-        "id": "cash_emergency",
-        "label": "Cash & Emergency Fund",
-        "short_label": "Cash",
-        "description": "THB savings, FCD, high-yield & money market accounts",
-        "is_auto": False,
-        "default_liquid": True,
-    },
-    "thai_retirement": {
-        "id": "thai_retirement",
-        "label": "Thai Tax-Advantaged & Retirement",
-        "short_label": "PVD / RMF / ESG",
-        "description": "PVD, RMF, SSF & Thai ESG retirement funds",
-        "is_auto": False,
-        "default_liquid": False,
-    },
-    "gold_crypto": {
-        "id": "gold_crypto",
-        "label": "Gold & Crypto / Alternatives",
-        "short_label": "Gold & Crypto",
-        "description": "Physical/digital gold, crypto & alternative stores of value",
-        "is_auto": False,
-        "default_liquid": True,
-    },
+    bid: {
+        "id": bid, "label": lbl, "short_label": short,
+        "description": desc, "is_auto": is_auto, "default_liquid": default_liq,
+    }
+    for bid, lbl, short, desc, is_auto, default_liq in _BUCKET_META_SPECS
 }
-
-
-def _parse_iso_days_ago(iso_str: Optional[str], now_dt: datetime) -> Optional[int]:
-    if not iso_str:
-        return None
-    try:
-        dt = datetime.fromisoformat(iso_str.replace("Z", "+00:00"))
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-        delta = now_dt - dt
-        return max(0, int(delta.total_seconds() // 86400))
-    except Exception:
-        return None
 
 
 def _find_active_phase(
@@ -79,17 +52,11 @@ def _precompute_annual_factors(
     rate_shift_pct: float = 0.0,
 ) -> Dict[str, Tuple[float, float]]:
     """Precompute exact 12-month compounding factors (A_b, K_b) so each year is O(1) instead of 12 steps."""
-    infl = max(0.0, float(inflation_pct)) / 100.0
     factors: Dict[str, Tuple[float, float]] = {}
     for b in VALID_WEALTH_BUCKETS:
         raw_r = float(annual_returns_pct.get(b, 6.0)) + float(rate_shift_pct)
-        raw_r = max(0.0, raw_r) if b == "cash_emergency" else max(-15.0, raw_r)
-        nom_r = raw_r / 100.0
-        eff_r = ((1.0 + nom_r) / (1.0 + infl) - 1.0) if infl > 0 else nom_r
-        r_m = (1.0 + eff_r) ** (1.0 / 12.0) - 1.0
-        a_b = (1.0 + r_m) ** 12
-        k_b = ((a_b - 1.0) / r_m) if abs(r_m) > 1e-12 else 12.0
-        factors[b] = (a_b, k_b)
+        clamped_r = max(0.0, raw_r) if b == "cash_emergency" else max(-15.0, raw_r)
+        factors[b] = annual_compounding_factors(clamped_r, inflation_pct)
     return factors
 
 
@@ -137,27 +104,23 @@ def _simulate_multi_bucket_path(
             phase_dca = max(0.0, float(phase.get("monthly_dca_thb", 0.0))) / real_deflator
             yr_bonus = max(0.0, float(phase.get("annual_bonus_thb", 0.0))) / real_deflator
             auto_ret_adj = auto_ret_base * step_factor
-            for b in VALID_WEALTH_BUCKETS:
-                a_b, k_b = factors[b]
-                c_b = phase_dca * b_weights[b] + (auto_ret_adj if b == "thai_retirement" else 0.0)
-                balances[b] = balances[b] * a_b + c_b * k_b + yr_bonus * b_weights[b]
+            yr_inflows = {
+                b: phase_dca * b_weights[b] + (auto_ret_adj if b == "thai_retirement" else 0.0)
+                for b in VALID_WEALTH_BUCKETS
+            }
         else:
             yr_bonus = annual_bonus_net_thb * step_factor
-            for b in VALID_WEALTH_BUCKETS:
-                a_b, k_b = factors[b]
-                balances[b] = (
-                    balances[b] * a_b
-                    + (base_inflows[b] * step_factor) * k_b
-                    + yr_bonus * b_weights[b]
-                )
+            yr_inflows = {b: base_inflows[b] * step_factor for b in VALID_WEALTH_BUCKETS}
 
-        points.append(
-            {
-                "year_offset": yr,
-                "total_thb": round(sum(balances.values()), 2),
-                **{b: round(balances[b], 2) for b in VALID_WEALTH_BUCKETS},
-            }
-        )
+        for b in VALID_WEALTH_BUCKETS:
+            a_b, k_b = factors[b]
+            balances[b] = balances[b] * a_b + yr_inflows[b] * k_b + yr_bonus * b_weights[b]
+
+        points.append({
+            "year_offset": yr,
+            "total_thb": round(sum(balances.values()), 2),
+            **{b: round(balances[b], 2) for b in VALID_WEALTH_BUCKETS},
+        })
         step_factor *= step_mult
         real_deflator *= infl_mult
 
@@ -271,39 +234,16 @@ def _solve_required_annual_ramp_pct(
 def _compute_eta_and_milestones(
     target_net_worth_thb: float,
     current_net_worth_thb: float,
-    start_balances: Dict[str, float],
-    monthly_inflows: Dict[str, float],
-    annual_returns_pct: Dict[str, float],
-    annual_bonus_net_thb: float,
-    bonus_weights: Dict[str, float],
-    annual_growth_pct: float,
+    long_path: List[Dict[str, float]],
     current_age: int,
     current_year: int,
-    life_phases: Optional[List[Dict[str, Any]]],
-    auto_retirement_monthly_thb: float,
 ) -> Tuple[Optional[int], List[Dict[str, Any]]]:
-    """Simulate up to age 80 to compute exact Goal ETA Age and Milestone Staircase."""
-    horizon = max(1, 80 - current_age)
-    long_path = _simulate_multi_bucket_path(
-        start_balances=start_balances,
-        monthly_inflows=monthly_inflows,
-        annual_returns_pct=annual_returns_pct,
-        annual_bonus_net_thb=annual_bonus_net_thb,
-        bonus_weights=bonus_weights,
-        annual_growth_pct=annual_growth_pct,
-        years=horizon,
-        current_age=current_age,
-        life_phases=life_phases,
-        auto_retirement_monthly_thb=auto_retirement_monthly_thb,
+    """Derive exact Goal ETA Age and Milestone Staircase from an already-simulated age-80 path."""
+    eta_age = next(
+        (current_age + int(pt["year_offset"]) for pt in long_path if pt["total_thb"] >= target_net_worth_thb),
+        None,
     )
-
-    eta_age: Optional[int] = None
-    for pt in long_path:
-        if pt["total_thb"] >= target_net_worth_thb:
-            eta_age = current_age + int(pt["year_offset"])
-            break
-
-    base_steps = [1_000_000.0, 3_000_000.0, 5_000_000.0, 10_000_000.0, 20_000_000.0, 40_000_000.0]
+    base_steps = (1_000_000.0, 3_000_000.0, 5_000_000.0, 10_000_000.0, 20_000_000.0, 40_000_000.0)
     steps = sorted({s for s in base_steps if s < target_net_worth_thb} | {float(target_net_worth_thb)})
 
     milestones: List[Dict[str, Any]] = []
@@ -313,27 +253,16 @@ def _compute_eta_and_milestones(
         is_next = (not achieved) and (not next_assigned)
         if is_next:
             next_assigned = True
-        proj_age: Optional[int] = None
-        proj_year: Optional[int] = None
-        for pt in long_path:
-            if pt["total_thb"] >= amt:
-                offset = int(pt["year_offset"])
-                proj_age = current_age + offset
-                proj_year = current_year + offset
-                break
-        milestones.append(
-            {
-                "amount_thb": amt,
-                "label": f"฿{amt / 1_000_000:.0f}M" if amt >= 1_000_000 else f"฿{amt:,.0f}",
-                "achieved": achieved,
-                "is_next": is_next,
-                "progress_pct": round(min(100.0, (current_net_worth_thb / amt) * 100.0), 1)
-                if amt > 0
-                else 0.0,
-                "projected_age": proj_age,
-                "projected_year": proj_year,
-            }
-        )
+        hit_offset = next((int(pt["year_offset"]) for pt in long_path if pt["total_thb"] >= amt), None)
+        milestones.append({
+            "amount_thb": amt,
+            "label": f"฿{amt / 1_000_000:.0f}M" if amt >= 1_000_000 else f"฿{amt:,.0f}",
+            "achieved": achieved,
+            "is_next": is_next,
+            "progress_pct": round(min(100.0, (current_net_worth_thb / amt) * 100.0), 1) if amt > 0 else 0.0,
+            "projected_age": (current_age + hit_offset) if hit_offset is not None else None,
+            "projected_year": (current_year + hit_offset) if hit_offset is not None else None,
+        })
     return eta_age, milestones
 
 
@@ -452,14 +381,7 @@ def build_money_plan_dashboard(
         fx_rate = 34.5
 
     # 1. Live US Portfolio value in USD & THB
-    us_total_usd = float(
-        us_portfolio_summary.get("total_capital_usd")
-        if us_portfolio_summary.get("total_capital_usd") is not None
-        else (
-            float(us_portfolio_summary.get("total_market_value_usd") or 0.0)
-            + float(us_portfolio_summary.get("available_cash_usd") or 0.0)
-        )
-    )
+    us_total_usd = us_total_capital_usd(us_portfolio_summary)
     us_total_thb = round(us_total_usd * fx_rate, 2)
 
     # 2. Aggregate manual accounts into buckets with staleness metadata
@@ -490,7 +412,7 @@ def build_money_plan_dashboard(
         else:
             retirement_locked_thb = round(retirement_locked_thb + bal_thb, 2)
 
-        days_ago = _parse_iso_days_ago(acc.get("last_checked_at"), now_dt)
+        days_ago = days_since_iso(acc.get("last_checked_at"), now_dt)
         is_stale = days_ago is not None and days_ago >= STALE_CHECKIN_DAYS
         if is_stale:
             stale_accounts_count += 1
@@ -532,25 +454,11 @@ def build_money_plan_dashboard(
     effective_rmf_thb = ytd_rmf if ytd_rmf > 0 else float(profile.get("annual_rmf_thb") or 0.0)
     effective_esg_thb = ytd_esg if ytd_esg > 0 else float(profile.get("annual_thai_esg_thb") or 0.0)
 
-    tax_summary = calculate_thai_tax_summary(
-        monthly_gross_salary_thb=profile["monthly_gross_salary_thb"],
-        annual_bonus_thb=profile["annual_bonus_thb"],
-        pvd_employee_pct=profile["pvd_employee_pct"],
-        pvd_employer_pct=profile["pvd_employer_pct"],
-        annual_rmf_thb=effective_rmf_thb,
-        annual_thai_esg_thb=effective_esg_thb,
-        other_tax_deductions_thb=profile["other_tax_deductions_thb"],
-        sso_annual_thb=profile["sso_annual_thb"],
+    tax_summary = calculate_thai_tax_from_profile(
+        profile, annual_rmf_thb=effective_rmf_thb, annual_thai_esg_thb=effective_esg_thb
     )
-    tax_without_ret_deductions = calculate_thai_tax_summary(
-        monthly_gross_salary_thb=profile["monthly_gross_salary_thb"],
-        annual_bonus_thb=profile["annual_bonus_thb"],
-        pvd_employee_pct=0.0,
-        pvd_employer_pct=profile["pvd_employer_pct"],
-        annual_rmf_thb=0.0,
-        annual_thai_esg_thb=0.0,
-        other_tax_deductions_thb=profile["other_tax_deductions_thb"],
-        sso_annual_thb=profile["sso_annual_thb"],
+    tax_without_ret_deductions = calculate_thai_tax_from_profile(
+        profile, pvd_employee_pct=0.0, annual_rmf_thb=0.0, annual_thai_esg_thb=0.0
     )
     tax_summary["ytd_ledger"] = {
         "tax_year": int(ytd.get("tax_year") or now_dt.year),
@@ -665,87 +573,31 @@ def build_money_plan_dashboard(
     inflation_pct = MODEL_BASELINE_INFLATION_PCT
     life_phases = profile.get("life_phases") or []
 
-    nom_bear = _simulate_multi_bucket_path(
-        bucket_totals_thb, monthly_inflows, annual_returns, annual_bonus_net_thb,
-        dca_weights, growth_pct, years, inflation_pct=0.0, rate_shift_pct=-2.0,
-        current_age=current_age, life_phases=life_phases,
-        auto_retirement_monthly_thb=auto_retirement_monthly_thb,
-    )
-    nom_base = _simulate_multi_bucket_path(
-        bucket_totals_thb, monthly_inflows, annual_returns, annual_bonus_net_thb,
-        dca_weights, growth_pct, years, inflation_pct=0.0, rate_shift_pct=0.0,
-        current_age=current_age, life_phases=life_phases,
-        auto_retirement_monthly_thb=auto_retirement_monthly_thb,
-    )
-    nom_bull = _simulate_multi_bucket_path(
-        bucket_totals_thb, monthly_inflows, annual_returns, annual_bonus_net_thb,
-        dca_weights, growth_pct, years, inflation_pct=0.0, rate_shift_pct=2.0,
-        current_age=current_age, life_phases=life_phases,
-        auto_retirement_monthly_thb=auto_retirement_monthly_thb,
-    )
+    def _sim(infl: float, shift: float, sim_years: int = years) -> List[Dict[str, float]]:
+        return _simulate_multi_bucket_path(
+            bucket_totals_thb, monthly_inflows, annual_returns, annual_bonus_net_thb,
+            dca_weights, growth_pct, sim_years, inflation_pct=infl, rate_shift_pct=shift,
+            current_age=current_age, life_phases=life_phases,
+            auto_retirement_monthly_thb=auto_retirement_monthly_thb,
+        )
 
-    real_bear = _simulate_multi_bucket_path(
-        bucket_totals_thb, monthly_inflows, annual_returns, annual_bonus_net_thb,
-        dca_weights, growth_pct, years, inflation_pct=inflation_pct, rate_shift_pct=-2.0,
-        current_age=current_age, life_phases=life_phases,
-        auto_retirement_monthly_thb=auto_retirement_monthly_thb,
-    )
-    real_base = _simulate_multi_bucket_path(
-        bucket_totals_thb, monthly_inflows, annual_returns, annual_bonus_net_thb,
-        dca_weights, growth_pct, years, inflation_pct=inflation_pct, rate_shift_pct=0.0,
-        current_age=current_age, life_phases=life_phases,
-        auto_retirement_monthly_thb=auto_retirement_monthly_thb,
-    )
-    real_bull = _simulate_multi_bucket_path(
-        bucket_totals_thb, monthly_inflows, annual_returns, annual_bonus_net_thb,
-        dca_weights, growth_pct, years, inflation_pct=inflation_pct, rate_shift_pct=2.0,
-        current_age=current_age, life_phases=life_phases,
-        auto_retirement_monthly_thb=auto_retirement_monthly_thb,
+    nom_bear, nom_base, nom_bull = _sim(0.0, -2.0), _sim(0.0, 0.0), _sim(0.0, 2.0)
+    real_bear, real_base, real_bull = (
+        _sim(inflation_pct, -2.0), _sim(inflation_pct, 0.0), _sim(inflation_pct, 2.0)
     )
 
     # Reverse-engineered Paths to Goal & Milestone Staircase
     current_year = now_dt.year
     eta_age, milestones = _compute_eta_and_milestones(
-        target_net_worth_thb=target_nw,
-        current_net_worth_thb=total_net_worth_thb,
-        start_balances=bucket_totals_thb,
-        monthly_inflows=monthly_inflows,
-        annual_returns_pct=annual_returns,
-        annual_bonus_net_thb=annual_bonus_net_thb,
-        bonus_weights=dca_weights,
-        annual_growth_pct=growth_pct,
-        current_age=current_age,
-        current_year=current_year,
-        life_phases=life_phases,
-        auto_retirement_monthly_thb=auto_retirement_monthly_thb,
+        target_nw, total_net_worth_thb, _sim(0.0, 0.0, max(1, 80 - current_age)), current_age, current_year
     )
     required_ramp_pct = _solve_required_annual_ramp_pct(
-        target_net_worth_thb=target_nw,
-        start_balances=bucket_totals_thb,
-        monthly_inflows=monthly_inflows,
-        annual_returns_pct=annual_returns,
-        annual_bonus_net_thb=annual_bonus_net_thb,
-        bonus_weights=dca_weights,
-        years=years,
+        target_nw, bucket_totals_thb, monthly_inflows, annual_returns, annual_bonus_net_thb, dca_weights, years
     )
-    trading_profile = _compute_trading_profile_summary(
-        profile=profile,
-        us_portfolio_summary=us_portfolio_summary,
-        us_total_usd=us_total_usd,
-        fx_rate=fx_rate,
-    )
-
-    # Required discretionary DCA to hit target_net_worth_thb at Base CAGR
+    trading_profile = _compute_trading_profile_summary(profile, us_portfolio_summary, us_total_usd, fx_rate)
     required_discretionary_dca_thb = _solve_required_extra_monthly_dca(
-        target_net_worth_thb=target_nw,
-        start_balances=bucket_totals_thb,
-        fixed_retirement_monthly_thb=auto_retirement_monthly_thb,
-        dca_weights=dca_weights,
-        annual_returns_pct=annual_returns,
-        annual_bonus_net_thb=annual_bonus_net_thb,
-        bonus_weights=dca_weights,
-        annual_growth_pct=growth_pct,
-        years=years,
+        target_nw, bucket_totals_thb, auto_retirement_monthly_thb, dca_weights,
+        annual_returns, annual_bonus_net_thb, dca_weights, growth_pct, years,
     )
 
     # Build target-path checkpoints using required DCA so milestones follow realistic compounding
@@ -756,25 +608,23 @@ def build_money_plan_dashboard(
     }
     target_path = _simulate_multi_bucket_path(
         bucket_totals_thb, req_inflows, annual_returns, annual_bonus_net_thb,
-        dca_weights, growth_pct, years, inflation_pct=0.0, rate_shift_pct=0.0,
+        dca_weights, growth_pct, years,
     )
-
-    trajectory_points: List[Dict[str, Any]] = []
-    for idx in range(years + 1):
-        trajectory_points.append(
-            {
-                "year_offset": idx,
-                "calendar_year": current_year + idx,
-                "age": current_age + idx,
-                "nominal_bear_thb": nom_bear[idx]["total_thb"],
-                "nominal_base_thb": nom_base[idx]["total_thb"],
-                "nominal_bull_thb": nom_bull[idx]["total_thb"],
-                "real_bear_thb": real_bear[idx]["total_thb"],
-                "real_base_thb": real_base[idx]["total_thb"],
-                "real_bull_thb": real_bull[idx]["total_thb"],
-                "checkpoint_target_thb": target_path[idx]["total_thb"],
-            }
-        )
+    trajectory_points = [
+        {
+            "year_offset": i,
+            "calendar_year": current_year + i,
+            "age": current_age + i,
+            "nominal_bear_thb": nom_bear[i]["total_thb"],
+            "nominal_base_thb": nom_base[i]["total_thb"],
+            "nominal_bull_thb": nom_bull[i]["total_thb"],
+            "real_bear_thb": real_bear[i]["total_thb"],
+            "real_base_thb": real_base[i]["total_thb"],
+            "real_bull_thb": real_bull[i]["total_thb"],
+            "checkpoint_target_thb": target_path[i]["total_thb"],
+        }
+        for i in range(years + 1)
+    ]
 
     projected_base_at_target = nom_base[-1]["total_thb"]
     projected_real_at_target = real_base[-1]["total_thb"]
@@ -782,53 +632,32 @@ def build_money_plan_dashboard(
     on_track = projected_base_at_target >= target_nw
     monthly_dca_gap_thb = round(required_discretionary_dca_thb - total_discretionary_dca_thb, 2)
 
-    # Weighted expected CAGR based on current wealth (fallback to DCA weights)
-    if total_net_worth_thb > 0:
-        blended_cagr_pct = round(
-            sum((bucket_totals_thb[b] / total_net_worth_thb) * annual_returns[b] for b in VALID_WEALTH_BUCKETS),
-            2,
-        )
-    else:
-        blended_cagr_pct = round(
-            sum(dca_weights[b] * annual_returns[b] for b in VALID_WEALTH_BUCKETS),
-            2,
-        )
+    weights = (
+        {b: bucket_totals_thb[b] / total_net_worth_thb for b in VALID_WEALTH_BUCKETS}
+        if total_net_worth_thb > 0
+        else dca_weights
+    )
+    blended_cagr_pct = round(sum(weights[b] * annual_returns[b] for b in VALID_WEALTH_BUCKETS), 2)
 
-    # 6. Allocation & Actual vs. Model Baseline Pace
     allocation = _compute_allocation_and_next_dca(
-        bucket_totals_thb=bucket_totals_thb,
-        total_net_worth_thb=total_net_worth_thb,
-        bucket_config=bucket_cfg,
-        total_discretionary_dca_thb=total_discretionary_dca_thb,
-        buckets_perf=performance["buckets"],
+        bucket_totals_thb, total_net_worth_thb, bucket_cfg, total_discretionary_dca_thb, performance["buckets"]
     )
 
     # 7. Bucket Cards Summary
-    buckets_detail: List[Dict[str, Any]] = []
-    for b in VALID_WEALTH_BUCKETS:
-        meta = BUCKET_DISPLAY_META[b]
-        cfg = bucket_cfg.get(b) or {}
-        b_accounts = [a for a in enriched_accounts if a["bucket"] == b]
-        b_thb = bucket_totals_thb[b]
-        buckets_detail.append(
-            {
-                **meta,
-                "value_thb": b_thb,
-                "value_usd": round(b_thb / fx_rate, 2),
-                "weight_pct": round((b_thb / total_net_worth_thb) * 100.0, 2)
-                if total_net_worth_thb > 0
-                else 0.0,
-                "expected_return_pct": MODEL_BASELINE_RETURN_PCT[b],
-                "monthly_dca_thb": float(cfg.get("monthly_dca_thb", 0.0)),
-                "performance": performance["buckets"][b],
-                "accounts": b_accounts,
-                "account_count": (
-                    int(us_portfolio_summary.get("holding_count") or 0)
-                    if b == "us_portfolio"
-                    else len(b_accounts)
-                ),
-            }
-        )
+    buckets_detail = [
+        {
+            **BUCKET_DISPLAY_META[b],
+            "value_thb": (b_thb := bucket_totals_thb[b]),
+            "value_usd": round(b_thb / fx_rate, 2),
+            "weight_pct": round((b_thb / total_net_worth_thb) * 100.0, 2) if total_net_worth_thb > 0 else 0.0,
+            "expected_return_pct": MODEL_BASELINE_RETURN_PCT[b],
+            "monthly_dca_thb": float((bucket_cfg.get(b) or {}).get("monthly_dca_thb", 0.0)),
+            "performance": performance["buckets"][b],
+            "accounts": (b_accs := [a for a in enriched_accounts if a["bucket"] == b]),
+            "account_count": int(us_portfolio_summary.get("holding_count") or 0) if b == "us_portfolio" else len(b_accs),
+        }
+        for b in VALID_WEALTH_BUCKETS
+    ]
 
     return {
         "fx": fx_info,
@@ -903,6 +732,49 @@ def build_money_plan_dashboard(
         "snapshots": snapshots,
         "digests": digests or [],
     }
+
+
+def format_trading_profile_block(
+    tp: Dict[str, Any],
+    *,
+    heading: str = "=== ACTIVE TRADING & RUN'N GUN RISK PROFILE ===",
+    include_save_tip: bool = False,
+) -> str:
+    save_tip = (
+        f" (Save +${tp['dry_powder_gap_usd']:,.0f} cash or trim a winner before launching a big new swing!)"
+        if include_save_tip and tp.get("dry_powder_status") == "build_cash"
+        else ""
+    )
+    return "\n".join(
+        [
+            heading,
+            f"- Target Trading Sleeve: {tp['trading_sleeve_pct']:.0f}% (${tp['target_trading_sleeve_usd']:,.0f}) | Currently in TRADE: {tp['actual_trading_sleeve_pct']:.1f}% (${tp['actual_trading_sleeve_usd']:,.0f}, room left: ${tp['remaining_trading_sleeve_usd']:,.0f})",
+            f"- Max Single Swing Trade Size: {tp['max_single_swing_pct']:.0f}% (${tp['max_single_swing_usd']:,.0f} / ฿{tp['max_single_swing_thb']:,.0f}) | Preferred Horizon: {tp['swing_horizon_label']}",
+            f"- Dry-Powder Cash Reserve: ${tp['actual_dry_powder_usd']:,.2f} ({tp['actual_dry_powder_pct']:.1f}%) vs Target {tp['target_dry_powder_pct']:.0f}% (${tp['target_dry_powder_usd']:,.0f}) — Status: {tp['dry_powder_status'].upper()}{save_tip}",
+        ]
+    )
+
+
+def record_snapshot_from_dashboard(
+    dashboard: Dict[str, Any], snapshot_date: str, source: str = "checkin"
+) -> Dict[str, Any]:
+    from app.database import list_net_worth_snapshots, record_net_worth_snapshot
+
+    buckets_map = {b["id"]: float(b["value_thb"]) for b in dashboard["buckets"]}
+    snap = record_net_worth_snapshot(
+        snapshot_date=snapshot_date,
+        usd_thb_rate=float(dashboard["fx"].get("rate") or 34.5),
+        us_portfolio_thb=buckets_map.get("us_portfolio", 0.0),
+        cash_emergency_thb=buckets_map.get("cash_emergency", 0.0),
+        thai_retirement_thb=buckets_map.get("thai_retirement", 0.0),
+        gold_crypto_thb=buckets_map.get("gold_crypto", 0.0),
+        total_net_worth_thb=float(dashboard["summary"]["total_net_worth_thb"]),
+        liquid_net_worth_thb=float(dashboard["summary"]["liquid_net_worth_thb"]),
+        retirement_locked_thb=float(dashboard["summary"]["retirement_locked_thb"]),
+        source=source,
+    )
+    dashboard["snapshots"] = list_net_worth_snapshots(limit=180)
+    return snap
 
 
 def assemble_money_plan_from_db(port: Dict[str, Any]) -> Dict[str, Any]:

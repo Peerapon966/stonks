@@ -20,7 +20,6 @@ services:
     container_name: stonks
     pull_policy: always
     restart: unless-stopped
-    network_mode: service:tailscale
     depends_on:
       - tailscale
     volumes:
@@ -36,6 +35,7 @@ services:
       - "--path.rootfs=/host"
     pid: host
     restart: unless-stopped
+    network_mode: host
     volumes:
       - "/:/host:ro,rslave"
 

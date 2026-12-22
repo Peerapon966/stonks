@@ -1,45 +1,45 @@
 import asyncio
-import json
-from typing import AsyncIterator, Optional, Tuple
-
+from typing import Optional, Tuple
 from urllib.parse import urlparse
 
-from fastapi import APIRouter, Depends, Query, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import StreamingResponse
+from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from app.database import get_env_var, is_auth_enabled, sync_admin_password_from_env, verify_auth_token
-from app.routers.auth import COOKIE_NAME, require_auth
+from app.http import Router
+from app.routers.auth import COOKIE_NAME
 from app.services.concurrency import (
     get_live_runtime_snapshot,
     get_sse_shutdown_event,
     subscribe_sse,
 )
 
-router = APIRouter(prefix="/api", tags=["events"])
+router = Router(prefix="/api")
 
-# 2KB comment padding forces reverse proxies / CDNs to flush SSE chunks immediately
-_SSE_FLUSH_PAD = ":" + (" " * 2048) + "\n\n"
+
+async def _cancel_tasks(*tasks: Optional[asyncio.Task]) -> None:
+    for t in tasks:
+        if t is not None and not t.done():
+            t.cancel()
+            try:
+                await t
+            except (asyncio.CancelledError, Exception):
+                pass
 
 
 def _is_allowed_ws_origin(websocket: WebSocket) -> bool:
     origin = (websocket.headers.get("origin") or "").strip().rstrip("/")
     if not origin:
         return True  # Non-browser clients / TestClient
-    parsed_origin = urlparse(origin)
-    origin_host = (parsed_origin.netloc or "").lower()
+    origin_host = (urlparse(origin).netloc or "").lower()
     req_host = (
-        websocket.headers.get("x-forwarded-host")
-        or websocket.headers.get("host")
-        or ""
+        websocket.headers.get("x-forwarded-host") or websocket.headers.get("host") or ""
     ).split(",")[0].strip().lower()
-    if req_host and origin_host == req_host:
-        return True
-    if origin_host in ("localhost:5173", "127.0.0.1:5173", "localhost:8000", "127.0.0.1:8000"):
-        return True
     pub_url = get_env_var("STONKS_PUBLIC_APP_URL").rstrip("/")
-    if pub_url and origin.lower() == pub_url.lower():
-        return True
-    return False
+    return (
+        (bool(req_host) and origin_host == req_host)
+        or origin_host in ("localhost:5173", "127.0.0.1:5173", "localhost:8000", "127.0.0.1:8000")
+        or (bool(pub_url) and origin.lower() == pub_url.lower())
+    )
 
 
 def _verify_ws_credentials(websocket: WebSocket) -> Tuple[bool, Optional[int], str]:
@@ -146,78 +146,6 @@ async def live_events_websocket(websocket: WebSocket) -> None:
                 except (WebSocketDisconnect, Exception):
                     break
                 finally:
-                    for t in (get_task, stop_task, ping_task):
-                        if not t.done():
-                            t.cancel()
-                            try:
-                                await t
-                            except (asyncio.CancelledError, Exception):
-                                pass
+                    await _cancel_tasks(get_task, stop_task, ping_task)
         finally:
-            if recv_task is not None and not recv_task.done():
-                recv_task.cancel()
-                try:
-                    await recv_task
-                except (asyncio.CancelledError, Exception):
-                    pass
-
-
-@router.get("/events", dependencies=[Depends(require_auth)])
-async def live_events_stream(
-    request: Request,
-    once: bool = Query(
-        False, description="Emit only the initial snapshot event and close (used for health/tests)"
-    ),
-) -> StreamingResponse:
-    """SSE stream fallback (padded to bypass CDN chunk buffering)."""
-
-    async def _event_generator() -> AsyncIterator[str]:
-        shutdown_ev = get_sse_shutdown_event()
-        with subscribe_sse() as queue:
-            initial = {"type": "snapshot", **get_live_runtime_snapshot()}
-            yield f"data: {json.dumps(initial)}\n\n" + ("" if once else _SSE_FLUSH_PAD)
-            if once:
-                return
-
-            while not shutdown_ev.is_set():
-                if await request.is_disconnected():
-                    break
-
-                get_task = asyncio.create_task(queue.get())
-                stop_task = asyncio.create_task(shutdown_ev.wait())
-                heartbeat_task = asyncio.create_task(asyncio.sleep(15.0))
-                try:
-                    done, _ = await asyncio.wait(
-                        {get_task, stop_task, heartbeat_task},
-                        return_when=asyncio.FIRST_COMPLETED,
-                    )
-                    if stop_task in done:
-                        break
-                    if get_task in done and not get_task.cancelled():
-                        evt = await get_task
-                        yield f"data: {json.dumps(evt)}\n\n" + _SSE_FLUSH_PAD
-                        while not queue.empty():
-                            burst_evt = queue.get_nowait()
-                            yield f"data: {json.dumps(burst_evt)}\n\n" + _SSE_FLUSH_PAD
-                    else:
-                        if await request.is_disconnected():
-                            break
-                        yield ": keepalive\n\n"
-                finally:
-                    for t in (get_task, stop_task, heartbeat_task):
-                        if not t.done():
-                            t.cancel()
-                            try:
-                                await t
-                            except (asyncio.CancelledError, Exception):
-                                pass
-
-    return StreamingResponse(
-        _event_generator(),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache, no-transform",
-            "Connection": "keep-alive",
-            "X-Accel-Buffering": "no",
-        },
-    )
+            await _cancel_tasks(recv_task)

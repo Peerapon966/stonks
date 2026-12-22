@@ -4,7 +4,7 @@ import tempfile
 from pathlib import Path
 
 import pytest
-from fastapi.testclient import TestClient
+from starlette.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -45,7 +45,7 @@ def isolated_env(tmp_path, monkeypatch):
     monkeypatch.delenv("STONKS_ADMIN_PASSWORD", raising=False)
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     monkeypatch.delenv("OPENCODE_API_KEY", raising=False)
-    monkeypatch.delenv("OPENAI_COMPAT_API_KEY", raising=False)
+    monkeypatch.delenv("CUSTOM_AI_API_KEY", raising=False)
     db.init_db()
     return tmp_path
 
@@ -244,6 +244,37 @@ def test_settings_api_supports_opencode_and_hides_custom_api_key(isolated_env, m
         assert pub_c["ai_server_ready"] is False
         assert pub_c["ai_provider_key_status"]["openrouter"]["active"] is True
 
+        # 7. Invalid .env server key cannot bypass validation on provider switch or test-ai
+        monkeypatch.setenv("OPENCODE_API_KEY", "bad-invalid-key")
+        db.update_settings({"ai_provider": "openrouter"})
+        bad_env_switch = client.put(
+            "/api/settings",
+            json={"ai_provider": "opencode", "ai_flagship_model": "glm-5.3-flash"},
+        )
+        assert bad_env_switch.status_code == 422
+        assert "Server .env API key" in bad_env_switch.json()["detail"]["field_errors"]["ai_custom_api_key"]
+
+        bad_env_test = client.post("/api/settings/test-ai", json={"ai_provider": "opencode"})
+        assert bad_env_test.status_code == 200
+        assert bad_env_test.json()["ok"] is False
+
+        # Reverting a valid UI override back to an invalid .env key must also fail validation
+        saved_ok = client.put(
+            "/api/settings",
+            json={
+                "ai_provider": "opencode",
+                "ai_flagship_model": "glm-5.3-flash",
+                "ai_custom_api_key": "oc-live-secret-key",
+            },
+        )
+        assert saved_ok.status_code == 200
+        bad_revert = client.put(
+            "/api/settings",
+            json={"ai_provider": "opencode", "clear_ai_custom_api_key": True},
+        )
+        assert bad_revert.status_code == 422
+        assert "Server .env API key" in bad_revert.json()["detail"]["field_errors"]["ai_custom_api_key"]
+
 
 def test_multimodal_image_validation_and_persistence(isolated_env):
     valid = sanitize_chat_images([TINY_PNG_URI, TINY_PNG_URI, TINY_PNG_URI, TINY_PNG_URI])
@@ -300,3 +331,93 @@ def test_multimodal_image_validation_and_persistence(isolated_env):
     assert cfo_turn["user_message"]["images"] == [TINY_PNG_URI]
     cfo_msgs = db.list_cfo_chat_messages(limit=10)
     assert cfo_msgs[0]["images"] == [TINY_PNG_URI]
+
+
+def test_model_agnostic_key_verification_cascade(monkeypatch):
+    import asyncio
+    from contextlib import asynccontextmanager
+    import httpx
+    from app.services import ai_news
+
+    # Bypass DNS check for synthetic https://api.mock-provider.example/v1
+    monkeypatch.setattr(ai_news, "validate_safe_external_url", lambda url, allow_http=False: url)
+
+    def make_client(handler):
+        class FakeClient:
+            async def get(self, url, headers=None, **kwargs):
+                return handler("GET", url, headers or {}, None)
+
+            async def post(self, url, headers=None, json=None, **kwargs):
+                return handler("POST", url, headers or {}, json)
+
+        @asynccontextmanager
+        async def fake_ctx(**kwargs):
+            yield FakeClient(), False
+
+        return fake_ctx
+
+    # Case 1: Auth-gated GET /models (OpenAI / DeepSeek / Groq style) -> 0 tokens, no /chat/completions call!
+    calls_1 = []
+
+    def handler_auth_models(method, url, headers, body):
+        calls_1.append((method, url, bool(headers.get("Authorization"))))
+        if url.endswith("/models"):
+            if headers.get("Authorization") == "Bearer valid-key":
+                return httpx.Response(200, json={"data": [{"id": "deepseek-chat"}]})
+            return httpx.Response(401, json={"error": {"message": "Unauthorized"}})
+        raise AssertionError(f"Should not call {url} when /models already verified auth")
+
+    monkeypatch.setattr(ai_news, "provider_http_client", make_client(handler_auth_models))
+    res_ok = asyncio.run(
+        ai_news.verify_ai_provider_connection("custom", "https://api.mock-provider.example/v1", "valid-key")
+    )
+    assert res_ok["ok"] is True
+    res_bad = asyncio.run(
+        ai_news.verify_ai_provider_connection("custom", "https://api.mock-provider.example/v1", "bad-key")
+    )
+    assert res_bad["ok"] is False
+    assert res_bad["field"] == "ai_custom_api_key"
+
+    # Case 2: Public /models + auth-before-model sentinel (OpenCode Zen style) -> 0 tokens, immune to model rate limits!
+    def handler_public_models_sentinel(method, url, headers, body):
+        if url.endswith("/models"):
+            return httpx.Response(200, json={"data": [{"id": "glm-5.3-flash"}]})
+        if url.endswith("/chat/completions"):
+            assert body["model"] == ai_news._KEY_PROBE_SENTINEL_MODEL
+            if headers.get("Authorization") == "Bearer valid-oc-key":
+                return httpx.Response(404, json={"error": {"message": "Model not found"}})
+            return httpx.Response(401, json={"error": {"message": "Invalid credential"}})
+        return httpx.Response(500)
+
+    monkeypatch.setattr(ai_news, "provider_http_client", make_client(handler_public_models_sentinel))
+    oc_ok = asyncio.run(
+        ai_news.verify_ai_provider_connection("opencode", ai_news.OPENCODE_BASE_URL, "valid-oc-key")
+    )
+    assert oc_ok["ok"] is True
+    oc_bad = asyncio.run(
+        ai_news.verify_ai_provider_connection("opencode", ai_news.OPENCODE_BASE_URL, "wrong-oc-key")
+    )
+    assert oc_bad["ok"] is False
+    assert oc_bad["field"] == "ai_custom_api_key"
+
+    # Case 3: Rare gateway checking model-name BEFORE auth -> negative control catches bad key instead of false positive!
+    def handler_model_before_auth(method, url, headers, body):
+        if url.endswith("/models"):
+            return httpx.Response(200, json={"data": [{"id": "real-model-1"}]})
+        if url.endswith("/chat/completions"):
+            if body["model"] == ai_news._KEY_PROBE_SENTINEL_MODEL:
+                return httpx.Response(400, json={"error": {"message": "Unknown model"}})
+            if headers.get("Authorization") == "Bearer real-good-key":
+                return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
+            return httpx.Response(401, json={"error": {"message": "Invalid key"}})
+        return httpx.Response(500)
+
+    monkeypatch.setattr(ai_news, "provider_http_client", make_client(handler_model_before_auth))
+    mba_bad = asyncio.run(
+        ai_news.verify_ai_provider_connection("custom", "https://api.mock-provider.example/v1", "fake-bad-key")
+    )
+    assert mba_bad["ok"] is False
+    mba_ok = asyncio.run(
+        ai_news.verify_ai_provider_connection("custom", "https://api.mock-provider.example/v1", "real-good-key")
+    )
+    assert mba_ok["ok"] is True

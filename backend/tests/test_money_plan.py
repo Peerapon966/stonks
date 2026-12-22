@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from fastapi.testclient import TestClient
+from starlette.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -816,7 +816,7 @@ def test_openrouter_retry_and_no_line_notification_on_failure(isolated_db):
          patch("app.services.pipeline.fetch_macro_pulse", new=AsyncMock(return_value={})), \
          patch("app.services.pipeline.get_deep_catalysts_for_tickers", new=AsyncMock(return_value={})), \
          patch("app.services.pipeline.build_briefing_discovery_context", new=AsyncMock(return_value=None)), \
-         patch("app.services.pipeline.get_all_plugins", return_value=[fake_plugin]), \
+         patch("app.services.pipeline.line_plugin", fake_plugin), \
          patch(
              "app.services.pipeline.generate_daily_briefing",
              new=AsyncMock(

@@ -1,21 +1,26 @@
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import List
 
-from dotenv import load_dotenv
-from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import FileResponse
-from fastapi.staticfiles import StaticFiles
-from starlette.types import ASGIApp, Receive, Scope, Send
+from starlette.applications import Starlette
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.middleware import Middleware
+from starlette.middleware.cors import CORSMiddleware
+from starlette.middleware.gzip import GZipMiddleware
+from starlette.requests import Request
+from starlette.responses import FileResponse, JSONResponse
+from starlette.routing import BaseRoute, Mount, Route
+from starlette.staticfiles import StaticFiles
+from starlette.types import Scope
 
-from app.database import get_env_var, init_db
+from app.database import get_env_var, init_db, load_env_file
+from app.http import http_exception_handler
 from app.routers import auth, briefing, chat, events, money_plan, news, portfolio, settings
 from app.scheduler import start_scheduler, stop_scheduler
 from app.services.concurrency import reset_sse_shutdown, signal_sse_shutdown
 from app.services.http_client import close_http_client
 
-load_dotenv()
+load_env_file()
 
 
 def _build_allowed_origins() -> list[str]:
@@ -38,7 +43,7 @@ def _build_allowed_origins() -> list[str]:
 
 
 @asynccontextmanager
-async def lifespan(app: FastAPI):
+async def lifespan(_app: Starlette):
     reset_sse_shutdown()
     init_db()
     start_scheduler()
@@ -46,20 +51,6 @@ async def lifespan(app: FastAPI):
     signal_sse_shutdown()
     stop_scheduler()
     await close_http_client()
-
-
-class _SafeGZipMiddleware:
-    """Apply GZip compression to HTTP responses while bypassing SSE streams."""
-
-    def __init__(self, app: ASGIApp, minimum_size: int = 500) -> None:
-        self.app = app
-        self.gzip = GZipMiddleware(app, minimum_size=minimum_size)
-
-    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] == "http" and scope.get("path", "").startswith("/api/events"):
-            await self.app(scope, receive, send)
-            return
-        await self.gzip(scope, receive, send)
 
 
 class _ImmutableStaticFiles(StaticFiles):
@@ -72,34 +63,8 @@ class _ImmutableStaticFiles(StaticFiles):
         return resp
 
 
-app = FastAPI(
-    title="Stonks — AI Portfolio & News Advisor",
-    version="1.0.0",
-    lifespan=lifespan,
-)
-
-app.add_middleware(_SafeGZipMiddleware, minimum_size=500)
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=_build_allowed_origins(),
-    allow_credentials=True,
-    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type", "X-Requested-With"],
-)
-
-app.include_router(auth.router)
-app.include_router(events.router)
-app.include_router(money_plan.router)
-app.include_router(portfolio.router)
-app.include_router(news.router)
-app.include_router(briefing.router)
-app.include_router(chat.router)
-app.include_router(settings.router)
-
-
-@app.get("/api/health")
-async def health_check():
-    return {"status": "ok"}
+async def health_check(_request: Request) -> JSONResponse:
+    return JSONResponse({"status": "ok"})
 
 
 def _resolve_spa_file(dist_root: Path, full_path: str) -> Path | None:
@@ -119,20 +84,34 @@ def _resolve_spa_file(dist_root: Path, full_path: str) -> Path | None:
     return None
 
 
+routes: List[BaseRoute] = [
+    *auth.router.routes,
+    *events.router.routes,
+    *money_plan.router.routes,
+    *portfolio.router.routes,
+    *news.router.routes,
+    *briefing.router.routes,
+    *chat.router.routes,
+    *settings.router.routes,
+    Route("/api/health", health_check, methods=["GET"]),
+]
+
 # Serve built Vite SPA in production if frontend/dist exists
 FRONTEND_DIST = Path(__file__).resolve().parent.parent.parent / "frontend" / "dist"
 if FRONTEND_DIST.exists() and (FRONTEND_DIST / "index.html").exists():
     _DIST_ROOT = FRONTEND_DIST.resolve()
     assets_dir = FRONTEND_DIST / "assets"
     if assets_dir.exists():
-        app.mount(
-            "/assets",
-            _ImmutableStaticFiles(directory=str(assets_dir)),
-            name="assets",
+        routes.append(
+            Mount(
+                "/assets",
+                app=_ImmutableStaticFiles(directory=str(assets_dir)),
+                name="assets",
+            )
         )
 
-    @app.get("/{full_path:path}")
-    async def serve_spa(full_path: str):
+    async def serve_spa(request: Request) -> FileResponse:
+        full_path = request.path_params.get("full_path", "")
         candidate = _resolve_spa_file(_DIST_ROOT, full_path)
         if candidate is not None:
             return FileResponse(str(candidate))
@@ -140,3 +119,21 @@ if FRONTEND_DIST.exists() and (FRONTEND_DIST / "index.html").exists():
             str(_DIST_ROOT / "index.html"),
             headers={"Cache-Control": "no-cache"},
         )
+
+    routes.append(Route("/{full_path:path}", serve_spa, methods=["GET"]))
+
+app = Starlette(
+    routes=routes,
+    lifespan=lifespan,
+    middleware=[
+        Middleware(
+            CORSMiddleware,
+            allow_origins=_build_allowed_origins(),
+            allow_credentials=True,
+            allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+            allow_headers=["Authorization", "Content-Type", "X-Requested-With"],
+        ),
+        Middleware(GZipMiddleware, minimum_size=500),
+    ],
+    exception_handlers={StarletteHTTPException: http_exception_handler},
+)

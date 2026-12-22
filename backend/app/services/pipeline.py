@@ -17,7 +17,7 @@ from app.database import (
     record_equity_snapshot,
     save_news_snapshots,
 )
-from app.plugins.registry import get_all_plugins
+from app.plugins.line_plugin import line_plugin
 from app.services.ai_advisor import generate_daily_briefing, generate_news_summaries
 from app.services.concurrency import (
     BriefingInProgressError,
@@ -123,30 +123,15 @@ async def get_enriched_portfolio(force_refresh: bool = False) -> Dict[str, Any]:
     realized_by_bucket = ledger_stats["realized_by_bucket"]
 
     bucket_allocation: Dict[str, Dict[str, Any]] = {
-        "core": {
+        tag: {
             "count": 0,
             "market_value_usd": 0.0,
             "weight_pct": 0.0,
             "unrealized_pnl_usd": 0.0,
-            "realized_pnl_usd": realized_by_bucket.get("core", 0.0),
-            "total_pnl_usd": realized_by_bucket.get("core", 0.0),
-        },
-        "satellite": {
-            "count": 0,
-            "market_value_usd": 0.0,
-            "weight_pct": 0.0,
-            "unrealized_pnl_usd": 0.0,
-            "realized_pnl_usd": realized_by_bucket.get("satellite", 0.0),
-            "total_pnl_usd": realized_by_bucket.get("satellite", 0.0),
-        },
-        "trade": {
-            "count": 0,
-            "market_value_usd": 0.0,
-            "weight_pct": 0.0,
-            "unrealized_pnl_usd": 0.0,
-            "realized_pnl_usd": realized_by_bucket.get("trade", 0.0),
-            "total_pnl_usd": realized_by_bucket.get("trade", 0.0),
-        },
+            "realized_pnl_usd": realized_by_bucket.get(tag, 0.0),
+            "total_pnl_usd": realized_by_bucket.get(tag, 0.0),
+        }
+        for tag in ("core", "satellite", "trade")
     }
     for item in enriched:
         tag = (item.get("strategy_tag") or "").strip().lower()
@@ -237,44 +222,38 @@ async def get_enriched_portfolio(force_refresh: bool = False) -> Dict[str, Any]:
             }
         )
 
+    usd_pairs = {
+        "total_market_value": round(total_market_value_usd, 2),
+        "total_net_cost": round(total_net_cost_usd, 2),
+        "total_unrealized_pnl": round(total_pnl_usd, 2),
+        "realized_pnl": realized_pnl_usd,
+        "dividends": dividends_usd,
+        "all_time_pnl": all_time_pnl_usd,
+        "net_contributed_capital": net_contributed_usd,
+        "total_day_change": round(total_day_change_usd, 2),
+        "available_cash": available_cash_usd,
+        "cash_deficit": cash_deficit_usd,
+        "total_capital": total_capital_usd,
+    }
+    summary_dict: Dict[str, Any] = {
+        "total_unrealized_pnl_pct": total_pnl_pct,
+        "all_time_return_pct": all_time_return_pct,
+        "total_day_change_pct": total_day_change_pct,
+        "holding_count": len(enriched),
+        "bucket_allocation": bucket_allocation,
+        "closed_trade_stats": ledger_stats["closed_trade_stats"],
+        "is_cash_negative": is_cash_negative,
+        "cash_pct_of_capital": cash_pct_of_capital,
+        "can_undo_last_transaction": ledger_stats["can_undo_last"],
+        "xray": analyze_portfolio_diversification(enriched, available_cash_usd=available_cash_usd),
+    }
+    for prefix, val_usd in usd_pairs.items():
+        summary_dict[f"{prefix}_usd"] = val_usd
+        summary_dict[f"{prefix}_thb"] = round(val_usd * fx_rate, 2)
+
     return {
         "fx": fx_data,
-        "summary": {
-            "total_market_value_usd": round(total_market_value_usd, 2),
-            "total_market_value_thb": round(total_market_value_usd * fx_rate, 2),
-            "total_net_cost_usd": round(total_net_cost_usd, 2),
-            "total_net_cost_thb": round(total_net_cost_usd * fx_rate, 2),
-            "total_unrealized_pnl_usd": round(total_pnl_usd, 2),
-            "total_unrealized_pnl_thb": round(total_pnl_usd * fx_rate, 2),
-            "total_unrealized_pnl_pct": total_pnl_pct,
-            "realized_pnl_usd": realized_pnl_usd,
-            "realized_pnl_thb": round(realized_pnl_usd * fx_rate, 2),
-            "dividends_usd": dividends_usd,
-            "dividends_thb": round(dividends_usd * fx_rate, 2),
-            "all_time_pnl_usd": all_time_pnl_usd,
-            "all_time_pnl_thb": round(all_time_pnl_usd * fx_rate, 2),
-            "all_time_return_pct": all_time_return_pct,
-            "net_contributed_capital_usd": net_contributed_usd,
-            "net_contributed_capital_thb": round(net_contributed_usd * fx_rate, 2),
-            "total_day_change_usd": round(total_day_change_usd, 2),
-            "total_day_change_thb": round(total_day_change_usd * fx_rate, 2),
-            "total_day_change_pct": total_day_change_pct,
-            "holding_count": len(enriched),
-            "bucket_allocation": bucket_allocation,
-            "closed_trade_stats": ledger_stats["closed_trade_stats"],
-            "available_cash_usd": available_cash_usd,
-            "available_cash_thb": round(available_cash_usd * fx_rate, 2),
-            "is_cash_negative": is_cash_negative,
-            "cash_deficit_usd": cash_deficit_usd,
-            "cash_deficit_thb": round(cash_deficit_usd * fx_rate, 2),
-            "total_capital_usd": total_capital_usd,
-            "total_capital_thb": round(total_capital_usd * fx_rate, 2),
-            "cash_pct_of_capital": cash_pct_of_capital,
-            "can_undo_last_transaction": ledger_stats["can_undo_last"],
-            "xray": analyze_portfolio_diversification(
-                enriched, available_cash_usd=available_cash_usd
-            ),
-        },
+        "summary": summary_dict,
         "holdings": enriched,
         "watchlist": enriched_watchlist,
         "equity_history": list_equity_snapshots(limit=365),
@@ -298,12 +277,7 @@ async def run_news_refresh_pipeline() -> Dict[str, Any]:
             tickers = [h["ticker"] for h in holdings]
 
             if not tickers:
-                saved = save_news_snapshots(
-                    summaries=[],
-                    raw_articles_by_ticker={},
-                    model_used="",
-                    active_tickers=[],
-                )
+                saved = save_news_snapshots(summaries=[], raw_articles_by_ticker={}, model_used="", active_tickers=[])
                 broadcast_event("news_completed", {"count": 0})
                 return saved
 
@@ -400,27 +374,19 @@ async def run_daily_briefing_pipeline(
                 for h in enriched_holdings
             }
             previous_briefing = get_previous_briefing_session(before_trading_date=trading_date)
-            stored_news_full = get_news_snapshots(tickers=tickers, include_raw_articles=True)
-            stored_by_sym: Dict[str, Dict[str, Any]] = {
-                item["ticker"]: item for item in stored_news_full.get("items", [])
+            stored_by_sym = {
+                item["ticker"]: item
+                for item in get_news_snapshots(tickers=tickers, include_raw_articles=True).get("items", [])
             }
-
             raw_news_by_ticker: Dict[str, List[Dict[str, Any]]] = {}
             stored_summaries_clean: List[Dict[str, Any]] = []
             missing_news_syms: List[str] = []
             for h in enriched_holdings:
                 sym = h["ticker"]
-                stored_item = stored_by_sym.get(sym)
-                if stored_item:
+                if stored_item := stored_by_sym.get(sym):
                     raw_news_by_ticker[sym] = stored_item.get("raw_articles") or []
                     stored_summaries_clean.append(
-                        {
-                            "ticker": stored_item["ticker"],
-                            "sentiment": stored_item["sentiment"],
-                            "summary_bullets": stored_item["summary_bullets"],
-                            "key_takeaway": stored_item["key_takeaway"],
-                            "references": stored_item["references"],
-                        }
+                        {k: stored_item[k] for k in ("ticker", "sentiment", "summary_bullets", "key_takeaway", "references")}
                     )
                 else:
                     missing_news_syms.append(sym)
@@ -459,27 +425,21 @@ async def run_daily_briefing_pipeline(
             # Inject user's configured Trading & Risk Guardrails (Run'n Gun sleeve, max swing size, dry powder)
             try:
                 from app.database import get_money_plan_profile
-                from app.services.money_plan_engine import _compute_trading_profile_summary
+                from app.services.money_plan_engine import (
+                    _compute_trading_profile_summary,
+                    format_trading_profile_block,
+                )
 
-                mp_prof = get_money_plan_profile()
-                us_total_usd = float(port_data["summary"].get("total_capital_usd") or 0.0)
                 tp = _compute_trading_profile_summary(
-                    profile=mp_prof,
+                    profile=get_money_plan_profile(),
                     us_portfolio_summary=port_data["summary"],
-                    us_total_usd=us_total_usd,
+                    us_total_usd=float(port_data["summary"].get("total_capital_usd") or 0.0),
                     fx_rate=fx_rate,
                 )
-                tp_block = (
-                    "=== USER TRADING & RUN'N GUN RISK GUARDRAILS ===\n"
-                    f"- Target Active Trading Sleeve: {tp['trading_sleeve_pct']:.0f}% of US port (${tp['target_trading_sleeve_usd']:,.0f}) | Currently deployed in TRADE: {tp['actual_trading_sleeve_pct']:.1f}% (${tp['actual_trading_sleeve_usd']:,.0f}, room left: ${tp['remaining_trading_sleeve_usd']:,.0f})\n"
-                    f"- Max Single Swing Trade Size: {tp['max_single_swing_pct']:.0f}% of US port (${tp['max_single_swing_usd']:,.0f} / ฿{tp['max_single_swing_thb']:,.0f})\n"
-                    f"- Preferred Swing Horizon: {tp['swing_horizon_label']}\n"
-                    f"- Dry-Powder Cash Reserve: Actual ${tp['actual_dry_powder_usd']:,.2f} ({tp['actual_dry_powder_pct']:.1f}%) vs Target {tp['target_dry_powder_pct']:.0f}% (${tp['target_dry_powder_usd']:,.0f}) — Status: {tp['dry_powder_status'].upper()}"
-                    + (
-                        f" (Save +${tp['dry_powder_gap_usd']:,.0f} cash or trim a winner before launching a big new swing!)"
-                        if tp["dry_powder_status"] == "build_cash"
-                        else ""
-                    )
+                tp_block = format_trading_profile_block(
+                    tp,
+                    heading="=== USER TRADING & RUN'N GUN RISK GUARDRAILS ===",
+                    include_save_tip=True,
                 )
                 discovery_context_md = (
                     f"{discovery_context_md}\n\n{tp_block}"
@@ -534,8 +494,7 @@ async def run_daily_briefing_pipeline(
 
             notification_results: Dict[str, Any] = {}
             if send_notification and not is_holiday and not ai_failed:
-                for plugin in get_all_plugins():
-                    notification_results[plugin.plugin_id] = await plugin.send_daily_digest(session)
+                notification_results[line_plugin.plugin_id] = await line_plugin.send_daily_digest(session)
 
             # Manage background retry-until-success job for failed briefings
             try:

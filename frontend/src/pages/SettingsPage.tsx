@@ -1,42 +1,33 @@
-import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { Bell, Bot, Check, Clock, Loader2, Save, ShieldAlert } from '../components/icons';
 import {
-  Bell,
-  Bot,
-  Check,
-  Clock,
-  Loader2,
-  Save,
-  ShieldAlert,
-} from 'lucide-react';
-import {
+  AiKeyHealth,
+  AiProviderId,
   api,
   ApiValidationError,
   AppSettings,
+  lazyNamed,
+  MAX_CUSTOM_PROMPT_LEN,
   OpenRouterModel,
   RegisteredChannelItem,
+  sanitizeSettingsPayload,
   SchedulerStatus,
   SupportedEventItem,
 } from '../api';
 import { LoadingSpinner } from '../components/LoadingSpinner';
 
-const AiAdvisorSection = lazy(() =>
-  import('./settings/AiAdvisorSection').then((m) => ({ default: m.AiAdvisorSection }))
-);
-const ChannelsSection = lazy(() =>
-  import('./settings/ChannelsSection').then((m) => ({ default: m.ChannelsSection }))
-);
-const ScheduleSection = lazy(() =>
-  import('./settings/ScheduleSection').then((m) => ({ default: m.ScheduleSection }))
-);
-const SecurityAlertsSection = lazy(() =>
-  import('./settings/SecurityAlertsSection').then((m) => ({ default: m.SecurityAlertsSection }))
+const AiAdvisorSection = lazyNamed(() => import('./settings/AiAdvisorSection'), 'AiAdvisorSection');
+const ChannelsSection = lazyNamed(() => import('./settings/ChannelsSection'), 'ChannelsSection');
+const ScheduleSection = lazyNamed(() => import('./settings/ScheduleSection'), 'ScheduleSection');
+const SecurityAlertsSection = lazyNamed(
+  () => import('./settings/SecurityAlertsSection'),
+  'SecurityAlertsSection'
 );
 
 const MODEL_ID_FORMAT_RE = /^[a-zA-Z0-9._-]+\/[a-zA-Z0-9._:@/-]+$/;
 const FLEX_MODEL_ID_FORMAT_RE = /^[a-zA-Z0-9._:@/-]+$/;
 const VALID_BASE_URL_RE = /^https?:\/\/[^\s/$.?#].[^\s]*$/i;
 const LINE_USER_ID_RE = /^U[0-9a-fA-F]{32}$/;
-const MAX_CUSTOM_PROMPT_LEN = 4000;
 
 export type SettingsSectionId = 'ai' | 'channels' | 'general' | 'security';
 
@@ -63,38 +54,35 @@ const FIELD_TO_SECTION: Record<string, SettingsSectionId> = {
   subscribed_events: 'security',
 };
 
-interface SettingsNavItem {
+const SETTINGS_NAV_ITEMS: Array<{
   id: SettingsSectionId;
   label: string;
   shortLabel: string;
   icon: React.FC<{ className?: string }>;
-}
+}> = [
+  { id: 'ai', label: 'AI Advisor Model', shortLabel: 'AI Model', icon: Bot },
+  { id: 'channels', label: 'Notification Plugins', shortLabel: 'Plugins', icon: Bell },
+  { id: 'general', label: 'Timezone & Schedule', shortLabel: 'Schedule', icon: Clock },
+  { id: 'security', label: 'Security & Alerts', shortLabel: 'Security', icon: ShieldAlert },
+];
 
-const SETTINGS_NAV_ITEMS: SettingsNavItem[] = [
-  {
-    id: 'ai',
-    label: 'AI Advisor Model',
-    shortLabel: 'AI Model',
-    icon: Bot,
-  },
-  {
-    id: 'channels',
-    label: 'Notification Plugins',
-    shortLabel: 'Plugins',
-    icon: Bell,
-  },
-  {
-    id: 'general',
-    label: 'Timezone & Schedule',
-    shortLabel: 'Schedule',
-    icon: Clock,
-  },
-  {
-    id: 'security',
-    label: 'Security & Alerts',
-    shortLabel: 'Security',
-    icon: ShieldAlert,
-  },
+const SCALAR_SETTING_KEYS: (keyof AppSettings)[] = [
+  'ai_provider',
+  'ai_custom_base_url',
+  'ai_flagship_model',
+  'ai_news_model',
+  'enable_reasoning',
+  'investor_level',
+  'custom_advisor_prompt',
+  'line_user_id',
+  'line_enabled',
+  'user_timezone',
+  'event_notifications_enabled',
+  'money_plan_weekly_digest_enabled',
+  'money_plan_weekly_day',
+  'money_plan_weekly_hour',
+  'money_plan_weekly_minute',
+  'money_plan_timezone',
 ];
 
 interface SettingsPageProps {
@@ -106,6 +94,8 @@ interface SettingsPageProps {
   supportedEvents: SupportedEventItem[];
   registeredChannels: RegisteredChannelItem[];
   coreSystemPrompt: string;
+  aiKeyHealth?: Partial<Record<AiProviderId, AiKeyHealth>>;
+  onUpdateAiKeyHealth?: (provider: AiProviderId, result: AiKeyHealth | null) => void;
   onDirtyChange: (isDirty: boolean) => void;
   onSettingsChanged: (
     newSettings: AppSettings,
@@ -125,6 +115,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   supportedEvents,
   registeredChannels,
   coreSystemPrompt,
+  aiKeyHealth,
+  onUpdateAiKeyHealth,
   onDirtyChange,
   onSettingsChanged,
   onLoggedOutAll,
@@ -167,11 +159,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       setModelsProvider('');
     }
     try {
-      const res = await api.getOpenRouterModels(
-        force,
-        prov,
-        prov === 'custom' ? baseUrl : undefined
-      );
+      const res = await api.getOpenRouterModels(force, prov, prov === 'custom' ? baseUrl : undefined);
       if (reqId !== modelsReqSeqRef.current) return;
       setModels(res.models || []);
       setModelsProvider(res.provider || prov);
@@ -181,9 +169,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       setModels([]);
       setModelsProvider(prov);
     } finally {
-      if (reqId === modelsReqSeqRef.current) {
-        setLoadingModels(false);
-      }
+      if (reqId === modelsReqSeqRef.current) setLoadingModels(false);
     }
   };
 
@@ -198,59 +184,34 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   }, [activeProvider]);
 
   const hasUnsavedConfigChanges = useMemo(() => {
-    const scalarKeys: (keyof AppSettings)[] = [
-      'ai_provider',
-      'ai_custom_base_url',
-      'ai_flagship_model',
-      'ai_news_model',
-      'enable_reasoning',
-      'investor_level',
-      'custom_advisor_prompt',
-      'line_user_id',
-      'line_enabled',
-      'user_timezone',
-      'event_notifications_enabled',
-      'money_plan_weekly_digest_enabled',
-      'money_plan_weekly_day',
-      'money_plan_weekly_hour',
-      'money_plan_weekly_minute',
-      'money_plan_timezone',
-    ];
-    const scalarChanged = scalarKeys.some(
-      (k) => (formSettings[k] ?? '') !== (settings[k] ?? '')
-    );
-    const keyChanged =
+    const sortedJson = (arr?: string[]) => JSON.stringify([...(arr || [])].sort());
+    return (
+      SCALAR_SETTING_KEYS.some((k) => (formSettings[k] ?? '') !== (settings[k] ?? '')) ||
       Boolean((formSettings.ai_custom_api_key || '').trim()) ||
-      Boolean(formSettings.clear_ai_custom_api_key);
-    const evChanged =
-      JSON.stringify([...(formSettings.subscribed_events || [])].sort()) !==
-      JSON.stringify([...(settings.subscribed_events || [])].sort());
-    const chChanged =
-      JSON.stringify([...(formSettings.event_channels || [])].sort()) !==
-      JSON.stringify([...(settings.event_channels || [])].sort());
-    const mktChanged =
+      Boolean(formSettings.clear_ai_custom_api_key) ||
+      sortedJson(formSettings.subscribed_events) !== sortedJson(settings.subscribed_events) ||
+      sortedJson(formSettings.event_channels) !== sortedJson(settings.event_channels) ||
       JSON.stringify(formSettings.market_schedules || {}) !==
-      JSON.stringify(settings.market_schedules || {});
-    return scalarChanged || keyChanged || evChanged || chChanged || mktChanged;
+        JSON.stringify(settings.market_schedules || {})
+    );
   }, [formSettings, settings]);
 
-  const isDirty = hasUnsavedConfigChanges;
-  isDirtyRef.current = isDirty;
+  isDirtyRef.current = hasUnsavedConfigChanges;
 
   useEffect(() => {
-    onDirtyChange(isDirty);
-  }, [isDirty, onDirtyChange]);
+    onDirtyChange(hasUnsavedConfigChanges);
+  }, [hasUnsavedConfigChanges, onDirtyChange]);
 
   useEffect(() => {
     const handleBeforeUnload = (e: BeforeUnloadEvent) => {
-      if (isDirty) {
+      if (hasUnsavedConfigChanges) {
         e.preventDefault();
         e.returnValue = '';
       }
     };
     window.addEventListener('beforeunload', handleBeforeUnload);
     return () => window.removeEventListener('beforeunload', handleBeforeUnload);
-  }, [isDirty]);
+  }, [hasUnsavedConfigChanges]);
 
   const modelIdSet = useMemo(
     () => (modelsProvider === activeProvider ? new Set(models.map((m) => m.id)) : new Set<string>()),
@@ -264,38 +225,34 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     const modelRe = isOpenRouter ? MODEL_ID_FORMAT_RE : FLEX_MODEL_ID_FORMAT_RE;
 
     const customUrl = (formSettings.ai_custom_base_url || '').trim();
-    if (prov === 'custom') {
-      if (!customUrl) {
-        errs.ai_custom_base_url =
-          'Base URL is required for a Custom OpenAI-compatible provider (e.g. https://api.example.com/v1).';
-      } else if (!VALID_BASE_URL_RE.test(customUrl)) {
-        errs.ai_custom_base_url = 'Base URL must start with https:// or http://.';
-      }
+    if (prov === 'custom' && !customUrl) {
+      errs.ai_custom_base_url =
+        'Base URL is required for a Custom OpenAI-compatible provider (e.g. https://api.example.com/v1).';
     } else if (customUrl && !VALID_BASE_URL_RE.test(customUrl)) {
       errs.ai_custom_base_url = 'Base URL must start with https:// or http://.';
     }
 
-    const flagship = (formSettings.ai_flagship_model || '').trim();
-    if (!flagship) {
-      errs.ai_flagship_model = 'Briefing & Chat model ID is required.';
-    } else if (!modelRe.test(flagship)) {
-      errs.ai_flagship_model = isOpenRouter
-        ? "Invalid model ID format (expected 'provider/model-name', e.g. 'anthropic/claude-opus-4.6')."
-        : 'Invalid model ID format (letters, numbers, ".", "_", "-", ":", "/", "@" only).';
-    } else if (isOpenRouter && modelIdSet.size > 0 && !modelIdSet.has(flagship)) {
-      errs.ai_flagship_model = `Model '${flagship}' was not found in OpenRouter's live catalog.`;
-    }
-
-    const newsModel = (formSettings.ai_news_model || '').trim();
-    if (newsModel) {
-      if (!modelRe.test(newsModel)) {
-        errs.ai_news_model = isOpenRouter
-          ? "Invalid model ID format (expected 'provider/model-name', or leave blank to reuse Briefing model)."
+    const validateModelId = (val: string, required: boolean) => {
+      if (!val) return required ? 'Briefing & Chat model ID is required.' : '';
+      if (!modelRe.test(val)) {
+        return isOpenRouter
+          ? required
+            ? "Invalid model ID format (expected 'provider/model-name', e.g. 'anthropic/claude-opus-4.6')."
+            : "Invalid model ID format (expected 'provider/model-name', or leave blank to reuse Briefing model)."
+          : required
+          ? 'Invalid model ID format (letters, numbers, ".", "_", "-", ":", "/", "@" only).'
           : 'Invalid model ID format (or leave blank to reuse Briefing model).';
-      } else if (isOpenRouter && modelIdSet.size > 0 && !modelIdSet.has(newsModel)) {
-        errs.ai_news_model = `Model '${newsModel}' was not found in OpenRouter's live catalog.`;
       }
-    }
+      if (isOpenRouter && modelIdSet.size > 0 && !modelIdSet.has(val)) {
+        return `Model '${val}' was not found in OpenRouter's live catalog.`;
+      }
+      return '';
+    };
+
+    const flagErr = validateModelId((formSettings.ai_flagship_model || '').trim(), true);
+    if (flagErr) errs.ai_flagship_model = flagErr;
+    const newsErr = validateModelId((formSettings.ai_news_model || '').trim(), false);
+    if (newsErr) errs.ai_news_model = newsErr;
 
     if ((formSettings.custom_advisor_prompt || '').length > MAX_CUSTOM_PROMPT_LEN) {
       errs.custom_advisor_prompt = `Additional instructions cannot exceed ${MAX_CUSTOM_PROMPT_LEN.toLocaleString()} characters.`;
@@ -313,7 +270,6 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     if (!(formSettings.user_timezone || '').trim()) {
       errs.user_timezone = 'Display timezone is required.';
     }
-
     return errs;
   }, [formSettings, modelIdSet]);
 
@@ -326,24 +282,22 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
   const tabHasError = useMemo(() => {
     const map: Record<SettingsSectionId, boolean> = {
-      ai: false,
+      ai: aiKeyHealth?.[activeProvider as AiProviderId]?.ok === false,
       channels: false,
       general: false,
       security: false,
     };
-    for (const fieldKey of Object.keys(validationErrors)) {
+    for (const fieldKey of errorKeys) {
       const sec = FIELD_TO_SECTION[fieldKey];
       if (sec) map[sec] = true;
     }
     return map;
-  }, [validationErrors]);
+  }, [errorKeys, aiKeyHealth, activeProvider]);
 
   const focusFirstErrorTab = (errs: Record<string, string>) => {
     const firstKey = Object.keys(errs)[0];
     const targetTab = firstKey ? FIELD_TO_SECTION[firstKey] : undefined;
-    if (targetTab && targetTab !== activeSection) {
-      onActiveSectionChange(targetTab);
-    }
+    if (targetTab && targetTab !== activeSection) onActiveSectionChange(targetTab);
   };
 
   const handleSaveSettings = async (e?: React.FormEvent) => {
@@ -356,14 +310,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     setSettingsSavedMsg(null);
     setServerFieldErrors({});
     try {
-      const payloadToSave: Partial<AppSettings> = { ...formSettings };
-      if (!payloadToSave.ai_custom_api_key?.trim()) {
-        delete payloadToSave.ai_custom_api_key;
-      }
-      if (!payloadToSave.clear_ai_custom_api_key) {
-        delete payloadToSave.clear_ai_custom_api_key;
-      }
-      const res = await api.updateSettings(payloadToSave);
+      const res = await api.updateSettings(sanitizeSettingsPayload(formSettings));
       isDirtyRef.current = false;
       setFormSettings(res.settings);
       onSettingsChanged(
@@ -388,111 +335,96 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     }
   };
 
-  const pluginsToRender: RegisteredChannelItem[] = useMemo(() => {
-    if (registeredChannels.length > 0 && registeredChannels[0].fields) {
-      return registeredChannels;
-    }
-    return [
-      {
-        id: 'line',
-        label: 'LINE Messaging API',
-        description:
-          'Push daily pre-market briefings, receive security/system alerts, and interact via Rich Menu or 2-way AI chat.',
-        configured: Boolean(
-          formSettings.line_enabled && formSettings.line_user_id.trim()
-        ),
-        server_ready: true,
-        enabled_setting_key: 'line_enabled',
-        commands_hint: ['!port', '!advice', '!trade', '!run'],
-        supports_account_link_code: true,
-        link_command_prefix: 'LINK',
-        fields: [
-          {
-            key: 'line_user_id',
-            label: 'Your LINE User ID (U...)',
-            type: 'text',
-            placeholder: 'Uxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx (or use 6-Digit Link Code)',
-          },
-        ],
-      },
-    ];
-  }, [registeredChannels, formSettings]);
+  const pluginsToRender: RegisteredChannelItem[] = useMemo(
+    () =>
+      registeredChannels.length > 0 && registeredChannels[0].fields
+        ? registeredChannels
+        : [
+            {
+              id: 'line',
+              label: 'LINE Messaging API',
+              description:
+                'Push daily pre-market briefings, receive security/system alerts, and interact via Rich Menu or 2-way AI chat.',
+              configured: Boolean(formSettings.line_enabled && formSettings.line_user_id.trim()),
+              server_ready: true,
+              enabled_setting_key: 'line_enabled',
+              commands_hint: ['!port', '!advice', '!trade', '!run'],
+              supports_account_link_code: true,
+              link_command_prefix: 'LINK',
+              fields: [
+                {
+                  key: 'line_user_id',
+                  label: 'Your LINE User ID (U...)',
+                  type: 'text',
+                  placeholder: 'Uxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx (or use 6-Digit Link Code)',
+                },
+              ],
+            },
+          ],
+    [registeredChannels, formSettings]
+  );
 
   const hasAnyChannelConfigured =
     pluginsToRender.some((c) => c.configured) ||
     Boolean(formSettings.line_enabled && formSettings.line_user_id.trim());
 
-  const activeTz = formSettings.user_timezone || 'UTC';
+  const renderNavItems = (mobile: boolean) =>
+    SETTINGS_NAV_ITEMS.map(({ id, label, shortLabel, icon: Icon }) => {
+      const isActive = activeSection === id;
+      return (
+        <button
+          key={id}
+          type="button"
+          onClick={() => onActiveSectionChange(id)}
+          className={
+            mobile
+              ? `inline-flex shrink-0 items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold transition ${
+                  isActive
+                    ? 'border-emerald-500/50 bg-emerald-500 text-slate-950 shadow'
+                    : 'border-slate-800 bg-slate-900/80 text-slate-300 hover:text-white'
+                }`
+              : `group flex w-full items-center gap-3 rounded-xl border-l-4 px-3.5 py-2.5 text-left text-xs sm:text-sm font-semibold transition ${
+                  isActive
+                    ? 'border-emerald-400 bg-slate-800/90 text-white shadow-sm'
+                    : 'border-transparent text-slate-400 hover:bg-slate-900/70 hover:text-slate-200'
+                }`
+          }
+        >
+          <Icon
+            className={
+              mobile
+                ? 'h-3.5 w-3.5'
+                : `h-4 w-4 shrink-0 ${
+                    isActive ? 'text-emerald-400' : 'text-slate-500 group-hover:text-slate-300'
+                  }`
+            }
+          />
+          {mobile ? (
+            <>
+              <span>{shortLabel}</span>
+              {tabHasError[id] && <span className="h-2 w-2 rounded-full bg-rose-400 shrink-0" />}
+            </>
+          ) : (
+            <div className="min-w-0 flex-1 row-b">
+              <div className="truncate">{label}</div>
+              {tabHasError[id] && <span className="h-2 w-2 rounded-full bg-rose-400 shrink-0" />}
+            </div>
+          )}
+        </button>
+      );
+    });
 
   return (
     <div className="mx-auto max-w-6xl px-3.5 py-5 sm:px-6 pb-16">
       <div className="grid grid-cols-1 gap-6 md:grid-cols-12">
-        {/* Sidebar Navigation */}
         <aside className="md:col-span-3">
           <div className="mb-2 hidden md:block px-2">
-            <h1 className="text-sm font-bold uppercase tracking-wider text-slate-400">
-              Settings
-            </h1>
+            <h1 className="text-sm font-bold kicker">Settings</h1>
           </div>
-
-          <nav className="flex gap-1.5 overflow-x-auto pb-2 md:hidden">
-            {SETTINGS_NAV_ITEMS.map((item) => {
-              const Icon = item.icon;
-              const isActive = activeSection === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => onActiveSectionChange(item.id)}
-                  className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold transition ${
-                    isActive
-                      ? 'border-emerald-500/50 bg-emerald-500 text-slate-950 shadow'
-                      : 'border-slate-800 bg-slate-900/80 text-slate-300 hover:text-white'
-                  }`}
-                >
-                  <Icon className="h-3.5 w-3.5" />
-                  <span>{item.shortLabel}</span>
-                  {tabHasError[item.id] && (
-                    <span className="h-2 w-2 rounded-full bg-rose-400 shrink-0" />
-                  )}
-                </button>
-              );
-            })}
-          </nav>
-
-          <nav className="hidden md:flex md:flex-col md:space-y-1">
-            {SETTINGS_NAV_ITEMS.map((item) => {
-              const Icon = item.icon;
-              const isActive = activeSection === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => onActiveSectionChange(item.id)}
-                  className={`group flex w-full items-center gap-3 rounded-xl border-l-4 px-3.5 py-2.5 text-left text-xs sm:text-sm font-semibold transition ${
-                    isActive
-                      ? 'border-emerald-400 bg-slate-800/90 text-white shadow-sm'
-                      : 'border-transparent text-slate-400 hover:bg-slate-900/70 hover:text-slate-200'
-                  }`}
-                >
-                  <Icon
-                    className={`h-4 w-4 shrink-0 ${
-                      isActive ? 'text-emerald-400' : 'text-slate-500 group-hover:text-slate-300'
-                    }`}
-                  />
-                  <div className="min-w-0 flex-1 flex items-center justify-between gap-2">
-                    <div className="truncate">{item.label}</div>
-                    {tabHasError[item.id] && (
-                      <span className="h-2 w-2 rounded-full bg-rose-400 shrink-0" />
-                    )}
-                  </div>
-                </button>
-              );
-            })}
-          </nav>
+          <nav className="flex gap-1.5 overflow-x-auto pb-2 md:hidden">{renderNavItems(true)}</nav>
+          <nav className="hidden md:flex md:flex-col md:space-y-1">{renderNavItems(false)}</nav>
         </aside>
 
-        {/* Active Section Content */}
         <section className="md:col-span-9 space-y-6">
           <Suspense
             fallback={
@@ -501,64 +433,60 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               </div>
             }
           >
-          {activeSection === 'ai' && (
-            <AiAdvisorSection
-              formSettings={formSettings}
-              savedSettings={settings}
-              models={models}
-              loadingModels={loadingModels}
-              coreSystemPrompt={coreSystemPrompt}
-              validationErrors={validationErrors}
-              onChangeSettings={setFormSettings}
-              onRefreshModels={() =>
-                loadModels(true, activeProvider, activeCustomBaseUrl)
-              }
-              onSubmit={handleSaveSettings}
-            />
-          )}
-
-          {activeSection === 'channels' && (
-            <ChannelsSection
-              formSettings={formSettings}
-              pluginsToRender={pluginsToRender}
-              validationErrors={validationErrors}
-              hasValidationErrors={hasValidationErrors}
-              onChangeSettings={setFormSettings}
-              onSettingsChanged={onSettingsChanged}
-              onServerFieldErrors={setServerFieldErrors}
-              onFocusFirstErrorTab={focusFirstErrorTab}
-              onSubmit={handleSaveSettings}
-            />
-          )}
-
-          {activeSection === 'general' && (
-            <ScheduleSection
-              formSettings={formSettings}
-              scheduler={scheduler}
-              validationErrors={validationErrors}
-              onChangeSettings={setFormSettings}
-              onSubmit={handleSaveSettings}
-            />
-          )}
-
-          {activeSection === 'security' && (
-            <SecurityAlertsSection
-              formSettings={formSettings}
-              pluginsToRender={pluginsToRender}
-              supportedEvents={supportedEvents}
-              hasAnyChannelConfigured={hasAnyChannelConfigured}
-              authSessionsVersion={authSessionsVersion}
-              activeTz={activeTz}
-              onChangeSettings={setFormSettings}
-              onLoggedOutAll={onLoggedOutAll}
-              onSubmit={handleSaveSettings}
-            />
-          )}
+            {activeSection === 'ai' && (
+              <AiAdvisorSection
+                formSettings={formSettings}
+                savedSettings={settings}
+                models={models}
+                loadingModels={loadingModels}
+                coreSystemPrompt={coreSystemPrompt}
+                validationErrors={validationErrors}
+                aiKeyHealth={aiKeyHealth}
+                onUpdateAiKeyHealth={onUpdateAiKeyHealth}
+                onChangeSettings={setFormSettings}
+                onRefreshModels={() => loadModels(true, activeProvider, activeCustomBaseUrl)}
+                onSubmit={handleSaveSettings}
+              />
+            )}
+            {activeSection === 'channels' && (
+              <ChannelsSection
+                formSettings={formSettings}
+                pluginsToRender={pluginsToRender}
+                validationErrors={validationErrors}
+                hasValidationErrors={hasValidationErrors}
+                onChangeSettings={setFormSettings}
+                onSettingsChanged={onSettingsChanged}
+                onServerFieldErrors={setServerFieldErrors}
+                onFocusFirstErrorTab={focusFirstErrorTab}
+                onSubmit={handleSaveSettings}
+              />
+            )}
+            {activeSection === 'general' && (
+              <ScheduleSection
+                formSettings={formSettings}
+                scheduler={scheduler}
+                validationErrors={validationErrors}
+                onChangeSettings={setFormSettings}
+                onSubmit={handleSaveSettings}
+              />
+            )}
+            {activeSection === 'security' && (
+              <SecurityAlertsSection
+                formSettings={formSettings}
+                pluginsToRender={pluginsToRender}
+                supportedEvents={supportedEvents}
+                hasAnyChannelConfigured={hasAnyChannelConfigured}
+                authSessionsVersion={authSessionsVersion}
+                activeTz={formSettings.user_timezone || 'UTC'}
+                onChangeSettings={setFormSettings}
+                onLoggedOutAll={onLoggedOutAll}
+                onSubmit={handleSaveSettings}
+              />
+            )}
           </Suspense>
         </section>
       </div>
 
-      {/* Floating Bottom Save Bar */}
       {(hasUnsavedConfigChanges || settingsSavedMsg || hasValidationErrors) && (
         <div className="fixed bottom-4 inset-x-3.5 sm:left-1/2 sm:right-auto sm:-translate-x-1/2 sm:w-full sm:max-w-lg z-40">
           <div
@@ -573,7 +501,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   onClick={() => focusFirstErrorTab(validationErrors)}
                   className="text-left text-rose-300 hover:text-rose-200 transition"
                 >
-                  Fix {errorKeys.length} validation error{errorKeys.length === 1 ? '' : 's'} before saving
+                  Fix {errorKeys.length} validation error{errorKeys.length === 1 ? '' : 's'} before
+                  saving
                 </button>
               ) : settingsSavedMsg ? (
                 <span className="flex items-center gap-1.5 text-emerald-400">
@@ -586,7 +515,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             </div>
 
             {(hasUnsavedConfigChanges || hasValidationErrors) && (
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="row shrink-0">
                 <button
                   type="button"
                   onClick={() => {
@@ -601,12 +530,12 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   type="button"
                   disabled={isSavingSettings || hasValidationErrors}
                   onClick={() => handleSaveSettings()}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-1.5 text-xs font-bold text-slate-950 shadow hover:bg-emerald-400 disabled:opacity-40 disabled:cursor-not-allowed transition"
+                  className="iflex rounded-xl bg-emerald-500 px-4 py-1.5 text-xs font-bold text-slate-950 shadow hover:bg-emerald-400 disabled:opacity-40 disabled:cursor-not-allowed transition"
                 >
                   {isSavingSettings ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <Loader2 className="ico-sm animate-spin" />
                   ) : (
-                    <Save className="h-3.5 w-3.5" />
+                    <Save className="ico-sm" />
                   )}
                   Save Changes
                 </button>

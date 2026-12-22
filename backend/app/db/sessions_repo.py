@@ -3,7 +3,7 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
-from app.db.connection import get_db, get_env_var, now_iso
+from app.db.connection import format_chat_row, get_db, now_iso
 
 
 def is_session_chat_ready(session: Optional[Dict[str, Any]]) -> bool:
@@ -25,39 +25,23 @@ def deduplicate_daily_sessions() -> int:
     deleted = 0
     with get_db() as conn:
         dup_dates = conn.execute(
-            """
-            SELECT trading_date
-            FROM daily_sessions
-            GROUP BY trading_date
-            HAVING COUNT(*) > 1
-            """
+            "SELECT trading_date FROM daily_sessions GROUP BY trading_date HAVING COUNT(*) > 1"
         ).fetchall()
-
         for row in dup_dates:
-            tdate = row["trading_date"]
             sessions = conn.execute(
                 "SELECT * FROM daily_sessions WHERE trading_date = ? ORDER BY id DESC",
-                (tdate,),
+                (row["trading_date"],),
             ).fetchall()
-            valid_sessions = [s for s in sessions if is_session_chat_ready(dict(s))]
-            keep_row = valid_sessions[0] if valid_sessions else sessions[0]
-            keep_id = keep_row["id"]
-            old_ids = [s["id"] for s in sessions if s["id"] != keep_id]
-
-            for old_id in old_ids:
+            valid = [s for s in sessions if is_session_chat_ready(dict(s))]
+            keep_id = (valid[0] if valid else sessions[0])["id"]
+            for s in sessions:
+                if s["id"] == keep_id:
+                    continue
                 conn.execute(
-                    """
-                    UPDATE chat_messages
-                    SET session_id = ?
-                    WHERE session_id = ? AND role != 'system'
-                    """,
-                    (keep_id, old_id),
+                    "UPDATE chat_messages SET session_id = ? WHERE session_id = ? AND role != 'system'",
+                    (keep_id, s["id"]),
                 )
-                cur = conn.execute(
-                    "DELETE FROM daily_sessions WHERE id = ?",
-                    (old_id,),
-                )
-                deleted += cur.rowcount
+                deleted += conn.execute("DELETE FROM daily_sessions WHERE id = ?", (s["id"],)).rowcount
     return deleted
 
 
@@ -66,29 +50,20 @@ def purge_old_sessions(days: int = 7, max_sessions: int = 7) -> int:
     deleted = deduplicate_daily_sessions()
     cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
     with get_db() as conn:
-        cur_age = conn.execute(
-            "DELETE FROM daily_sessions WHERE created_at < ?",
-            (cutoff,),
-        )
-        deleted += cur_age.rowcount
-
+        deleted += conn.execute("DELETE FROM daily_sessions WHERE created_at < ?", (cutoff,)).rowcount
         if max_sessions > 0:
-            keep_rows = conn.execute(
-                """
-                SELECT id FROM daily_sessions
-                ORDER BY trading_date DESC, id DESC
-                LIMIT ?
-                """,
-                (max_sessions,),
-            ).fetchall()
-            keep_ids = [r["id"] for r in keep_rows]
+            keep_ids = [
+                r["id"]
+                for r in conn.execute(
+                    "SELECT id FROM daily_sessions ORDER BY trading_date DESC, id DESC LIMIT ?",
+                    (max_sessions,),
+                ).fetchall()
+            ]
             if keep_ids:
                 placeholders = ",".join("?" for _ in keep_ids)
-                cur_cap = conn.execute(
-                    f"DELETE FROM daily_sessions WHERE id NOT IN ({placeholders})",
-                    keep_ids,
-                )
-                deleted += cur_cap.rowcount
+                deleted += conn.execute(
+                    f"DELETE FROM daily_sessions WHERE id NOT IN ({placeholders})", keep_ids
+                ).rowcount
     return deleted
 
 
@@ -114,31 +89,18 @@ def create_daily_session(
             "SELECT id FROM daily_sessions WHERE trading_date = ? ORDER BY id DESC LIMIT 1",
             (trading_date,),
         ).fetchone()
-
+        fields = (ts, usd_thb_rate, macro_json, port_json, summaries_json, overall_advice_markdown, model_used)
         if existing:
             session_id = existing["id"]
             conn.execute(
                 """
                 UPDATE daily_sessions
-                SET created_at = ?,
-                    usd_thb_rate_at_gen = ?,
-                    macro_snapshot_json = ?,
-                    portfolio_snapshot_json = ?,
-                    ticker_summaries_json = ?,
-                    overall_advice_markdown = ?,
-                    model_used = ?
+                SET created_at = ?, usd_thb_rate_at_gen = ?, macro_snapshot_json = ?,
+                    portfolio_snapshot_json = ?, ticker_summaries_json = ?,
+                    overall_advice_markdown = ?, model_used = ?
                 WHERE id = ?
                 """,
-                (
-                    ts,
-                    usd_thb_rate,
-                    macro_json,
-                    port_json,
-                    summaries_json,
-                    overall_advice_markdown,
-                    model_used,
-                    session_id,
-                ),
+                (*fields, session_id),
             )
             if reset_chat:
                 conn.execute(
@@ -146,21 +108,10 @@ def create_daily_session(
                     (session_id,),
                 )
             cur_sys = conn.execute(
-                """
-                UPDATE chat_messages
-                SET content = ?, created_at = ?
-                WHERE session_id = ? AND role = 'system'
-                """,
+                "UPDATE chat_messages SET content = ?, created_at = ? WHERE session_id = ? AND role = 'system'",
                 (system_context_prompt, ts, session_id),
             )
-            if cur_sys.rowcount == 0:
-                conn.execute(
-                    """
-                    INSERT INTO chat_messages (session_id, role, channel, content, created_at)
-                    VALUES (?, 'system', 'system', ?, ?)
-                    """,
-                    (session_id, system_context_prompt, ts),
-                )
+            insert_sys = cur_sys.rowcount == 0
         else:
             cur = conn.execute(
                 """
@@ -170,23 +121,15 @@ def create_daily_session(
                     ticker_summaries_json, overall_advice_markdown, model_used
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (
-                    trading_date,
-                    ts,
-                    usd_thb_rate,
-                    macro_json,
-                    port_json,
-                    summaries_json,
-                    overall_advice_markdown,
-                    model_used,
-                ),
+                (trading_date, *fields),
             )
             session_id = cur.lastrowid
+            insert_sys = True
+
+        if insert_sys:
             conn.execute(
-                """
-                INSERT INTO chat_messages (session_id, role, channel, content, created_at)
-                VALUES (?, 'system', 'system', ?, ?)
-                """,
+                "INSERT INTO chat_messages (session_id, role, channel, content, created_at) "
+                "VALUES (?, 'system', 'system', ?, ?)",
                 (session_id, system_context_prompt, ts),
             )
 
@@ -207,24 +150,6 @@ def _format_session_row(
             d["id"], include_system=False, channel=channel
         )
     return d
-
-
-def purge_stale_no_key_sessions() -> int:
-    if not (
-        get_env_var("OPENROUTER_API_KEY")
-        or get_env_var("OPENCODE_API_KEY")
-        or get_env_var("OPENAI_COMPAT_API_KEY")
-    ):
-        return 0
-    with get_db() as conn:
-        cur = conn.execute(
-            """
-            DELETE FROM daily_sessions
-            WHERE LOWER(model_used) LIKE '%no api key%'
-               OR LOWER(model_used) LIKE '%quantitative-fallback%'
-            """
-        )
-        return cur.rowcount
 
 
 def get_latest_session(channel: str = "web") -> Optional[Dict[str, Any]]:
@@ -285,10 +210,7 @@ def list_recent_sessions(days: int = 7, max_sessions: int = 7) -> List[Dict[str,
     with get_db() as conn:
         rows = conn.execute(
             """
-            SELECT s.id,
-                   s.trading_date,
-                   s.created_at,
-                   s.model_used,
+            SELECT s.id, s.trading_date, s.created_at, s.model_used,
                    SUBSTR(s.overall_advice_markdown, 1, 180) AS overall_advice_preview,
                    COUNT(m.id) AS message_count
             FROM daily_sessions s
@@ -301,55 +223,53 @@ def list_recent_sessions(days: int = 7, max_sessions: int = 7) -> List[Dict[str,
             """,
             (cutoff, max_sessions),
         ).fetchall()
-        return [
-            {
-                "id": r["id"],
-                "trading_date": r["trading_date"],
-                "created_at": r["created_at"],
-                "model_used": r["model_used"],
-                "overall_advice_preview": r["overall_advice_preview"] or "",
-                "message_count": int(r["message_count"] or 0),
-            }
-            for r in rows
-        ]
-
-
-def _format_chat_row(row: sqlite3.Row) -> Dict[str, Any]:
-    d = dict(row)
-    raw_imgs = d.pop("images_json", "[]")
-    try:
-        imgs = json.loads(raw_imgs or "[]")
-        d["images"] = [str(x) for x in imgs if isinstance(x, str)] if isinstance(imgs, list) else []
-    except Exception:
-        d["images"] = []
-    return d
+    return [
+        {
+            **dict(r),
+            "overall_advice_preview": r["overall_advice_preview"] or "",
+            "message_count": int(r["message_count"] or 0),
+        }
+        for r in rows
+    ]
 
 
 def get_session_messages(
     session_id: int, include_system: bool = False, channel: str = "web"
 ) -> List[Dict[str, Any]]:
+    cond = "(role = 'system' OR channel = ?)" if include_system else "role != 'system' AND channel = ?"
     with get_db() as conn:
-        if include_system:
-            rows = conn.execute(
-                """
-                SELECT id, session_id, role, channel, content, images_json, created_at
-                FROM chat_messages
-                WHERE session_id = ? AND (role = 'system' OR channel = ?)
-                ORDER BY id ASC
-                """,
-                (session_id, channel),
-            ).fetchall()
-        else:
-            rows = conn.execute(
-                """
-                SELECT id, session_id, role, channel, content, images_json, created_at
-                FROM chat_messages
-                WHERE session_id = ? AND role != 'system' AND channel = ?
-                ORDER BY id ASC
-                """,
-                (session_id, channel),
-            ).fetchall()
-        return [_format_chat_row(r) for r in rows]
+        rows = conn.execute(
+            f"SELECT id, session_id, role, channel, content, images_json, created_at "
+            f"FROM chat_messages WHERE session_id = ? AND {cond} ORDER BY id ASC",
+            (session_id, channel),
+        ).fetchall()
+        return [format_chat_row(r) for r in rows]
+
+
+def _insert_chat_msg(
+    conn: sqlite3.Connection,
+    session_id: int,
+    role: str,
+    channel: str,
+    content: str,
+    images: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    ts = now_iso()
+    clean_imgs = [str(x) for x in (images or []) if isinstance(x, str)]
+    cur = conn.execute(
+        "INSERT INTO chat_messages (session_id, role, channel, content, images_json, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        (session_id, role, channel, content, json.dumps(clean_imgs), ts),
+    )
+    return {
+        "id": cur.lastrowid,
+        "session_id": session_id,
+        "role": role,
+        "channel": channel,
+        "content": content,
+        "images": clean_imgs,
+        "created_at": ts,
+    }
 
 
 def add_chat_message(
@@ -359,23 +279,8 @@ def add_chat_message(
     content: str,
     images: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
-    ts = now_iso()
-    imgs_json = json.dumps(images or [])
     with get_db() as conn:
-        cur = conn.execute(
-            """
-            INSERT INTO chat_messages (session_id, role, channel, content, images_json, created_at)
-            VALUES (?, ?, ?, ?, ?, ?)
-            """,
-            (session_id, role, channel, content, imgs_json, ts),
-        )
-        msg_id = cur.lastrowid
-        row = conn.execute(
-            "SELECT id, session_id, role, channel, content, images_json, created_at "
-            "FROM chat_messages WHERE id = ?",
-            (msg_id,),
-        ).fetchone()
-        return _format_chat_row(row)
+        return _insert_chat_msg(conn, session_id, role, channel, content, images)
 
 
 def add_chat_turn_atomic(
@@ -386,9 +291,6 @@ def add_chat_turn_atomic(
     expected_session_created_at: str,
     user_images: Optional[List[str]] = None,
 ) -> Optional[Dict[str, Dict[str, Any]]]:
-    ts_user = now_iso()
-    ts_assistant = now_iso()
-    imgs_json = json.dumps(user_images or [])
     with get_db() as conn:
         row = conn.execute(
             "SELECT created_at FROM daily_sessions WHERE id = ?",
@@ -396,36 +298,9 @@ def add_chat_turn_atomic(
         ).fetchone()
         if not row or row["created_at"] != expected_session_created_at:
             return None
-
-        cur_u = conn.execute(
-            """
-            INSERT INTO chat_messages (session_id, role, channel, content, images_json, created_at)
-            VALUES (?, 'user', ?, ?, ?, ?)
-            """,
-            (session_id, channel, user_content, imgs_json, ts_user),
-        )
-        u_id = cur_u.lastrowid
-        cur_a = conn.execute(
-            """
-            INSERT INTO chat_messages (session_id, role, channel, content, images_json, created_at)
-            VALUES (?, 'assistant', ?, ?, '[]', ?)
-            """,
-            (session_id, channel, assistant_content, ts_assistant),
-        )
-        a_id = cur_a.lastrowid
-        u_row = conn.execute(
-            "SELECT id, session_id, role, channel, content, images_json, created_at "
-            "FROM chat_messages WHERE id = ?",
-            (u_id,),
-        ).fetchone()
-        a_row = conn.execute(
-            "SELECT id, session_id, role, channel, content, images_json, created_at "
-            "FROM chat_messages WHERE id = ?",
-            (a_id,),
-        ).fetchone()
         return {
-            "user_message": _format_chat_row(u_row),
-            "assistant_message": _format_chat_row(a_row),
+            "user_message": _insert_chat_msg(conn, session_id, "user", channel, user_content, user_images),
+            "assistant_message": _insert_chat_msg(conn, session_id, "assistant", channel, assistant_content),
         }
 
 

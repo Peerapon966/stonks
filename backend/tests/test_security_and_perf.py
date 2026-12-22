@@ -9,7 +9,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 import pytest
-from fastapi.testclient import TestClient
+from starlette.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -31,7 +31,7 @@ def sec_env(tmp_path, monkeypatch):
     monkeypatch.delenv("STONKS_ADMIN_PASSWORD", raising=False)
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     monkeypatch.delenv("OPENCODE_API_KEY", raising=False)
-    monkeypatch.delenv("OPENAI_COMPAT_API_KEY", raising=False)
+    monkeypatch.delenv("CUSTOM_AI_API_KEY", raising=False)
     monkeypatch.delenv("LINE_CHANNEL_SECRET", raising=False)
     rate_limiter._buckets.clear()
     db.init_db()

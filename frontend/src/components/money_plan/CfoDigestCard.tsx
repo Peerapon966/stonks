@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Bot, CalendarClock, ChevronDown, Loader2, Sparkles } from 'lucide-react';
+import { Bot, CalendarClock, Loader2, Sparkles } from '../icons';
 import {
   Currency,
   formatCompactThbMoney,
@@ -8,6 +8,7 @@ import {
   MoneyPlanDigestScheduleStatus,
 } from '../../api';
 import { MarkdownRenderer } from '../MarkdownRenderer';
+import { StyledSelect } from '../StyledSelect';
 
 interface CfoDigestCardProps {
   digests: MoneyPlanDigest[];
@@ -20,24 +21,12 @@ interface CfoDigestCardProps {
   onOpenScheduleSettings: () => void;
 }
 
-function digestBadge(type: string): { label: string; cls: string } {
-  if (type === 'weekly') {
-    return {
-      label: 'Weekly Calm Pulse',
-      cls: 'border-emerald-500/35 bg-emerald-500/15 text-emerald-300',
-    };
-  }
-  if (type === 'line_plan') {
-    return {
-      label: 'LINE !plan',
-      cls: 'border-sky-500/35 bg-sky-500/15 text-sky-300',
-    };
-  }
-  return {
-    label: 'CFO Plan Review',
-    cls: 'border-violet-500/35 bg-violet-500/15 text-violet-300',
-  };
-}
+const DIGEST_BADGES: Record<string, { label: string; cls: string }> = {
+  weekly: { label: 'Weekly Calm Pulse', cls: 'border-emerald-500/35 bg-emerald-500/15 text-emerald-300' },
+  line_plan: { label: 'LINE !plan', cls: 'border-sky-500/35 bg-sky-500/15 text-sky-300' },
+};
+const DEFAULT_BADGE = { label: 'CFO Plan Review', cls: 'border-violet-500/35 bg-violet-500/15 text-violet-300' };
+const getDigestBadge = (type: string) => DIGEST_BADGES[type] || DEFAULT_BADGE;
 
 export const CfoDigestCard: React.FC<CfoDigestCardProps> = ({
   digests,
@@ -49,26 +38,21 @@ export const CfoDigestCard: React.FC<CfoDigestCardProps> = ({
   onRunReview,
   onOpenScheduleSettings,
 }) => {
-  const [selectedId, setSelectedId] = useState<number | null>(
-    digests.length > 0 ? digests[0].id : null
-  );
+  const newestId = digests[0]?.id ?? null;
+  const [selectedId, setSelectedId] = useState<number | null>(newestId);
 
-  // Automatically focus newest digest whenever a fresh one arrives
   useEffect(() => {
-    if (digests.length > 0) {
-      setSelectedId(digests[0].id);
-    }
-  }, [digests.length > 0 ? digests[0].id : null]);
+    if (newestId !== null) setSelectedId(newestId);
+  }, [newestId]);
 
-  const activeDigest =
-    digests.find((d) => d.id === selectedId) || (digests.length > 0 ? digests[0] : null);
+  const activeDigest = digests.find((d) => d.id === selectedId) || digests[0] || null;
+  const activeBadge = activeDigest ? getDigestBadge(activeDigest.digest_type) : DEFAULT_BADGE;
 
   return (
-    <section className="rounded-2xl border border-slate-800/90 bg-slate-900/75 p-5 shadow-lg">
-      {/* Header Row */}
+    <section className="card p-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="row-w">
             <Bot className="h-4 w-4 text-emerald-400" />
             <h2 className="text-sm font-bold text-white">AI Personal CFO &amp; Weekly Pulse</h2>
             {weeklySchedule && (
@@ -76,7 +60,7 @@ export const CfoDigestCard: React.FC<CfoDigestCardProps> = ({
                 type="button"
                 onClick={onOpenScheduleSettings}
                 title="Configure Weekly Money Plan Digest schedule"
-                className="inline-flex items-center gap-1 rounded-full border border-slate-700/80 bg-slate-950/80 px-2.5 py-0.5 text-[11px] font-medium text-slate-300 hover:border-emerald-500/40 hover:text-emerald-300 transition"
+                className="inline-flex items-center gap-1 rounded-full border border-slate-700/80 bg-slate-950/80 px-2.5 py-0.5 t11 font-medium text-slate-300 hover:border-emerald-500/40 hover:text-emerald-300 transition"
               >
                 <CalendarClock className="h-3 w-3 text-emerald-400" />
                 <span>
@@ -89,7 +73,7 @@ export const CfoDigestCard: React.FC<CfoDigestCardProps> = ({
           </div>
           <p className="mt-0.5 text-xs text-slate-400">
             Calm once-a-week progress pulse + on-demand holistic audit (or send{' '}
-            <code className="rounded bg-slate-800 px-1 py-0.5 font-mono text-[11px] text-emerald-300">
+            <code className="rounded bg-slate-800 px-1 py-0.5 font-mono t11 text-emerald-300">
               !plan
             </code>{' '}
             on LINE)
@@ -100,83 +84,66 @@ export const CfoDigestCard: React.FC<CfoDigestCardProps> = ({
           type="button"
           disabled={isRunning}
           onClick={() => onRunReview()}
-          className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500/15 border border-emerald-500/40 px-3.5 py-2 text-xs font-bold text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-50 transition"
+          className="iflex rounded-xl bg-emerald-500/15 border border-emerald-500/40 px-3.5 py-2 text-xs font-bold text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-50 transition"
         >
-          {isRunning ? (
-            <>
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              <span>Running CFO Review...</span>
-            </>
-          ) : (
-            <>
-              <Sparkles className="h-3.5 w-3.5" />
-              <span>Run CFO Plan Review</span>
-            </>
-          )}
+          {isRunning ? <Loader2 className="ico-sm animate-spin" /> : <Sparkles className="ico-sm" />}
+          <span>{isRunning ? 'Running CFO Review...' : 'Run CFO Plan Review'}</span>
         </button>
       </div>
 
-      {/* Live Running Banner */}
       {isRunning && (
-        <div className="mt-4 flex items-center gap-2.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-xs text-emerald-200">
+        <div className="mt-4 row gap-2.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-xs text-emerald-200">
           <Loader2 className="h-4 w-4 animate-spin text-emerald-400 shrink-0" />
           <span>
-            Auditing your Total Net Worth, Emergency Runway, Next Month&apos;s DCA, and Thai Tax / PVD tradeoffs...
+            Auditing your Total Net Worth, Emergency Runway, Next Month&apos;s DCA, and Thai Tax /
+            PVD tradeoffs...
           </span>
         </div>
       )}
 
-      {/* Body */}
       {!activeDigest && !isRunning ? (
-        <div className="mt-4 rounded-xl border border-dashed border-slate-800 bg-slate-950/50 px-4 py-6 text-center text-xs text-slate-400">
-          No CFO digest generated yet. Your calm weekly pulse arrives automatically on schedule, or click{' '}
-          <strong className="text-slate-200">Run CFO Plan Review</strong> anytime for an on-demand wealth &amp; Thai tax/PVD audit.
+        <div className="mt-4 box-dashed bg-slate-950/50 px-4 py-6 text-center text-xs text-slate-400">
+          No CFO digest generated yet. Your calm weekly pulse arrives automatically on schedule, or
+          click <strong className="text-slate-200">Run CFO Plan Review</strong> anytime for an
+          on-demand wealth &amp; Thai tax/PVD audit.
         </div>
       ) : (
         activeDigest && (
           <div className="mt-4 rounded-xl border border-slate-800/90 bg-slate-950/70 p-4">
-            {/* Metadata & History Switcher */}
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 pb-3 mb-3">
-              <div className="flex flex-wrap items-center gap-2 text-xs">
-                <span
-                  className={`rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${
-                    digestBadge(activeDigest.digest_type).cls
-                  }`}
-                >
-                  {digestBadge(activeDigest.digest_type).label}
+            <div className="row-bw border-b border-slate-800/80 pb-3 mb-3">
+              <div className="row-w text-xs">
+                <span className={`rounded-full border px-2.5 py-0.5 t11 font-bold ${activeBadge.cls}`}>
+                  {activeBadge.label}
                 </span>
-                <span className="font-mono text-[11px] text-slate-400">
+                <span className="font-mono t11 text-slate-400">
                   {formatDateTimeInTz(activeDigest.created_at, userTimezone)}
                 </span>
                 <span className="text-slate-600">·</span>
-                <span className="font-mono text-[11px] text-slate-400">
+                <span className="font-mono t11 text-slate-400">
                   NW {formatCompactThbMoney(activeDigest.total_net_worth_thb, currency, fxRate)} (
                   {activeDigest.goal_progress_pct.toFixed(1)}%)
                 </span>
                 {activeDigest.sent_to_line && (
-                  <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-bold text-emerald-300">
+                  <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 t10 font-bold text-emerald-300">
                     Sent to LINE
                   </span>
                 )}
               </div>
 
               {digests.length > 1 && (
-                <div className="relative">
-                  <select
-                    aria-label="Select past CFO digest"
-                    value={activeDigest.id}
-                    onChange={(e) => setSelectedId(Number(e.target.value))}
-                    className="appearance-none cursor-pointer rounded-lg border border-slate-700 bg-slate-900 pl-2.5 pr-7 py-1 text-[11px] font-mono text-slate-200 focus:border-emerald-500 focus:outline-none"
-                  >
-                    {digests.map((d) => (
-                      <option key={d.id} value={d.id}>
-                        {formatDateTimeInTz(d.created_at, userTimezone)} ·{' '}
-                        {digestBadge(d.digest_type).label}
-                      </option>
-                    ))}
-                  </select>
-                  <ChevronDown className="pointer-events-none absolute right-2 top-1/2 h-3 w-3 -translate-y-1/2 text-slate-400" />
-                </div>
+                <StyledSelect
+                  aria-label="Select past CFO digest"
+                  chevronClassName="right-2 h-3 w-3 text-slate-400"
+                  value={activeDigest.id}
+                  onChange={(e) => setSelectedId(Number(e.target.value))}
+                  className="cursor-pointer btn-dark pl-2.5 pr-7 py-1 t11 font-mono text-slate-200 focus:border-emerald-500 focus:outline-none"
+                >
+                  {digests.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {formatDateTimeInTz(d.created_at, userTimezone)} · {getDigestBadge(d.digest_type).label}
+                    </option>
+                  ))}
+                </StyledSelect>
               )}
             </div>
 
@@ -185,7 +152,7 @@ export const CfoDigestCard: React.FC<CfoDigestCardProps> = ({
               className="text-xs sm:text-sm text-slate-200 leading-relaxed"
             />
 
-            <div className="mt-3 pt-2 border-t border-slate-800/60 flex items-center justify-between text-[11px] text-slate-500">
+            <div className="mt-3 pt-2 border-t border-slate-800/60 flex items-center justify-between t11 text-slate-500">
               <span>Model: {activeDigest.model_used}</span>
               <span>Decision-support insight — verify tax rules before filing</span>
             </div>

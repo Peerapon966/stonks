@@ -2,7 +2,7 @@ import { HoldingItem, StrategyTag } from '../types';
 
 export const VALID_TICKER_RE = /^[A-Z0-9][A-Z0-9.\-]{0,14}$/;
 
-export interface ClientValidationParams {
+export interface TransactionValidationParams {
   formMode: 'stock' | 'cash';
   cashEvent: 'DEPOSIT' | 'WITHDRAW' | 'DIVIDEND';
   cashAmount: string;
@@ -12,160 +12,94 @@ export interface ClientValidationParams {
   txShares: string;
   txPrice: string;
   txFee: string;
+  txStrategyTag: StrategyTag | '';
+  serverError: string | null;
+}
+
+export interface TransactionValidationResult {
+  inlineError: string | null;
+  isValid: boolean;
+  disabledReason: string;
 }
 
 /**
- * Returns an immediate inline error message only when a non-empty field has
- * explicitly invalid input (e.g. negative number, invalid ticker characters,
- * unowned stock on SELL, or share quantity exceeding owned shares).
- * Empty or intermediate '0' values (while typing '0.75') return null so we
- * don't flash red banners mid-typing while still keeping the submit button disabled.
+ * Single-pass validator:
+ * - `inlineError` surfaces only explicit invalid non-empty inputs (so mid-typing '0' won't flash red).
+ * - `isValid` & `disabledReason` govern submit button readiness.
  */
-export function getClientValidationError(params: ClientValidationParams): string | null {
-  const {
-    formMode,
-    cashEvent,
-    cashAmount,
-    stockSide,
-    txTicker,
-    matchedHolding,
-    txShares,
-    txPrice,
-    txFee,
-  } = params;
+export function validateTransactionForm(
+  p: TransactionValidationParams
+): TransactionValidationResult {
+  let inlineError: string | null = null;
+  let disabledReason = '';
+  const cleanTicker = p.txTicker.trim().toUpperCase();
 
-  if (formMode === 'cash') {
-    if (cashAmount.trim() !== '') {
-      const amt = Number(cashAmount);
-      if (!Number.isFinite(amt) || amt < 0) return 'Amount cannot be negative.';
+  const fail = (reason: string, inline?: string) => {
+    if (inline && !inlineError) inlineError = inline;
+    if (!disabledReason) disabledReason = reason;
+  };
+
+  if (p.formMode === 'cash') {
+    const amt = Number(p.cashAmount);
+    if (p.cashAmount.trim() === '') {
+      fail('Enter an amount in USD');
+    } else if (!Number.isFinite(amt) || amt < 0) {
+      fail('Amount must be greater than $0', 'Amount cannot be negative.');
+    } else if (amt <= 0) {
+      fail('Amount must be greater than $0');
     }
-    if (cashEvent === 'DIVIDEND' && txTicker.trim() !== '') {
-      const cleanDiv = txTicker.trim().toUpperCase();
-      if (cleanDiv !== 'CASH' && !VALID_TICKER_RE.test(cleanDiv)) {
-        return `Invalid dividend ticker symbol "${cleanDiv}".`;
+
+    if (p.cashEvent === 'DIVIDEND' && cleanTicker && cleanTicker !== 'CASH' && !VALID_TICKER_RE.test(cleanTicker)) {
+      fail('Invalid dividend ticker symbol', `Invalid dividend ticker symbol "${cleanTicker}".`);
+    }
+  } else {
+    if (!cleanTicker) {
+      fail(p.stockSide === 'SELL' ? 'Select an owned stock to sell' : 'Enter a valid stock ticker');
+    } else if (!VALID_TICKER_RE.test(cleanTicker)) {
+      fail('Enter a valid stock ticker', `Invalid ticker symbol "${cleanTicker}".`);
+    } else if (p.stockSide === 'SELL' && !p.matchedHolding) {
+      fail(
+        `You don't own ${cleanTicker}`,
+        `You don't own ${cleanTicker}. Pick one of your current holdings to sell.`
+      );
+    }
+
+    const numShares = Number(p.txShares);
+    if (p.txShares.trim() === '') {
+      fail('Enter share quantity');
+    } else if (!Number.isFinite(numShares) || numShares < 0) {
+      fail('Shares must be greater than 0', 'Shares cannot be negative.');
+    } else if (numShares <= 0) {
+      fail('Shares must be greater than 0');
+    } else if (p.stockSide === 'SELL' && p.matchedHolding && numShares > p.matchedHolding.shares + 1e-8) {
+      fail(
+        `Max sellable shares: ${p.matchedHolding.shares}`,
+        `Cannot sell ${numShares} shares — you only hold ${p.matchedHolding.shares} shares of ${p.matchedHolding.ticker}.`
+      );
+    }
+
+    const numPrice = Number(p.txPrice);
+    if (p.txPrice.trim() === '') {
+      fail('Enter execution price (USD)');
+    } else if (!Number.isFinite(numPrice) || numPrice < 0) {
+      fail('Price must be greater than $0', 'Price cannot be negative.');
+    } else if (numPrice <= 0) {
+      fail('Price must be greater than $0');
+    }
+
+    if (p.txFee.trim() !== '') {
+      const numFee = Number(p.txFee);
+      if (!Number.isFinite(numFee) || numFee < 0) {
+        fail('Fee cannot be negative', 'Transaction fee cannot be negative.');
       }
     }
-    return null;
-  }
 
-  const clean = txTicker.trim().toUpperCase();
-  if (clean) {
-    if (!VALID_TICKER_RE.test(clean)) return `Invalid ticker symbol "${clean}".`;
-    if (stockSide === 'SELL' && !matchedHolding) {
-      return `You don't own ${clean}. Pick one of your current holdings to sell.`;
+    if (p.stockSide === 'BUY' && !p.txStrategyTag) {
+      fail('Select a Holding Strategy Tag (Core, Satellite, or Trade)');
     }
   }
-  if (txShares.trim() !== '') {
-    const numShares = Number(txShares);
-    if (!Number.isFinite(numShares) || numShares < 0) return 'Shares cannot be negative.';
-    if (stockSide === 'SELL' && matchedHolding && numShares > matchedHolding.shares + 1e-8) {
-      return `Cannot sell ${numShares} shares — you only hold ${matchedHolding.shares} shares of ${matchedHolding.ticker}.`;
-    }
-  }
-  if (txPrice.trim() !== '') {
-    const numPrice = Number(txPrice);
-    if (!Number.isFinite(numPrice) || numPrice < 0) return 'Price cannot be negative.';
-  }
-  if (txFee.trim() !== '') {
-    const numFee = Number(txFee);
-    if (!Number.isFinite(numFee) || numFee < 0) return 'Transaction fee cannot be negative.';
-  }
-  return null;
-}
 
-export function validateStockOrderForm(params: {
-  txTicker: string;
-  stockSide: 'BUY' | 'SELL';
-  matchedHolding: HoldingItem | null;
-  txShares: string;
-  txPrice: string;
-  txFee: string;
-  txStrategyTag: StrategyTag | '';
-  activeError: string | null;
-}): { isValid: boolean; disabledReason: string } {
-  const {
-    txTicker,
-    stockSide,
-    matchedHolding,
-    txShares,
-    txPrice,
-    txFee,
-    txStrategyTag,
-    activeError,
-  } = params;
-
-  const cleanTicker = txTicker.trim().toUpperCase();
-  if (!cleanTicker || !VALID_TICKER_RE.test(cleanTicker)) {
-    return {
-      isValid: false,
-      disabledReason:
-        stockSide === 'SELL' ? 'Select an owned stock to sell' : 'Enter a valid stock ticker',
-    };
-  }
-  if (stockSide === 'SELL' && !matchedHolding) {
-    return { isValid: false, disabledReason: `You don't own ${cleanTicker}` };
-  }
-  if (txShares.trim() === '') {
-    return { isValid: false, disabledReason: 'Enter share quantity' };
-  }
-  const numShares = Number(txShares);
-  if (!Number.isFinite(numShares) || numShares <= 0) {
-    return { isValid: false, disabledReason: 'Shares must be greater than 0' };
-  }
-  if (stockSide === 'SELL' && matchedHolding && numShares > matchedHolding.shares + 1e-8) {
-    return {
-      isValid: false,
-      disabledReason: `Max sellable shares: ${matchedHolding.shares}`,
-    };
-  }
-  if (txPrice.trim() === '') {
-    return { isValid: false, disabledReason: 'Enter execution price (USD)' };
-  }
-  const numPrice = Number(txPrice);
-  if (!Number.isFinite(numPrice) || numPrice <= 0) {
-    return { isValid: false, disabledReason: 'Price must be greater than $0' };
-  }
-  if (txFee.trim() !== '') {
-    const numFee = Number(txFee);
-    if (!Number.isFinite(numFee) || numFee < 0) {
-      return { isValid: false, disabledReason: 'Fee cannot be negative' };
-    }
-  }
-  if (stockSide === 'BUY' && !txStrategyTag) {
-    return {
-      isValid: false,
-      disabledReason: 'Select a Holding Strategy Tag (Core, Satellite, or Trade)',
-    };
-  }
-  if (activeError) {
-    return { isValid: false, disabledReason: activeError };
-  }
-  return { isValid: true, disabledReason: '' };
-}
-
-export function validateCashEventForm(params: {
-  cashAmount: string;
-  cashEvent: 'DEPOSIT' | 'WITHDRAW' | 'DIVIDEND';
-  txTicker: string;
-  activeError: string | null;
-}): { isValid: boolean; disabledReason: string } {
-  const { cashAmount, cashEvent, txTicker, activeError } = params;
-
-  if (cashAmount.trim() === '') {
-    return { isValid: false, disabledReason: 'Enter an amount in USD' };
-  }
-  const amt = Number(cashAmount);
-  if (!Number.isFinite(amt) || amt <= 0) {
-    return { isValid: false, disabledReason: 'Amount must be greater than $0' };
-  }
-  if (cashEvent === 'DIVIDEND' && txTicker.trim() !== '') {
-    const cleanDiv = txTicker.trim().toUpperCase();
-    if (cleanDiv !== 'CASH' && !VALID_TICKER_RE.test(cleanDiv)) {
-      return { isValid: false, disabledReason: 'Invalid dividend ticker symbol' };
-    }
-  }
-  if (activeError) {
-    return { isValid: false, disabledReason: activeError };
-  }
-  return { isValid: true, disabledReason: '' };
+  const activeError = inlineError || p.serverError;
+  if (!disabledReason && activeError) disabledReason = activeError;
+  return { inlineError, isValid: !disabledReason, disabledReason };
 }

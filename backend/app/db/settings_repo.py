@@ -4,10 +4,11 @@ import re
 import sqlite3
 from typing import Any, Dict, Optional
 
-from app.db.connection import get_db, get_env_var
+from app.db.connection import get_db, get_env_var, upsert_setting
 from app.db.constants import (
     DEFAULT_SETTINGS,
     VALID_AI_PROVIDERS,
+    normalize_base_url as _normalize_base_url,
     normalize_market_schedules,
 )
 
@@ -55,13 +56,6 @@ def _infer_historical_provider_models(conn: sqlite3.Connection) -> Dict[str, str
 def _normalize_ai_provider(raw: Any) -> str:
     val = str(raw or "openrouter").strip().lower()
     return val if val in VALID_AI_PROVIDERS else "openrouter"
-
-
-def _normalize_base_url(raw: Any) -> str:
-    val = str(raw or "").strip().rstrip("/")
-    if val.endswith("/chat/completions"):
-        val = val[: -len("/chat/completions")].rstrip("/")
-    return val
 
 
 def _normalize_provider_keys(raw: Any, legacy_key: str, provider: str) -> Dict[str, str]:
@@ -164,40 +158,30 @@ def _read_settings_on_conn(
     result["schedule_minutes_before_open"] = us_sched["offset_minutes"]
     result["schedule_enabled"] = us_sched["enabled"]
 
-    openrouter_env_key = get_env_var("OPENROUTER_API_KEY")
-    opencode_env_key = get_env_var("OPENCODE_API_KEY")
-    custom_env_key = get_env_var("OPENAI_COMPAT_API_KEY")
-
+    env_keys = {
+        "openrouter": get_env_var("OPENROUTER_API_KEY"),
+        "opencode": get_env_var("OPENCODE_API_KEY"),
+        "custom": get_env_var("CUSTOM_AI_API_KEY"),
+    }
     key_status = {
-        "openrouter": {
-            "active": bool(provider_keys["openrouter"] or openrouter_env_key),
-            "has_saved_override": bool(provider_keys["openrouter"]),
-            "has_server_key": bool(openrouter_env_key),
-        },
-        "opencode": {
-            "active": bool(provider_keys["opencode"] or opencode_env_key),
-            "has_saved_override": bool(provider_keys["opencode"]),
-            "has_server_key": bool(opencode_env_key),
-        },
-        "custom": {
-            "active": bool(provider_keys["custom"] or custom_env_key),
-            "has_saved_override": bool(provider_keys["custom"]),
-            "has_server_key": bool(custom_env_key),
-        },
+        p: {
+            "active": bool(provider_keys[p] or env_keys[p]),
+            "has_saved_override": bool(provider_keys[p]),
+            "has_server_key": bool(env_keys[p]),
+        }
+        for p in VALID_AI_PROVIDERS
     }
 
     if provider == "custom":
         # Never fall back to OPENROUTER_API_KEY for arbitrary custom endpoints (SSRF secret leak guard)
-        provider_ready = bool(
-            result["ai_custom_base_url"] and (provider_keys["custom"] or custom_env_key)
-        )
+        provider_ready = bool(result["ai_custom_base_url"] and key_status["custom"]["active"])
     else:
         provider_ready = key_status[provider]["active"]
 
     if include_raw_secrets:
-        result["openrouter_api_key"] = openrouter_env_key
-        result["opencode_api_key"] = opencode_env_key
-        result["openai_compat_api_key"] = custom_env_key
+        result["openrouter_api_key"] = env_keys["openrouter"]
+        result["opencode_api_key"] = env_keys["opencode"]
+        result["custom_ai_api_key"] = env_keys["custom"]
         result["ai_provider_keys"] = provider_keys
         result["ai_custom_api_key"] = provider_keys[provider]
         result["finnhub_api_key"] = get_env_var("FINNHUB_API_KEY")
@@ -206,8 +190,8 @@ def _read_settings_on_conn(
         result.pop("ai_provider_keys", None)
         result["ai_provider_key_status"] = key_status
         result["ai_custom_api_key_set"] = key_status[provider]["has_saved_override"]
-        result["openrouter_server_ready"] = bool(openrouter_env_key)
-        result["opencode_server_ready"] = bool(opencode_env_key)
+        result["openrouter_server_ready"] = bool(env_keys["openrouter"])
+        result["opencode_server_ready"] = bool(env_keys["opencode"])
         result["ai_server_ready"] = provider_ready
 
     return result
@@ -277,18 +261,11 @@ def update_settings(updates: Dict[str, Any]) -> Dict[str, Any]:
                 provider_keys[target_provider] = cleaned_key
                 keys_dirty = True
 
-        def _upsert(k: str, val: Any) -> None:
-            conn.execute(
-                "INSERT INTO settings (key, value_json) VALUES (?, ?) "
-                "ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
-                (k, json.dumps(val)),
-            )
-
         if models_dirty:
-            _upsert("ai_provider_models", provider_models)
+            upsert_setting(conn, "ai_provider_models", provider_models)
         if keys_dirty:
-            _upsert("ai_provider_keys", provider_keys)
-            _upsert("ai_custom_api_key", "")
+            upsert_setting(conn, "ai_provider_keys", provider_keys)
+            upsert_setting(conn, "ai_custom_api_key", "")
 
         for k, v in updates.items():
             if k in DEFAULT_SETTINGS:
@@ -304,5 +281,5 @@ def update_settings(updates: Dict[str, Any]) -> Dict[str, Any]:
                     v = str(v or "beginner").strip().lower()
                     if v not in ("beginner", "intermediate", "pro"):
                         v = "beginner"
-                _upsert(k, v)
+                upsert_setting(conn, k, v)
         return _read_settings_on_conn(conn, include_raw_secrets=True)

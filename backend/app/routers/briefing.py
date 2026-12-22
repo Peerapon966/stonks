@@ -1,27 +1,22 @@
 from typing import Any, Dict
 
-from fastapi import APIRouter, Depends, HTTPException, Query
-
 from app.database import (
     get_latest_session,
     get_session_by_id,
     list_recent_sessions,
     search_sessions_and_chats,
 )
+from app.http import HTTPException, Request, Router, path_int, q_bool, q_str
 from app.routers.auth import require_auth
 from app.scheduler import get_scheduler_status
 from app.services.concurrency import BriefingInProgressError
 from app.services.pipeline import get_current_us_trading_date, run_daily_briefing_pipeline
 
-router = APIRouter(
-    prefix="/api/briefing",
-    tags=["briefing"],
-    dependencies=[Depends(require_auth)],
-)
+router = Router(prefix="/api/briefing", auth_dep=require_auth)
 
 
 @router.get("/latest")
-async def get_latest_briefing_endpoint() -> Dict[str, Any]:
+async def get_latest_briefing_endpoint(_request: Request) -> Dict[str, Any]:
     latest = get_latest_session(channel="web")
     recent = list_recent_sessions(days=7)
     return {
@@ -33,14 +28,15 @@ async def get_latest_briefing_endpoint() -> Dict[str, Any]:
 
 
 @router.get("/sessions")
-async def list_sessions_endpoint() -> Dict[str, Any]:
+async def list_sessions_endpoint(_request: Request) -> Dict[str, Any]:
     return {
         "sessions": list_recent_sessions(days=7),
     }
 
 
 @router.get("/sessions/{session_id}")
-async def get_session_endpoint(session_id: int) -> Dict[str, Any]:
+async def get_session_endpoint(request: Request) -> Dict[str, Any]:
+    session_id = path_int(request, "session_id")
     session = get_session_by_id(session_id, channel="web")
     if not session:
         raise HTTPException(
@@ -50,9 +46,8 @@ async def get_session_endpoint(session_id: int) -> Dict[str, Any]:
 
 
 @router.get("/search")
-async def search_briefing_and_chats_endpoint(
-    q: str = Query(..., min_length=1, max_length=200, description="Search query across 7-day advice and Web chat")
-) -> Dict[str, Any]:
+async def search_briefing_and_chats_endpoint(request: Request) -> Dict[str, Any]:
+    q = q_str(request, "q", required=True, min_len=1, max_len=200)
     return {
         "query": q,
         "results": search_sessions_and_chats(q),
@@ -60,14 +55,9 @@ async def search_briefing_and_chats_endpoint(
 
 
 @router.post("/run")
-async def run_briefing_now_endpoint(
-    send_notification: bool = Query(
-        True, description="Also push digest to enabled notification plugins (LINE)"
-    ),
-    refresh_news: bool = Query(
-        False, description="Refresh & AI-summarize news first before generating the briefing"
-    ),
-) -> Dict[str, Any]:
+async def run_briefing_now_endpoint(request: Request) -> Dict[str, Any]:
+    send_notification = q_bool(request, "send_notification", default=True)
+    refresh_news = q_bool(request, "refresh_news", default=False)
     try:
         result = await run_daily_briefing_pipeline(
             send_notification=send_notification,

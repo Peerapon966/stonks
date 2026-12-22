@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, ChevronDown, Loader2 } from 'lucide-react';
+import { Check, ChevronDown, Loader2 } from './icons';
 import {
   api,
   HoldingItem,
@@ -17,11 +17,6 @@ interface StrategyQuickPickerProps {
   onError?: (message: string) => void;
 }
 
-interface MenuCoords {
-  top: number;
-  left: number;
-}
-
 const MENU_WIDTH = 188;
 const MENU_ESTIMATED_HEIGHT = 152;
 
@@ -33,84 +28,49 @@ export const StrategyQuickPicker: React.FC<StrategyQuickPickerProps> = ({
 }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
-  const [coords, setCoords] = useState<MenuCoords>({ top: 0, left: 0 });
+  const [coords, setCoords] = useState({ top: 0, left: 0 });
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
 
-  const currentTag = isValidStrategyTag(holding.strategy_tag)
-    ? holding.strategy_tag
-    : null;
+  const currentTag = isValidStrategyTag(holding.strategy_tag) ? holding.strategy_tag : null;
   const currentMeta = currentTag ? STRATEGY_TAG_META[currentTag] : null;
 
   const updateCoords = useCallback(() => {
-    const el = triggerRef.current;
-    if (!el) return;
-    const rect = el.getBoundingClientRect();
-    const spaceBelow = window.innerHeight - rect.bottom;
+    const rect = triggerRef.current?.getBoundingClientRect();
+    if (!rect) return;
     const openUpward =
-      spaceBelow < MENU_ESTIMATED_HEIGHT && rect.top > MENU_ESTIMATED_HEIGHT;
-    const top = openUpward
-      ? Math.max(8, rect.top - MENU_ESTIMATED_HEIGHT - 4)
-      : rect.bottom + 4;
-    const left = Math.max(
-      8,
-      Math.min(rect.left, window.innerWidth - MENU_WIDTH - 12)
-    );
-    setCoords({ top, left });
+      window.innerHeight - rect.bottom < MENU_ESTIMATED_HEIGHT && rect.top > MENU_ESTIMATED_HEIGHT;
+    setCoords({
+      top: openUpward ? Math.max(8, rect.top - MENU_ESTIMATED_HEIGHT - 4) : rect.bottom + 4,
+      left: Math.max(8, Math.min(rect.left, window.innerWidth - MENU_WIDTH - 12)),
+    });
   }, []);
-
-  const toggleOpen = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    if (isSaving) return;
-    if (!isOpen) {
-      updateCoords();
-      setIsOpen(true);
-    } else {
-      setIsOpen(false);
-    }
-  };
 
   useEffect(() => {
     if (!isOpen) return;
-
-    const handleMouseDown = (e: MouseEvent) => {
-      const target = e.target as Node;
-      if (
-        triggerRef.current?.contains(target) ||
-        menuRef.current?.contains(target)
-      ) {
-        return;
-      }
-      setIsOpen(false);
+    const close = () => setIsOpen(false);
+    const onMouseDown = (e: MouseEvent) => {
+      const t = e.target as Node;
+      if (!triggerRef.current?.contains(t) && !menuRef.current?.contains(t)) close();
     };
-
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setIsOpen(false);
-      }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') close();
     };
-
-    const handleViewportChange = () => {
-      setIsOpen(false);
-    };
-
-    document.addEventListener('mousedown', handleMouseDown);
-    document.addEventListener('keydown', handleKeyDown);
-    window.addEventListener('scroll', handleViewportChange, true);
-    window.addEventListener('resize', handleViewportChange);
-
+    document.addEventListener('mousedown', onMouseDown);
+    document.addEventListener('keydown', onKeyDown);
+    window.addEventListener('scroll', close, true);
+    window.addEventListener('resize', close);
     return () => {
-      document.removeEventListener('mousedown', handleMouseDown);
-      document.removeEventListener('keydown', handleKeyDown);
-      window.removeEventListener('scroll', handleViewportChange, true);
-      window.removeEventListener('resize', handleViewportChange);
+      document.removeEventListener('mousedown', onMouseDown);
+      document.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('scroll', close, true);
+      window.removeEventListener('resize', close);
     };
   }, [isOpen]);
 
   const handleSelectTag = async (nextTag: StrategyTag) => {
     setIsOpen(false);
     if (nextTag === currentTag) return;
-
     setIsSaving(true);
     try {
       await api.overrideHolding(holding.ticker, {
@@ -121,11 +81,9 @@ export const StrategyQuickPicker: React.FC<StrategyQuickPickerProps> = ({
       });
       await onUpdated();
     } catch (err: unknown) {
-      const msg =
-        err instanceof Error
-          ? err.message
-          : `Failed to switch ${holding.ticker} strategy.`;
-      onError?.(msg);
+      onError?.(
+        err instanceof Error ? err.message : `Failed to switch ${holding.ticker} strategy.`
+      );
     } finally {
       setIsSaving(false);
     }
@@ -137,7 +95,12 @@ export const StrategyQuickPicker: React.FC<StrategyQuickPickerProps> = ({
         ref={triggerRef}
         type="button"
         disabled={isSaving}
-        onClick={toggleOpen}
+        onClick={(e) => {
+          e.stopPropagation();
+          if (isSaving) return;
+          if (!isOpen) updateCoords();
+          setIsOpen((v) => !v);
+        }}
         title={
           currentMeta
             ? `${currentMeta.label} (${currentMeta.horizon}) — click to switch strategy`
@@ -159,22 +122,14 @@ export const StrategyQuickPicker: React.FC<StrategyQuickPickerProps> = ({
       >
         {isSaving ? (
           <Loader2 className="h-3 w-3 animate-spin shrink-0" />
-        ) : (
-          !compact && (
-            <span
-              className={`h-1.5 w-1.5 rounded-full shrink-0 ${
-                currentMeta ? currentMeta.dotClass : 'bg-rose-400'
-              }`}
-            />
-          )
-        )}
+        ) : !compact ? (
+          <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${currentMeta ? currentMeta.dotClass : 'bg-rose-400'}`} />
+        ) : null}
         <span>{currentMeta ? currentMeta.label : 'Required'}</span>
         <ChevronDown
           className={`h-3 w-3 shrink-0 transition-transform ${
-            compact
-              ? 'opacity-60 group-hover:opacity-100'
-              : 'opacity-70 group-hover:opacity-100'
-          } ${isOpen ? 'rotate-180 opacity-100' : ''}`}
+            compact ? 'opacity-60' : 'opacity-70'
+          } group-hover:opacity-100 ${isOpen ? 'rotate-180 opacity-100' : ''}`}
         />
       </button>
 
@@ -184,15 +139,10 @@ export const StrategyQuickPicker: React.FC<StrategyQuickPickerProps> = ({
             ref={menuRef}
             role="listbox"
             aria-label={`Switch ${holding.ticker} strategy`}
-            style={{
-              position: 'fixed',
-              top: `${coords.top}px`,
-              left: `${coords.left}px`,
-              width: `${MENU_WIDTH}px`,
-            }}
+            style={{ position: 'fixed', top: `${coords.top}px`, left: `${coords.left}px`, width: `${MENU_WIDTH}px` }}
             className="z-50 rounded-xl border border-slate-700/90 bg-slate-900/98 p-1.5 shadow-2xl backdrop-blur-md"
           >
-            <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+            <div className="px-2 py-1 t10 font-bold kicker">
               {holding.ticker} Strategy
             </div>
             <div className="space-y-0.5">
@@ -212,22 +162,14 @@ export const StrategyQuickPicker: React.FC<StrategyQuickPickerProps> = ({
                         : 'text-slate-300 hover:bg-slate-800/60 hover:text-white'
                     }`}
                   >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span
-                        className={`h-2 w-2 rounded-full shrink-0 ${meta.dotClass}`}
-                      />
+                    <div className="row min-w-0">
+                      <span className={`h-2 w-2 rounded-full shrink-0 ${meta.dotClass}`} />
                       <div className="leading-tight">
-                        <div className={selected ? meta.textClass : ''}>
-                          {meta.label}
-                        </div>
-                        <div className="text-[10px] font-normal text-slate-500">
-                          {meta.horizon}
-                        </div>
+                        <div className={selected ? meta.textClass : ''}>{meta.label}</div>
+                        <div className="t10 font-normal text-slate-500">{meta.horizon}</div>
                       </div>
                     </div>
-                    {selected && (
-                      <Check className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
-                    )}
+                    {selected && <Check className="ico-sm shrink-0 text-emerald-400" />}
                   </button>
                 );
               })}

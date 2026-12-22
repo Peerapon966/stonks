@@ -19,7 +19,6 @@ services:
     build: .
     container_name: stonks
     restart: unless-stopped
-    network_mode: service:tailscale
     depends_on:
       - tailscale
     volumes:

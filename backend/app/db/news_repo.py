@@ -1,7 +1,7 @@
 import json
 from typing import Any, Dict, List, Optional
 
-from app.db.connection import get_db, now_iso
+from app.db.connection import get_db, now_iso, upsert_row
 from app.db.ledger_repo import list_holdings
 from app.services.security import is_safe_http_url
 
@@ -67,31 +67,20 @@ def save_news_snapshots(
             sentiment = str(item.get("sentiment") or "NEUTRAL").strip().upper()
             takeaway = str(item.get("key_takeaway") or "").strip()
 
-            conn.execute(
-                """
-                INSERT INTO ticker_news_snapshots (
-                    ticker, sentiment, summary_bullets_json, key_takeaway,
-                    references_json, raw_articles_json, model_used, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(ticker) DO UPDATE SET
-                    sentiment = excluded.sentiment,
-                    summary_bullets_json = excluded.summary_bullets_json,
-                    key_takeaway = excluded.key_takeaway,
-                    references_json = excluded.references_json,
-                    raw_articles_json = excluded.raw_articles_json,
-                    model_used = excluded.model_used,
-                    updated_at = excluded.updated_at
-                """,
-                (
-                    sym,
-                    sentiment,
-                    json.dumps(bullets),
-                    takeaway,
-                    json.dumps(refs),
-                    json.dumps(raw_arts),
-                    model_used,
-                    ts,
-                ),
+            upsert_row(
+                conn,
+                "ticker_news_snapshots",
+                "ticker",
+                {
+                    "ticker": sym,
+                    "sentiment": sentiment,
+                    "summary_bullets_json": json.dumps(bullets),
+                    "key_takeaway": takeaway,
+                    "references_json": json.dumps(refs),
+                    "raw_articles_json": json.dumps(raw_arts),
+                    "model_used": model_used,
+                    "updated_at": ts,
+                },
             )
 
     return get_news_snapshots(tickers=clean_active, include_raw_articles=False)

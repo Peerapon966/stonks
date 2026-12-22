@@ -1,14 +1,39 @@
 import { defineConfig } from 'vite'
-import react from '@vitejs/plugin-react'
 
 export default defineConfig({
-  plugins: [react()],
+  resolve: {
+    alias: [
+      { find: 'react-dom/client', replacement: 'preact/compat/client' },
+      { find: 'react-dom/test-utils', replacement: 'preact/test-utils' },
+      { find: 'react-dom', replacement: 'preact/compat' },
+      { find: 'react/jsx-runtime', replacement: 'preact/jsx-runtime' },
+      { find: 'react/jsx-dev-runtime', replacement: 'preact/jsx-dev-runtime' },
+      { find: 'react', replacement: 'preact/compat' },
+    ],
+  },
+  esbuild: {
+    jsx: 'automatic',
+    jsxImportSource: 'preact',
+    legalComments: 'none',
+    drop: ['console'],
+  },
   build: {
     rollupOptions: {
       output: {
-        manualChunks: {
-          'vendor-react': ['react', 'react-dom'],
-          'vendor-icons': ['lucide-react'],
+        manualChunks(id) {
+          if (id.includes('node_modules/preact')) return 'vendor-preact'
+          if (
+            id.includes('/src/components/ui.tsx') ||
+            id.includes('/src/components/icons.tsx') ||
+            id.includes('/src/components/FilterControls.tsx') ||
+            id.includes('/src/components/PaginationBar.tsx') ||
+            id.includes('/src/components/StyledSelect.tsx') ||
+            id.includes('/src/components/TickerAutocompleteInput.tsx') ||
+            id.includes('/src/hooks/useCommon.ts') ||
+            id.includes('/src/types.ts')
+          ) {
+            return 'ui'
+          }
         },
       },
     },

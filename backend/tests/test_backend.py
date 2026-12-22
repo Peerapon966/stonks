@@ -12,7 +12,7 @@ os.environ["STONKS_DATA_DIR"] = _tmp_dir
 os.environ.pop("STONKS_ADMIN_PASSWORD", None)
 os.environ.pop("OPENROUTER_API_KEY", None)
 
-from fastapi.testclient import TestClient
+from starlette.testclient import TestClient
 
 import app.database as _db_mod
 
@@ -1501,34 +1501,23 @@ def test_live_sse_events_snapshot_and_broadcast_sync():
         reset_chat=True,
     )
 
-    # 1. Verify GET /api/events?once=true emits immediate snapshot (idle + active briefing)
+    # 1. Verify primary /api/ws WebSocket stream emits immediate snapshot (idle + active briefing),
+    #    ping/pong, portfolio_updated, settings_updated, and briefing_status frames in real time!
     with TestClient(app) as client:
-        r_idle = client.get("/api/events?once=true")
-        assert r_idle.status_code == 200
-        assert "text/event-stream" in r_idle.headers.get("content-type", "")
-        idle_lines = [ln for ln in r_idle.text.splitlines() if ln.startswith("data:")]
-        assert len(idle_lines) == 1
-        snap_idle = json.loads(idle_lines[0][5:].strip())
-        assert snap_idle["type"] == "snapshot"
-        assert snap_idle["briefing"]["running"] is False
-
         set_active_briefing_state("2026-11-30", refresh_news=True, source="cron")
         try:
-            r_busy = client.get("/api/events?once=true")
-            snap_busy = json.loads(
-                [ln for ln in r_busy.text.splitlines() if ln.startswith("data:")][0][5:].strip()
-            )
-            assert snap_busy["briefing"] == {
-                "running": True,
-                "trading_date": "2026-11-30",
-                "refresh_news": True,
-                "source": "cron",
-            }
+            with client.websocket_connect("/api/ws") as ws_busy:
+                snap_busy = ws_busy.receive_json()
+                assert snap_busy["type"] == "snapshot"
+                assert snap_busy["briefing"] == {
+                    "running": True,
+                    "trading_date": "2026-11-30",
+                    "refresh_news": True,
+                    "source": "cron",
+                }
         finally:
             set_active_briefing_state(None)
 
-        # 1b. Verify primary /api/ws WebSocket stream delivers unbuffered snapshot, ping/pong,
-        #     portfolio_updated, settings_updated, and briefing_status frames in real time!
         with client.websocket_connect("/api/ws") as ws:
             ws_snap = ws.receive_json()
             assert ws_snap["type"] == "snapshot"

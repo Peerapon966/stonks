@@ -4,7 +4,7 @@ import re
 from typing import Any, Dict, List, Optional
 from zoneinfo import ZoneInfo
 
-from app.db.connection import get_db, now_iso
+from app.db.connection import get_db, insert_row, now_iso
 from app.db.constants import (
     BUCKET_ALLOWED_ASSET_TYPES,
     DEFAULT_BUCKET_ASSET_TYPE,
@@ -61,6 +61,71 @@ def _resolve_tx_date(raw_date: Optional[str]) -> str:
     return datetime.now(BKK_TZ).strftime("%Y-%m-%d")
 
 
+def insert_wealth_tx(
+    conn: Any,
+    acc: Any,
+    *,
+    event_type: str,
+    amount: float,
+    resulting_balance: float,
+    resulting_cost_basis: float,
+    tx_date: str,
+    created_at: str,
+    notes: str = "",
+    realized_pnl: float = 0.0,
+    valuation_delta: float = 0.0,
+    prev_balance: float = 0.0,
+    prev_cost_basis: float = 0.0,
+    prev_realized_pnl: float = 0.0,
+    prev_yield_earned: float = 0.0,
+    asset_type: Optional[str] = None,
+) -> Dict[str, Any]:
+    row = {
+        "account_id": int(acc["id"]),
+        "bucket": acc["bucket"],
+        "asset_type": asset_type or acc["asset_type"],
+        "account_name": acc["name"],
+        "currency": acc["currency"],
+        "event_type": event_type,
+        "amount": amount,
+        "resulting_balance": resulting_balance,
+        "resulting_cost_basis": resulting_cost_basis,
+        "realized_pnl": realized_pnl,
+        "valuation_delta": valuation_delta,
+        "prev_balance": prev_balance,
+        "prev_cost_basis": prev_cost_basis,
+        "prev_realized_pnl": prev_realized_pnl,
+        "prev_yield_earned": prev_yield_earned,
+        "tx_date": tx_date,
+        "notes": notes,
+        "created_at": created_at,
+    }
+    row_id = insert_row(conn, "wealth_transactions", row)
+    return {"id": row_id, **row}
+
+
+def insert_valuation_tx(
+    conn: Any,
+    acc: Any,
+    *,
+    new_balance: float,
+    old_balance: float,
+    cost_basis: float,
+    realized_pnl: float,
+    yield_earned: float,
+    tx_date: str,
+    notes: str,
+    created_at: str,
+) -> Dict[str, Any]:
+    return insert_wealth_tx(
+        conn, acc, event_type="VALUATION", amount=new_balance,
+        resulting_balance=new_balance, resulting_cost_basis=cost_basis,
+        valuation_delta=round(new_balance - old_balance, 2), prev_balance=old_balance,
+        prev_cost_basis=cost_basis, prev_realized_pnl=realized_pnl,
+        prev_yield_earned=yield_earned, tx_date=tx_date, notes=notes, created_at=created_at,
+    )
+
+
 def ensure_wealth_ledger_seeded() -> None:
     """
     Backfill asset_type, cost_basis, and opening INIT transaction rows for any pre-existing
@@ -97,28 +162,10 @@ def ensure_wealth_ledger_seeded() -> None:
                 if bal > 0:
                     created_str = str(acc["created_at"] or ts)[:10]
                     tx_date = created_str if ISO_DATE_RE.match(created_str) else ts[:10]
-                    conn.execute(
-                        """
-                        INSERT INTO wealth_transactions (
-                            account_id, bucket, asset_type, account_name, currency,
-                            event_type, amount, resulting_balance, resulting_cost_basis,
-                            realized_pnl, valuation_delta, prev_balance, prev_cost_basis,
-                            prev_realized_pnl, prev_yield_earned, tx_date, notes, created_at
-                        ) VALUES (?, ?, ?, ?, ?, 'INIT', ?, ?, ?, 0, 0, 0, 0, 0, 0, ?, ?, ?)
-                        """,
-                        (
-                            acc_id,
-                            bucket,
-                            resolved_type,
-                            acc["name"],
-                            acc["currency"],
-                            bal,
-                            bal,
-                            seeded_cost,
-                            tx_date,
-                            "Opening balance",
-                            acc["created_at"] or ts,
-                        ),
+                    insert_wealth_tx(
+                        conn, acc, event_type="INIT", amount=bal, resulting_balance=bal,
+                        resulting_cost_basis=seeded_cost, tx_date=tx_date, notes="Opening balance",
+                        created_at=acc["created_at"] or ts, asset_type=resolved_type,
                     )
             elif raw_type != resolved_type:
                 conn.execute(
@@ -139,31 +186,11 @@ def seed_opening_account_transaction(
     if bal <= 0:
         return
     ev = "BUY" if str(initial_event_type or "").strip().upper() == "BUY" else "INIT"
-    resolved_date = _resolve_tx_date(tx_date)
     default_note = "Initial purchase" if ev == "BUY" else "Opening balance"
-    conn.execute(
-        """
-        INSERT INTO wealth_transactions (
-            account_id, bucket, asset_type, account_name, currency,
-            event_type, amount, resulting_balance, resulting_cost_basis,
-            realized_pnl, valuation_delta, prev_balance, prev_cost_basis,
-            prev_realized_pnl, prev_yield_earned, tx_date, notes, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, 0, 0, ?, ?, ?)
-        """,
-        (
-            int(account_row["id"]),
-            account_row["bucket"],
-            account_row["asset_type"],
-            account_row["name"],
-            account_row["currency"],
-            ev,
-            bal,
-            bal,
-            bal,
-            resolved_date,
-            (notes or default_note).strip()[:240],
-            account_row["created_at"],
-        ),
+    insert_wealth_tx(
+        conn, account_row, event_type=ev, amount=bal, resulting_balance=bal,
+        resulting_cost_basis=bal, tx_date=_resolve_tx_date(tx_date),
+        notes=(notes or default_note).strip()[:240], created_at=account_row["created_at"],
     )
 
 
@@ -213,14 +240,11 @@ def apply_wealth_transaction(
             acc["bucket"], None, acc["name"]
         )
 
-        tx_realized_pnl = 0.0
-        val_delta = 0.0
+        tx_realized_pnl = val_delta = 0.0
+        new_realized, new_yield = old_realized, old_yield
 
         if ev == "BUY":
-            new_bal = round(old_bal + amt, 2)
-            new_cost = round(old_cost + amt, 2)
-            new_realized = old_realized
-            new_yield = old_yield
+            new_bal, new_cost = round(old_bal + amt, 2), round(old_cost + amt, 2)
         elif ev == "SELL":
             if old_bal <= 0 and old_cost <= 0:
                 raise ValueError(f"Cannot sell/withdraw from '{acc['name']}': balance is 0.")
@@ -228,86 +252,35 @@ def apply_wealth_transaction(
                 raise ValueError(
                     f"Cannot withdraw {amt:,.2f} {acc['currency']} from '{acc['name']}' (balance is {old_bal:,.2f})."
                 )
-            rem_bal = (
-                round(float(remaining_balance), 2)
-                if remaining_balance is not None
-                else max(0.0, round(old_bal - amt, 2))
-            )
+            rem_bal = round(float(remaining_balance), 2) if remaining_balance is not None else max(0.0, round(old_bal - amt, 2))
             if not math.isfinite(rem_bal) or rem_bal < 0:
                 raise ValueError("Remaining account value cannot be negative.")
             implied_total = amt + rem_bal
-            frac = (amt / implied_total) if implied_total > 0 else 1.0
-            cost_sold = round(old_cost * frac, 4)
+            cost_sold = round(old_cost * ((amt / implied_total) if implied_total > 0 else 1.0), 4)
             tx_realized_pnl = round(amt - cost_sold, 2)
-            new_cost = 0.0 if rem_bal <= 1e-6 else max(0.0, round(old_cost - cost_sold, 2))
             new_bal = rem_bal
+            new_cost = 0.0 if rem_bal <= 1e-6 else max(0.0, round(old_cost - cost_sold, 2))
             new_realized = round(old_realized + tx_realized_pnl, 2)
-            new_yield = old_yield
         elif ev == "YIELD":
-            new_bal = round(old_bal + amt, 2)
-            new_cost = round(old_cost + amt, 2)
-            new_realized = old_realized
+            new_bal, new_cost = round(old_bal + amt, 2), round(old_cost + amt, 2)
             new_yield = round(old_yield + amt, 2)
         else:  # VALUATION
-            new_bal = amt
-            new_cost = old_cost
-            new_realized = old_realized
-            new_yield = old_yield
+            new_bal, new_cost = amt, old_cost
             val_delta = round(new_bal - old_bal, 2)
 
         conn.execute(
-            """
-            UPDATE wealth_accounts
-            SET balance = ?, cost_basis = ?, realized_pnl = ?, yield_earned = ?,
-                asset_type = ?, last_checked_at = ?, updated_at = ?
-            WHERE id = ?
-            """,
-            (
-                new_bal,
-                new_cost,
-                new_realized,
-                new_yield,
-                asset_type,
-                ts,
-                ts,
-                int(account_id),
-            ),
+            "UPDATE wealth_accounts SET balance = ?, cost_basis = ?, realized_pnl = ?, yield_earned = ?, "
+            "asset_type = ?, last_checked_at = ?, updated_at = ? WHERE id = ?",
+            (new_bal, new_cost, new_realized, new_yield, asset_type, ts, ts, int(account_id)),
         )
 
-        cur = conn.execute(
-            """
-            INSERT INTO wealth_transactions (
-                account_id, bucket, asset_type, account_name, currency,
-                event_type, amount, resulting_balance, resulting_cost_basis,
-                realized_pnl, valuation_delta, prev_balance, prev_cost_basis,
-                prev_realized_pnl, prev_yield_earned, tx_date, notes, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                int(account_id),
-                acc["bucket"],
-                asset_type,
-                acc["name"],
-                acc["currency"],
-                ev,
-                amt,
-                new_bal,
-                new_cost,
-                tx_realized_pnl,
-                val_delta,
-                old_bal,
-                old_cost,
-                old_realized,
-                old_yield,
-                resolved_date,
-                clean_notes,
-                ts,
-            ),
+        return insert_wealth_tx(
+            conn, acc, event_type=ev, amount=amt, resulting_balance=new_bal,
+            resulting_cost_basis=new_cost, realized_pnl=tx_realized_pnl,
+            valuation_delta=val_delta, prev_balance=old_bal, prev_cost_basis=old_cost,
+            prev_realized_pnl=old_realized, prev_yield_earned=old_yield,
+            tx_date=resolved_date, notes=clean_notes, created_at=ts, asset_type=asset_type,
         )
-        tx_row = conn.execute(
-            "SELECT * FROM wealth_transactions WHERE id = ?", (cur.lastrowid,)
-        ).fetchone()
-    return dict(tx_row)
 
 
 def undo_last_wealth_transaction() -> Dict[str, Any]:
@@ -389,33 +362,12 @@ def record_checkin_valuations(
                 (new_bal, new_notes, ts, ts, acc_id),
             )
             if abs(new_bal - old_bal) >= 0.01:
-                conn.execute(
-                    """
-                    INSERT INTO wealth_transactions (
-                        account_id, bucket, asset_type, account_name, currency,
-                        event_type, amount, resulting_balance, resulting_cost_basis,
-                        realized_pnl, valuation_delta, prev_balance, prev_cost_basis,
-                        prev_realized_pnl, prev_yield_earned, tx_date, notes, created_at
-                    ) VALUES (?, ?, ?, ?, ?, 'VALUATION', ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        acc_id,
-                        acc["bucket"],
-                        acc["asset_type"],
-                        acc["name"],
-                        acc["currency"],
-                        new_bal,
-                        new_bal,
-                        float(acc["cost_basis"] or 0.0),
-                        round(new_bal - old_bal, 2),
-                        old_bal,
-                        float(acc["cost_basis"] or 0.0),
-                        float(acc["realized_pnl"] or 0.0),
-                        float(acc["yield_earned"] or 0.0),
-                        resolved_date,
-                        "Monthly check-in market value update",
-                        ts,
-                    ),
+                insert_valuation_tx(
+                    conn, acc, new_balance=new_bal, old_balance=old_bal,
+                    cost_basis=float(acc["cost_basis"] or 0.0),
+                    realized_pnl=float(acc["realized_pnl"] or 0.0),
+                    yield_earned=float(acc["yield_earned"] or 0.0),
+                    tx_date=resolved_date, notes="Monthly check-in market value update", created_at=ts,
                 )
 
 
@@ -457,38 +409,30 @@ def get_ytd_tax_deductible_totals(tax_year: int, fx_rate: float = 34.5) -> Dict[
             (start_date, end_date),
         ).fetchall()
 
-    rmf_thb = 0.0
-    esg_thb = 0.0
-    rmf_cnt = 0
-    esg_cnt = 0
+    totals = {"RMF": 0.0, "THAI_ESG": 0.0}
+    counts = {"RMF": 0, "THAI_ESG": 0}
     safe_fx = fx_rate if fx_rate > 0 else 34.5
     for r in rows:
+        atype = r["asset_type"]
+        if atype not in totals:
+            continue
         mult = safe_fx if str(r["currency"]).upper() == "USD" else 1.0
         if r["event_type"] == "BUY":
-            amt_thb = float(r["amount"] or 0.0) * mult
-            if r["asset_type"] == "RMF":
-                rmf_thb += amt_thb
-                rmf_cnt += 1
-            elif r["asset_type"] == "THAI_ESG":
-                esg_thb += amt_thb
-                esg_cnt += 1
+            totals[atype] += float(r["amount"] or 0.0) * mult
+            counts[atype] += 1
         elif r["event_type"] == "SELL":
-            sold_cost_thb = max(
+            sold_cost = max(
                 0.0,
-                (float(r["prev_cost_basis"] or 0.0) - float(r["resulting_cost_basis"] or 0.0))
-                * mult,
+                (float(r["prev_cost_basis"] or 0.0) - float(r["resulting_cost_basis"] or 0.0)) * mult,
             )
-            if r["asset_type"] == "RMF":
-                rmf_thb = max(0.0, rmf_thb - sold_cost_thb)
-            elif r["asset_type"] == "THAI_ESG":
-                esg_thb = max(0.0, esg_thb - sold_cost_thb)
+            totals[atype] = max(0.0, totals[atype] - sold_cost)
 
     return {
         "tax_year": int(tax_year),
-        "rmf_bought_thb": round(max(0.0, rmf_thb), 2),
-        "thai_esg_bought_thb": round(max(0.0, esg_thb), 2),
-        "rmf_tx_count": rmf_cnt,
-        "thai_esg_tx_count": esg_cnt,
+        "rmf_bought_thb": round(max(0.0, totals["RMF"]), 2),
+        "thai_esg_bought_thb": round(max(0.0, totals["THAI_ESG"]), 2),
+        "rmf_tx_count": counts["RMF"],
+        "thai_esg_tx_count": counts["THAI_ESG"],
     }
 
 

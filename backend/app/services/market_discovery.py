@@ -3,7 +3,7 @@ import logging
 import math
 import re
 import time
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from app.database import (
     get_ledger_performance_stats,
@@ -25,12 +25,9 @@ from app.services.market_catalog import (
 )
 from app.services.market_data import (
     POPULAR_US_TICKERS,
-    _compute_rsi,
-    _safe_float,
     _yahoo_get_json,
     compute_bar_technicals,
     fetch_news_for_ticker,
-    fetch_yahoo_chart,
     get_deep_catalysts_for_tickers,
     get_quotes_for_tickers,
 )
@@ -187,126 +184,53 @@ def _pick_sector_diverse_rows(
     """Select top scored rows while guaranteeing multi-sector diversity."""
     rows_sorted = sorted(rows, key=lambda x: x["score"], reverse=True)
     picked: List[Dict[str, Any]] = []
+    picked_syms: Set[str] = set()
     pillar_counts: Dict[str, int] = {}
 
-    for r in rows_sorted:
-        if len(picked) >= max_picks:
-            break
-        p = r.get("pillar") or "Other"
-        if pillar_counts.get(p, 0) == 0:
-            picked.append(r)
-            pillar_counts[p] = 1
-
-    if len(picked) < max_picks and max_per_pillar > 1:
-        picked_syms = {x["ticker"] for x in picked}
+    for cap in (1, max_per_pillar) if max_per_pillar > 1 else (1,):
         for r in rows_sorted:
             if len(picked) >= max_picks:
-                break
-            if r["ticker"] in picked_syms:
-                continue
+                return picked
             p = r.get("pillar") or "Other"
-            if pillar_counts.get(p, 0) < max_per_pillar:
+            if r["ticker"] not in picked_syms and pillar_counts.get(p, 0) < cap:
                 picked.append(r)
+                picked_syms.add(r["ticker"])
                 pillar_counts[p] = pillar_counts.get(p, 0) + 1
-
     return picked
 
 
-async def scan_trade_opportunities(
+async def _scan_catalog_candidates(
     exclude_tickers: List[str],
-    max_candidates: int = 6,
+    classifier: Callable[[Dict[str, Any]], Tuple[str, float]],
+    max_candidates: int,
+    max_per_pillar: int,
+    missing_pillars: Set[str],
+    missing_boost: float,
+    tech_heavy: bool,
+    tech_penalty: float,
+    tech_pillars: Tuple[str, ...],
+    required_bucket_fit: Optional[str] = None,
     force_refresh: bool = False,
-    missing_pillars: Optional[Set[str]] = None,
-    tech_heavy: bool = False,
+    enrich_deep: bool = True,
 ) -> List[Dict[str, Any]]:
-    """Return sector-diversified 1–3 month US trade/satellite setups outside `exclude_tickers`."""
     excluded = {t.strip().upper() for t in exclude_tickers if t and t.strip()}
     batch = await get_cached_discovery_metrics(force_refresh=force_refresh)
-    missing = missing_pillars or set()
 
     candidates: List[Dict[str, Any]] = []
     for sym, meta in BROAD_EQUITY_CATALOG.items():
-        if sym in excluded or sym not in batch:
+        if sym in excluded or sym not in batch or (required_bucket_fit and meta.get("bucket_fit") != required_bucket_fit):
             continue
-        m = batch[sym]
-        setup_type, base_score = _classify_swing_setup(m)
+        setup_type, base_score = classifier(batch[sym])
         if not setup_type:
             continue
         pillar = meta["pillar"]
-        adj_score = base_score
-        if pillar in missing:
-            adj_score += 8.0
-        elif tech_heavy and pillar == "Technology & Semiconductors":
-            adj_score -= 6.0
-        candidates.append(
-            {
-                **m,
-                "setup_type": setup_type,
-                "score": round(adj_score, 1),
-                "pillar": pillar,
-                "blurb": meta["blurb"],
-                "bucket_fit": meta["bucket_fit"],
-            }
-        )
+        delta = missing_boost if pillar in missing_pillars else (-tech_penalty if tech_heavy and pillar in tech_pillars else 0.0)
+        candidates.append({
+            **batch[sym], "setup_type": setup_type, "score": round(base_score + delta, 1),
+            "pillar": pillar, "blurb": meta["blurb"], "bucket_fit": required_bucket_fit or meta["bucket_fit"],
+        })
 
-    picked = _pick_sector_diverse_rows(candidates, max_picks=max_candidates, max_per_pillar=2)
-    if not picked:
-        return []
-
-    pick_syms = [p["ticker"] for p in picked]
-    quotes = await get_quotes_for_tickers(tickers=pick_syms, force_refresh=False)
-    qtypes = {s: (quotes.get(s) or {}).get("quote_type") for s in pick_syms}
-    deep = await get_deep_catalysts_for_tickers(tickers=pick_syms, quote_types=qtypes)
-
-    enriched: List[Dict[str, Any]] = []
-    for p in picked:
-        sym = p["ticker"]
-        q = dict(quotes.get(sym) or {})
-        dc = deep.get(sym) or {}
-        q["earnings_surprises"] = dc.get("earnings_surprises") or []
-        q["recent_analyst_actions"] = dc.get("recent_analyst_actions") or []
-        enriched.append({**p, "quant": q})
-    return enriched
-
-
-async def scan_long_term_core_candidates(
-    exclude_tickers: List[str],
-    diag: Dict[str, Any],
-    max_candidates: int = 5,
-    enrich_deep: bool = False,
-) -> List[Dict[str, Any]]:
-    """Select durable CORE long-hold compounders prioritized from underrepresented sectors."""
-    excluded = {t.strip().upper() for t in exclude_tickers if t and t.strip()}
-    batch = await get_cached_discovery_metrics(force_refresh=False)
-    missing = set(diag.get("missing_pillars") or [])
-    tech_heavy = float(diag.get("lookthrough_tech_growth_pct") or 0.0) >= 28.0
-
-    candidates: List[Dict[str, Any]] = []
-    for sym, meta in BROAD_EQUITY_CATALOG.items():
-        if sym in excluded or meta.get("bucket_fit") != "core" or sym not in batch:
-            continue
-        m = batch[sym]
-        setup_type, base_score = _classify_long_hold_entry(m)
-        if not setup_type:
-            continue
-        pillar = meta["pillar"]
-        adj_score = base_score
-        if pillar in missing:
-            adj_score += 22.0
-        elif tech_heavy and pillar in ("Technology & Semiconductors", "Consumer Cyclical & E-Commerce"):
-            adj_score -= 18.0
-        candidates.append(
-            {
-                **m,
-                "setup_type": setup_type,
-                "score": round(adj_score, 1),
-                "pillar": pillar,
-                "blurb": meta["blurb"],
-                "bucket_fit": "core",
-            }
-        )
-
-    picked = _pick_sector_diverse_rows(candidates, max_picks=max_candidates, max_per_pillar=1)
+    picked = _pick_sector_diverse_rows(candidates, max_picks=max_candidates, max_per_pillar=max_per_pillar)
     if not picked:
         return []
 
@@ -317,15 +241,47 @@ async def scan_long_term_core_candidates(
         qtypes = {s: (quotes.get(s) or {}).get("quote_type") for s in pick_syms}
         deep = await get_deep_catalysts_for_tickers(tickers=pick_syms, quote_types=qtypes)
 
-    enriched: List[Dict[str, Any]] = []
+    out: List[Dict[str, Any]] = []
     for p in picked:
         sym = p["ticker"]
         q = dict(quotes.get(sym) or {})
-        if enrich_deep and sym in deep:
-            q["earnings_surprises"] = deep[sym].get("earnings_surprises") or []
-            q["recent_analyst_actions"] = deep[sym].get("recent_analyst_actions") or []
-        enriched.append({**p, "quant": q})
-    return enriched
+        if enrich_deep:
+            dc = deep.get(sym) or {}
+            q["earnings_surprises"] = dc.get("earnings_surprises") or []
+            q["recent_analyst_actions"] = dc.get("recent_analyst_actions") or []
+        out.append({**p, "quant": q})
+    return out
+
+
+async def scan_trade_opportunities(
+    exclude_tickers: List[str],
+    max_candidates: int = 6,
+    force_refresh: bool = False,
+    missing_pillars: Optional[Set[str]] = None,
+    tech_heavy: bool = False,
+) -> List[Dict[str, Any]]:
+    """Return sector-diversified 1–3 month US trade/satellite setups outside `exclude_tickers`."""
+    return await _scan_catalog_candidates(
+        exclude_tickers, _classify_swing_setup, max_candidates, 2,
+        missing_pillars or set(), 8.0, tech_heavy, 6.0, ("Technology & Semiconductors",),
+        force_refresh=force_refresh, enrich_deep=True,
+    )
+
+
+async def scan_long_term_core_candidates(
+    exclude_tickers: List[str],
+    diag: Dict[str, Any],
+    max_candidates: int = 5,
+    enrich_deep: bool = False,
+) -> List[Dict[str, Any]]:
+    """Select durable CORE long-hold compounders prioritized from underrepresented sectors."""
+    return await _scan_catalog_candidates(
+        exclude_tickers, _classify_long_hold_entry, max_candidates, 1,
+        set(diag.get("missing_pillars") or []), 22.0,
+        float(diag.get("lookthrough_tech_growth_pct") or 0.0) >= 28.0, 18.0,
+        ("Technology & Semiconductors", "Consumer Cyclical & E-Commerce"),
+        required_bucket_fit="core", enrich_deep=enrich_deep,
+    )
 
 
 def select_core_etf_diversifiers(
@@ -441,6 +397,30 @@ async def build_briefing_discovery_context(
     return "\n".join(lines)
 
 
+_SCOUT_FOCUS_CONFIG: Dict[str, Tuple[str, str, str]] = {
+    "all": (
+        "WIDE-LENS MARKET & DIVERSIFICATION SCOUT DOSSIER (NEW LONG-TERM CORE + VOO/ETF ALTERNATIVES + 1–3M SETUPS)",
+        "Recommend a balanced wider-market discovery menu tailored to my cash and concentration gaps: (1) 2–3 unowned Long-Term CORE / VOO-complement ETFs & underrepresented-sector compounders, and (2) 1–2 timely 1–3 month Trade/Satellite setups, explaining in plain English what every unfamiliar company/ETF does.",
+        "Scout wider market (New Long-Term Core, VOO/ETF Diversifiers & 1–3M Setups)",
+    ),
+    "core": (
+        "LONG-TERM CORE COMPOUNDER & PORTFOLIO DIVERSIFICATION DOSSIER",
+        "Focus deeply on introducing 3–4 durable, unowned Long-Term CORE stocks (plus 1 complementing Core ETF if helpful) across sectors I am missing, explaining what each business actually does in plain English, why it balances my current holdings, and ideal buy/DCA zones.",
+        "Scout new Long-Term CORE stocks & portfolio diversifiers",
+    ),
+    "etf": (
+        "VOO ALTERNATIVES, COMPLEMENTS & CORE ETF DIVERSIFICATION DOSSIER",
+        "Focus deeply on comparing my current VOO / index & tech exposure against these live Core ETFs & VOO complements/alternatives (like RSP, SCHD, VXUS, VTI, AVUV, VIG, SGOV, GLD) — explain each ETF simply and recommend the top 2–3 ETF building blocks for my portfolio.",
+        "Compare VOO alternatives & diversifying Core ETFs",
+    ),
+    "trades": (
+        "SECTOR-DIVERSIFIED 1–3 MONTH TACTICAL TRADE & SATELLITE DOSSIER",
+        "Recommend the top 2–3 concrete 1–3 month Trade/Satellite setups from my Watchlist and these sector-diversified US market scan candidates, tailored to my cash and sector balance.",
+        "Scout sector-diversified 1–3 month trade setups",
+    ),
+}
+
+
 async def build_full_scout_dossier(
     focus: str = "all",
     finnhub_key: str = "",
@@ -449,7 +429,7 @@ async def build_full_scout_dossier(
     """Build the grounded multi-horizon Scout Dossier (VOO/Core ETFs + Long-Term CORE + Watchlist + 1-3M Setups)."""
     t_start = time.monotonic()
     clean_focus = (focus or "all").strip().lower()
-    if clean_focus not in ("all", "core", "etf", "trades"):
+    if clean_focus not in _SCOUT_FOCUS_CONFIG:
         clean_focus = "all"
 
     if port_data is None:
@@ -457,8 +437,7 @@ async def build_full_scout_dossier(
 
         port_data = await get_enriched_portfolio(force_refresh=False)
 
-    holdings = port_data["holdings"]
-    summary = port_data["summary"]
+    holdings, summary = port_data["holdings"], port_data["summary"]
     cash_usd = float(summary.get("available_cash_usd") or 0.0)
     cash_pct = float(summary.get("cash_pct_of_capital") or 0.0)
     total_eq = float(summary.get("total_market_value_usd") or 0.0)
@@ -470,199 +449,130 @@ async def build_full_scout_dossier(
     watchlist = list_watchlist()
     watch_syms = [w["ticker"] for w in watchlist]
     watch_notes = {w["ticker"].upper(): w.get("notes", "") for w in watchlist}
+    include_watch = bool(watch_syms and clean_focus in ("all", "trades", "core"))
 
     batch = await get_cached_discovery_metrics(force_refresh=False)
-
     etf_rows = select_core_etf_diversifiers(
         batch, held_set=held_set, diag=diag, max_etfs=7 if clean_focus == "etf" else 5
     )
     etf_blocks = [_format_etf_radar_line(r) for r in etf_rows]
 
-    # Parallelize core candidates, watchlist quotes/catalysts, and trade scans + all news fetches
-    core_candidates: List[Dict[str, Any]] = []
-    if clean_focus in ("all", "core", "etf"):
-        core_candidates = await scan_long_term_core_candidates(
-            exclude_tickers=held_syms + watch_syms,
-            diag=diag,
-            max_candidates=6 if clean_focus == "core" else 4,
-            enrich_deep=True,
+    core_candidates: List[Dict[str, Any]] = (
+        await scan_long_term_core_candidates(
+            exclude_tickers=held_syms + watch_syms, diag=diag,
+            max_candidates=6 if clean_focus == "core" else 4, enrich_deep=True,
         )
-
-    scanned_trades: List[Dict[str, Any]] = []
-    w_quotes: Dict[str, Dict[str, Any]] = {}
-    w_deep: Dict[str, Dict[str, Any]] = {}
-
-    async def _prep_watch() -> None:
-        nonlocal w_quotes, w_deep
-        if watch_syms and clean_focus in ("all", "trades", "core"):
-            w_quotes = await get_quotes_for_tickers(
-                tickers=watch_syms, finnhub_api_key=finnhub_key, force_refresh=False
-            )
-            w_qtypes = {s: (w_quotes.get(s) or {}).get("quote_type") for s in watch_syms}
-            w_deep = await get_deep_catalysts_for_tickers(tickers=watch_syms, quote_types=w_qtypes)
-
-    async def _prep_trades() -> None:
-        nonlocal scanned_trades
-        if clean_focus in ("all", "trades"):
-            core_syms = [c["ticker"] for c in core_candidates]
-            scanned_trades = await scan_trade_opportunities(
-                exclude_tickers=held_syms + watch_syms + core_syms,
-                max_candidates=6 if clean_focus == "trades" else 4,
-                missing_pillars=set(diag.get("missing_pillars") or []),
-                tech_heavy=float(diag.get("lookthrough_tech_growth_pct") or 0.0) >= 28.0,
-            )
-
-    await asyncio.gather(_prep_watch(), _prep_trades())
-
-    # Fetch news for ALL scout tickers concurrently in one parallel wave
-    news_syms = list(
-        dict.fromkeys(
-            [c["ticker"] for c in core_candidates]
-            + (watch_syms if (watch_syms and clean_focus in ("all", "trades", "core")) else [])
-            + [c["ticker"] for c in scanned_trades]
-        )
+        if clean_focus in ("all", "core", "etf")
+        else []
     )
-    news_results = await asyncio.gather(
-        *(fetch_news_for_ticker(symbol=s, finnhub_api_key=finnhub_key, max_articles=2) for s in news_syms)
-    )
-    news_by_sym = dict(zip(news_syms, news_results))
 
-    core_blocks = [
-        format_scout_candidate_block(
-            label=f"Long-Term CORE · {cand['pillar']}",
-            ticker=cand["ticker"],
-            q=cand.get("quant") or cand,
-            setup_type=cand.get("setup_type", ""),
-            user_note=f"Business: {cand['blurb']}",
-            headlines=news_by_sym.get(cand["ticker"], []),
+    async def _prep_watch() -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Dict[str, Any]]]:
+        if not include_watch:
+            return {}, {}
+        wq = await get_quotes_for_tickers(tickers=watch_syms, finnhub_api_key=finnhub_key, force_refresh=False)
+        wd = await get_deep_catalysts_for_tickers(
+            tickers=watch_syms, quote_types={s: (wq.get(s) or {}).get("quote_type") for s in watch_syms}
         )
-        for cand in core_candidates
-    ]
+        return wq, wd
 
-    watch_blocks: List[str] = []
-    if watch_syms and clean_focus in ("all", "trades", "core"):
-        for sym in watch_syms:
-            q = dict(w_quotes.get(sym) or {})
-            dc = w_deep.get(sym) or {}
-            q["earnings_surprises"] = dc.get("earnings_surprises") or []
-            q["recent_analyst_actions"] = dc.get("recent_analyst_actions") or []
-            tag_lbl = "Watchlist (Already Held)" if sym.upper() in held_set else "Watchlist"
-            blurb = get_ticker_blurb(sym)
-            note_combined = " | ".join(
-                x for x in [watch_notes.get(sym.upper(), ""), f"Business: {blurb}" if blurb else ""] if x
-            )
-            watch_blocks.append(
-                format_scout_candidate_block(
-                    label=tag_lbl,
-                    ticker=sym,
-                    q=q,
-                    user_note=note_combined,
-                    headlines=news_by_sym.get(sym, []),
-                )
-            )
+    async def _prep_trades() -> List[Dict[str, Any]]:
+        if clean_focus not in ("all", "trades"):
+            return []
+        return await scan_trade_opportunities(
+            exclude_tickers=held_syms + watch_syms + [c["ticker"] for c in core_candidates],
+            max_candidates=6 if clean_focus == "trades" else 4,
+            missing_pillars=set(diag.get("missing_pillars") or []),
+            tech_heavy=float(diag.get("lookthrough_tech_growth_pct") or 0.0) >= 28.0,
+        )
 
-    trade_blocks = [
-        format_scout_candidate_block(
-            label=f"1–3M Setup · {cand.get('pillar', 'Market Scan')}",
+    (w_quotes, w_deep), scanned_trades = await asyncio.gather(_prep_watch(), _prep_trades())
+
+    news_syms = list(dict.fromkeys(
+        [c["ticker"] for c in core_candidates]
+        + (watch_syms if include_watch else [])
+        + [c["ticker"] for c in scanned_trades]
+    ))
+    news_by_sym = dict(zip(
+        news_syms,
+        await asyncio.gather(*(fetch_news_for_ticker(symbol=s, finnhub_api_key=finnhub_key, max_articles=2) for s in news_syms)),
+    ))
+
+    def _fmt_cand(prefix: str, cand: Dict[str, Any]) -> str:
+        return format_scout_candidate_block(
+            label=f"{prefix} · {cand.get('pillar', 'Market Scan')}",
             ticker=cand["ticker"],
             q=cand.get("quant") or cand,
             setup_type=cand.get("setup_type", ""),
             user_note=f"Business: {cand.get('blurb', '')}",
             headlines=news_by_sym.get(cand["ticker"], []),
         )
-        for cand in scanned_trades
-    ]
+
+    core_blocks = [_fmt_cand("Long-Term CORE", c) for c in core_candidates]
+    trade_blocks = [_fmt_cand("1–3M Setup", c) for c in scanned_trades]
+    watch_blocks: List[str] = []
+    if include_watch:
+        for sym in watch_syms:
+            q = {**(w_quotes.get(sym) or {})}
+            dc = w_deep.get(sym) or {}
+            q["earnings_surprises"] = dc.get("earnings_surprises") or []
+            q["recent_analyst_actions"] = dc.get("recent_analyst_actions") or []
+            blurb = get_ticker_blurb(sym)
+            note = " | ".join(x for x in (watch_notes.get(sym.upper(), ""), f"Business: {blurb}" if blurb else "") if x)
+            watch_blocks.append(format_scout_candidate_block(
+                label="Watchlist (Already Held)" if sym.upper() in held_set else "Watchlist",
+                ticker=sym, q=q, user_note=note, headlines=news_by_sym.get(sym, []),
+            ))
 
     holding_lines = [
         f"{h['ticker']} ({(h.get('strategy_tag') or 'core').upper()}, {h['weight_pct']:.1f}%, P&L {h['unrealized_pnl_pct']:+.1f}%)"
         for h in holdings
     ]
-
-    focus_titles = {
-        "all": "WIDE-LENS MARKET & DIVERSIFICATION SCOUT DOSSIER (NEW LONG-TERM CORE + VOO/ETF ALTERNATIVES + 1–3M SETUPS)",
-        "core": "LONG-TERM CORE COMPOUNDER & PORTFOLIO DIVERSIFICATION DOSSIER",
-        "etf": "VOO ALTERNATIVES, COMPLEMENTS & CORE ETF DIVERSIFICATION DOSSIER",
-        "trades": "SECTOR-DIVERSIFIED 1–3 MONTH TACTICAL TRADE & SATELLITE DOSSIER",
-    }
-    focus_requests = {
-        "all": "Recommend a balanced wider-market discovery menu tailored to my cash and concentration gaps: (1) 2–3 unowned Long-Term CORE / VOO-complement ETFs & underrepresented-sector compounders, and (2) 1–2 timely 1–3 month Trade/Satellite setups, explaining in plain English what every unfamiliar company/ETF does.",
-        "core": "Focus deeply on introducing 3–4 durable, unowned Long-Term CORE stocks (plus 1 complementing Core ETF if helpful) across sectors I am missing, explaining what each business actually does in plain English, why it balances my current holdings, and ideal buy/DCA zones.",
-        "etf": "Focus deeply on comparing my current VOO / index & tech exposure against these live Core ETFs & VOO complements/alternatives (like RSP, SCHD, VXUS, VTI, AVUV, VIG, SGOV, GLD) — explain each ETF simply and recommend the top 2–3 ETF building blocks for my portfolio.",
-        "trades": "Recommend the top 2–3 concrete 1–3 month Trade/Satellite setups from my Watchlist and these sector-diversified US market scan candidates, tailored to my cash and sector balance.",
-    }
-
+    focus_title, focus_req, display_prefix = _SCOUT_FOCUS_CONFIG[clean_focus]
     dossier_parts: List[str] = [
-        f"# {focus_titles[clean_focus]}",
+        f"# {focus_title}",
         f"- **Available Cash (Dry Powder):** ${cash_usd:,.2f} ({cash_pct:.1f}% of total capital; Equities: ${total_eq:,.2f})",
         f"- **Current Holdings:** {', '.join(holding_lines) if holding_lines else 'None'}",
         "",
         "## A. PORTFOLIO CONCENTRATION, VOO OVERLAP & MISSING PILLARS",
         format_diversification_diagnosis_markdown(diag),
     ]
+    for blocks, title, sep in (
+        (etf_blocks if clean_focus in ("all", "etf", "core") else [], "B. LIVE CORE ETFs & `VOO` ALTERNATIVES / COMPLEMENTS", "\n"),
+        (core_blocks, "C. FRESH LONG-TERM `CORE` COMPOUNDERS IN UNDERREPRESENTED SECTORS", "\n\n"),
+        (watch_blocks, "D. USER WATCHLIST CANDIDATES", "\n\n"),
+        (trade_blocks, "E. SECTOR-DIVERSIFIED 1–3 MONTH TACTICAL SETUPS", "\n\n"),
+    ):
+        if blocks:
+            dossier_parts.extend(["", f"## {title} ({len(blocks)})", sep.join(blocks)])
+    dossier_parts.extend(["", focus_req])
 
-    if etf_blocks and clean_focus in ("all", "etf", "core"):
-        dossier_parts.extend(["", f"## B. LIVE CORE ETFs & `VOO` ALTERNATIVES / COMPLEMENTS ({len(etf_blocks)})", "\n".join(etf_blocks)])
-    if core_blocks:
-        dossier_parts.extend(["", f"## C. FRESH LONG-TERM `CORE` COMPOUNDERS IN UNDERREPRESENTED SECTORS ({len(core_blocks)})", "\n\n".join(core_blocks)])
-    if watch_blocks:
-        dossier_parts.extend(["", f"## D. USER WATCHLIST CANDIDATES ({len(watch_blocks)})", "\n\n".join(watch_blocks)])
-    if trade_blocks:
-        dossier_parts.extend(["", f"## E. SECTOR-DIVERSIFIED 1–3 MONTH TACTICAL SETUPS ({len(trade_blocks)})", "\n\n".join(trade_blocks)])
-
-    dossier_parts.extend(["", focus_requests[clean_focus]])
-
-    scan_duration_ms = int((time.monotonic() - t_start) * 1000)
     etf_syms = [r["ticker"] for r in etf_rows[:4]]
     core_syms_out = [c["ticker"] for c in core_candidates]
     trade_syms_out = [c["ticker"] for c in scanned_trades]
-
-    summary_tags: List[str] = []
-    if clean_focus == "etf" and etf_syms:
-        summary_tags.append(f"ETFs: {', '.join(etf_syms)}")
-    elif clean_focus == "core" and core_syms_out:
-        summary_tags.append(f"Core Fish: {', '.join(core_syms_out)}")
+    if clean_focus == "etf":
+        summary_tags = [f"ETFs: {', '.join(etf_syms)}"] if etf_syms else []
+    elif clean_focus == "core":
+        summary_tags = [f"Core Fish: {', '.join(core_syms_out)}"] if core_syms_out else []
     else:
-        if etf_syms:
-            summary_tags.append(f"ETFs: {', '.join(etf_syms[:3])}")
-        if core_syms_out:
-            summary_tags.append(f"Core: {', '.join(core_syms_out[:3])}")
-        if watch_syms:
-            summary_tags.append(f"Watchlist: {', '.join(watch_syms)}")
-        if trade_syms_out:
-            summary_tags.append(f"1–3M Setups: {', '.join(trade_syms_out[:3])}")
-
-    display_prefixes = {
-        "all": "Scout wider market (New Long-Term Core, VOO/ETF Diversifiers & 1–3M Setups)",
-        "core": "Scout new Long-Term CORE stocks & portfolio diversifiers",
-        "etf": "Compare VOO alternatives & diversifying Core ETFs",
-        "trades": "Scout sector-diversified 1–3 month trade setups",
-    }
-    display_prompt = (
-        f"{display_prefixes[clean_focus]} ({' | '.join(summary_tags)})"
-        if summary_tags
-        else display_prefixes[clean_focus]
-    )
+        summary_tags = [
+            f"{lbl}: {', '.join(syms)}"
+            for lbl, syms in (("ETFs", etf_syms[:3]), ("Core", core_syms_out[:3]), ("Watchlist", watch_syms), ("1–3M Setups", trade_syms_out[:3]))
+            if syms
+        ]
+    display_prompt = f"{display_prefix} ({' | '.join(summary_tags)})" if summary_tags else display_prefix
 
     all_scanned = core_candidates + scanned_trades
     scout_meta = {
         "focus": clean_focus,
         "universe_size": len(SCOUT_SCAN_UNIVERSE) + len(CORE_ETF_CATALOG),
-        "data_prep_ms": scan_duration_ms,
+        "data_prep_ms": int((time.monotonic() - t_start) * 1000),
         "available_cash_usd": cash_usd,
         "cash_pct_of_capital": cash_pct,
         "watchlist_tickers": watch_syms,
         "etf_candidates": [r["ticker"] for r in etf_rows],
         "core_candidates": core_syms_out,
         "scanned_candidates": [
-            {
-                "ticker": c["ticker"],
-                "setup_type": c.get("setup_type", ""),
-                "pillar": c.get("pillar", ""),
-                "bucket_fit": c.get("bucket_fit", ""),
-                "price": c.get("price", 0.0),
-                "rsi_14": c.get("rsi_14"),
-                "score": c.get("score"),
-            }
+            {k: c.get(k, d) for k, d in (("ticker", ""), ("setup_type", ""), ("pillar", ""), ("bucket_fit", ""), ("price", 0.0), ("rsi_14", None), ("score", None))}
             for c in all_scanned
         ],
     }
@@ -718,6 +628,22 @@ def has_discovery_intent(user_message: str) -> bool:
     return bool(low) and any(kw in low for kw in DISCOVERY_INTENT_KEYWORDS)
 
 
+def _weigh_holdings(
+    holdings: List[Dict[str, Any]], quotes: Optional[Dict[str, Dict[str, Any]]] = None
+) -> List[Dict[str, Any]]:
+    items: List[Dict[str, Any]] = []
+    total_mv = 0.0
+    for h in holdings:
+        q = (quotes or {}).get(h["ticker"]) or {}
+        px = float(q.get("price") or h["avg_cost_usd"] or 0.0)
+        mv = float(h["shares"]) * px
+        total_mv += mv
+        items.append({**h, "market_value_usd": mv, "quant": q})
+    for it in items:
+        it["weight_pct"] = round((it["market_value_usd"] / total_mv) * 100.0, 1) if total_mv > 0 else 0.0
+    return items
+
+
 async def build_chat_market_enrichment(
     user_message: str,
     session_system_prompt: str = "",
@@ -741,58 +667,34 @@ async def build_chat_market_enrichment(
         quotes = await get_quotes_for_tickers(
             tickers=mentioned_outside, finnhub_api_key=finnhub_api_key, force_refresh=False
         )
-        lookup_blocks: List[str] = []
-        for sym in mentioned_outside:
-            q = quotes.get(sym) or {}
-            if float(q.get("price") or 0.0) <= 0:
-                continue
-            blurb = get_ticker_blurb(sym)
-            lookup_blocks.append(
-                format_scout_candidate_block(
-                    label="Live Lookup (Unowned)",
-                    ticker=sym,
-                    q=q,
-                    user_note=f"Overview: {blurb}" if blurb else "",
-                )
+        lookup_blocks = [
+            format_scout_candidate_block(
+                label="Live Lookup (Unowned)",
+                ticker=sym,
+                q=q,
+                user_note=f"Overview: {blurb}" if (blurb := get_ticker_blurb(sym)) else "",
             )
+            for sym in mentioned_outside
+            if float((q := quotes.get(sym) or {}).get("price") or 0.0) > 0
+        ]
         if lookup_blocks:
-            parts.append(
-                "=== LIVE MARKET LOOKUP FOR MENTIONED OUTSIDE TICKERS ===\n"
-                + "\n\n".join(lookup_blocks)
-            )
+            parts.append("=== LIVE MARKET LOOKUP FOR MENTIONED OUTSIDE TICKERS ===\n" + "\n\n".join(lookup_blocks))
 
     if explicit_discovery:
         all_held = list(held_set)
         h_quotes = (
-            await get_quotes_for_tickers(
-                tickers=all_held, finnhub_api_key=finnhub_api_key, force_refresh=False
-            )
+            await get_quotes_for_tickers(tickers=all_held, finnhub_api_key=finnhub_api_key, force_refresh=False)
             if all_held
             else {}
         )
-        total_mv = 0.0
-        temp_enriched: List[Dict[str, Any]] = []
-        for h in holdings:
-            sym = h["ticker"]
-            q = h_quotes.get(sym) or {}
-            px = float(q.get("price") or h["avg_cost_usd"] or 0.0)
-            mv = float(h["shares"]) * px
-            total_mv += mv
-            temp_enriched.append({**h, "market_value_usd": mv, "quant": q})
-        for item in temp_enriched:
-            item["weight_pct"] = round((item["market_value_usd"] / total_mv * 100.0), 1) if total_mv > 0 else 0.0
-
-        ledger_stats = get_ledger_performance_stats()
-        cash_usd = float(ledger_stats.get("available_cash_usd") or 0.0)
+        cash_usd = float(get_ledger_performance_stats().get("available_cash_usd") or 0.0)
         radar_md = await build_briefing_discovery_context(
-            enriched_holdings=temp_enriched,
+            enriched_holdings=_weigh_holdings(holdings, h_quotes),
             available_cash_usd=cash_usd,
             watchlist_tickers=watch_syms,
         )
         swings = await scan_trade_opportunities(
-            exclude_tickers=all_held + watch_syms,
-            max_candidates=3,
-            tech_heavy=True,
+            exclude_tickers=all_held + watch_syms, max_candidates=3, tech_heavy=True
         )
         if swings:
             swing_lines = [
@@ -801,23 +703,9 @@ async def build_chat_market_enrichment(
                 for s in swings
             ]
             radar_md += "\n### 3E. Live Tactical 1–3 Month Setups (Sector-Diversified)\n" + "\n".join(swing_lines) + "\n"
-
         parts.append(f"=== LIVE WIDER MARKET & DIVERSIFICATION CONTEXT ===\n{radar_md}")
     elif session_lacks_radar and holdings:
-        total_cost = sum(float(h["shares"]) * float(h["avg_cost_usd"]) for h in holdings) or 1.0
-        fast_holdings = [
-            {
-                **h,
-                "market_value_usd": float(h["shares"]) * float(h["avg_cost_usd"]),
-                "weight_pct": round((float(h["shares"]) * float(h["avg_cost_usd"]) / total_cost) * 100.0, 1),
-                "quant": {},
-            }
-            for h in holdings
-        ]
-        diag = analyze_portfolio_diversification(fast_holdings)
-        parts.append(
-            "=== PORTFOLIO DIVERSIFICATION SNAPSHOT ===\n"
-            + format_diversification_diagnosis_markdown(diag)
-        )
+        diag = analyze_portfolio_diversification(_weigh_holdings(holdings))
+        parts.append("=== PORTFOLIO DIVERSIFICATION SNAPSHOT ===\n" + format_diversification_diagnosis_markdown(diag))
 
     return "\n\n".join(parts)

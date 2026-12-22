@@ -1,9 +1,6 @@
 import hmac
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel, Field
-
 from app.database import (
     consume_line_magic_ticket,
     create_auth_session,
@@ -16,11 +13,12 @@ from app.database import (
     sync_admin_password_from_env,
     verify_auth_token,
 )
+from app.http import Field, HTTPException, JSONResponse, Request, Response, Router, parse_validated, path_int
 from app.services.concurrency import broadcast_event
 from app.services.event_notifier import dispatch_event_notification
 from app.services.security import get_client_ip, is_https_request, rate_limiter
 
-router = APIRouter(prefix="/api/auth", tags=["auth"])
+router = Router(prefix="/api/auth")
 
 COOKIE_NAME = "stonks_session"
 COOKIE_MAX_AGE = 30 * 24 * 3600  # 30 days
@@ -36,39 +34,39 @@ def _extract_raw_token(request: Request) -> Optional[str]:
     return None
 
 
-def _get_client_ip(request: Request) -> str:
-    return get_client_ip(request)
+_BROWSER_RULES = (
+    (("line/", "liff"), "LINE In-App Browser"),
+    (("edg/",), "Edge"),
+    (("firefox/",), "Firefox"),
+)
+_OS_RULES = (
+    (("iphone", "ipad"), "iOS"),
+    (("android",), "Android"),
+    (("windows",), "Windows"),
+    (("mac os", "macintosh"), "macOS"),
+    (("linux",), "Linux"),
+)
 
 
 def _parse_device_name(user_agent: str) -> str:
     ua = (user_agent or "").lower()
-    if "line/" in ua or "liff" in ua:
-        browser = "LINE In-App Browser"
-    elif "edg/" in ua:
-        browser = "Edge"
-    elif "chrome/" in ua and "safari/" in ua:
-        browser = "Chrome"
-    elif "firefox/" in ua:
-        browser = "Firefox"
-    elif "safari/" in ua:
-        browser = "Safari"
-    else:
-        browser = "Web Browser"
-
-    if "iphone" in ua or "ipad" in ua:
-        os_name = "iOS"
-    elif "android" in ua:
-        os_name = "Android"
-    elif "windows" in ua:
-        os_name = "Windows"
-    elif "mac os" in ua or "macintosh" in ua:
-        os_name = "macOS"
-    elif "linux" in ua:
-        os_name = "Linux"
-    else:
-        os_name = "Device"
-
+    browser = next((lbl for kws, lbl in _BROWSER_RULES if any(k in ua for k in kws)), None)
+    if browser is None:
+        browser = "Chrome" if ("chrome/" in ua and "safari/" in ua) else ("Safari" if "safari/" in ua else "Web Browser")
+    os_name = next((lbl for kws, lbl in _OS_RULES if any(k in ua for k in kws)), "Device")
     return f"{browser} on {os_name}"
+
+
+def _set_session_cookie(response: Response, request: Request, raw_token: str, max_age: int) -> None:
+    response.set_cookie(
+        key=COOKIE_NAME,
+        value=raw_token,
+        max_age=max_age,
+        httponly=True,
+        secure=is_https_request(request),
+        samesite="lax",
+        path="/",
+    )
 
 
 async def require_auth(request: Request) -> Optional[Dict[str, Any]]:
@@ -90,12 +88,8 @@ async def require_auth(request: Request) -> Optional[Dict[str, Any]]:
     return session
 
 
-class LoginPayload(BaseModel):
-    password: str = Field(..., min_length=1)
-
-
-class LineTicketPayload(BaseModel):
-    ticket: str = Field(..., min_length=10)
+_LOGIN_SCHEMA = {"password": Field("str", required=True, min_len=1)}
+_LINE_TICKET_SCHEMA = {"ticket": Field("str", required=True, min_len=10)}
 
 
 @router.get("/status")
@@ -118,10 +112,9 @@ async def auth_status_endpoint(request: Request) -> Dict[str, Any]:
 
 
 @router.post("/login")
-async def login_endpoint(
-    payload: LoginPayload, request: Request, response: Response
-) -> Dict[str, Any]:
-    client_ip = _get_client_ip(request)
+async def login_endpoint(request: Request) -> Response:
+    payload = await parse_validated(request, _LOGIN_SCHEMA)
+    client_ip = get_client_ip(request)
     if not rate_limiter.allow(f"login:{client_ip}", limit=12, window_seconds=60.0):
         raise HTTPException(
             status_code=429,
@@ -133,13 +126,9 @@ async def login_endpoint(
     device = _parse_device_name(request.headers.get("User-Agent", ""))
 
     if not admin_pwd:
-        return {
-            "ok": True,
-            "auth_enabled": False,
-            "authenticated": True,
-        }
+        return JSONResponse({"ok": True, "auth_enabled": False, "authenticated": True})
 
-    if not hmac.compare_digest(payload.password.strip(), admin_pwd):
+    if not hmac.compare_digest(payload["password"].strip(), admin_pwd):
         if rate_limiter.allow(f"login_fail_alert:{client_ip}", limit=3, window_seconds=300.0):
             await dispatch_event_notification(
                 event_id="login_failed",
@@ -150,44 +139,34 @@ async def login_endpoint(
 
     session_info = create_auth_session(device_name=device, ip_address=client_ip)
     raw_token = session_info.pop("raw_token")
-
-    response.set_cookie(
-        key=COOKIE_NAME,
-        value=raw_token,
-        max_age=COOKIE_MAX_AGE,
-        httponly=True,
-        secure=is_https_request(request),
-        samesite="lax",
-        path="/",
-    )
-
     await dispatch_event_notification(
         event_id="login_success",
         title="New Device Login",
         details=f"• Device: {device}\n• IP: {client_ip}",
     )
     broadcast_event("auth_sessions_changed", {"reason": "login"})
-
-    return {
-        "ok": True,
-        "auth_enabled": True,
-        "authenticated": True,
-        "token": raw_token,
-        "session": session_info,
-    }
+    resp = JSONResponse(
+        {
+            "ok": True,
+            "auth_enabled": True,
+            "authenticated": True,
+            "token": raw_token,
+            "session": session_info,
+        }
+    )
+    _set_session_cookie(resp, request, raw_token, COOKIE_MAX_AGE)
+    return resp
 
 
 @router.post("/line-ticket")
-async def exchange_line_ticket_endpoint(
-    payload: LineTicketPayload, request: Request, response: Response
-) -> Dict[str, Any]:
+async def exchange_line_ticket_endpoint(request: Request) -> Response:
     """Exchange a 5-minute single-use LINE magic ticket for an authenticated session cookie."""
-    client_ip = _get_client_ip(request)
+    payload = await parse_validated(request, _LINE_TICKET_SCHEMA)
+    client_ip = get_client_ip(request)
     if not rate_limiter.allow(f"ticket:{client_ip}", limit=15, window_seconds=60.0):
         raise HTTPException(status_code=429, detail="Too many ticket attempts. Try again shortly.")
 
-    valid = consume_line_magic_ticket(payload.ticket)
-    if not valid:
+    if not consume_line_magic_ticket(payload["ticket"]):
         raise HTTPException(
             status_code=401,
             detail="This 5-minute LINE portfolio form link has expired or was already used. Tap 'Update Port' in LINE again.",
@@ -196,38 +175,22 @@ async def exchange_line_ticket_endpoint(
     device = "LINE In-App Browser (Magic Link)"
     session_info = create_auth_session(device_name=device, ip_address=client_ip, ttl_days=7)
     raw_token = session_info.pop("raw_token")
-
-    response.set_cookie(
-        key=COOKIE_NAME,
-        value=raw_token,
-        max_age=7 * 24 * 3600,
-        httponly=True,
-        secure=is_https_request(request),
-        samesite="lax",
-        path="/",
-    )
-
     await dispatch_event_notification(
         event_id="login_success",
         title="LINE Form Ticket Authenticated",
         details=f"• Device: {device}\n• IP: {client_ip}",
     )
     broadcast_event("auth_sessions_changed", {"reason": "line_ticket"})
-
-    return {
-        "ok": True,
-        "authenticated": True,
-        "token": raw_token,
-        "session": session_info,
-    }
+    resp = JSONResponse({"ok": True, "authenticated": True, "token": raw_token, "session": session_info})
+    _set_session_cookie(resp, request, raw_token, 7 * 24 * 3600)
+    return resp
 
 
 @router.post("/logout")
-async def logout_endpoint(request: Request, response: Response) -> Dict[str, Any]:
+async def logout_endpoint(request: Request) -> Response:
     raw_token = _extract_raw_token(request)
     verified = verify_auth_token(raw_token)
     revoke_auth_token(raw_token)
-    response.delete_cookie(key=COOKIE_NAME, path="/")
     broadcast_event(
         "auth_sessions_changed",
         {
@@ -235,10 +198,12 @@ async def logout_endpoint(request: Request, response: Response) -> Dict[str, Any
             "revoked_session_id": int(verified["id"]) if verified else None,
         },
     )
-    return {"ok": True}
+    resp = JSONResponse({"ok": True})
+    resp.delete_cookie(key=COOKIE_NAME, path="/")
+    return resp
 
 
-@router.get("/sessions", dependencies=[Depends(require_auth)])
+@router.get("/sessions", auth_dep=require_auth)
 async def list_sessions_endpoint(request: Request) -> Dict[str, Any]:
     raw_token = _extract_raw_token(request)
     return {
@@ -247,8 +212,9 @@ async def list_sessions_endpoint(request: Request) -> Dict[str, Any]:
     }
 
 
-@router.delete("/sessions/{session_id}", dependencies=[Depends(require_auth)])
-async def revoke_session_endpoint(session_id: int, request: Request) -> Dict[str, Any]:
+@router.delete("/sessions/{session_id}", auth_dep=require_auth)
+async def revoke_session_endpoint(request: Request) -> Dict[str, Any]:
+    session_id = path_int(request, "session_id")
     revoked = revoke_auth_session_by_id(session_id)
     if not revoked:
         raise HTTPException(status_code=404, detail="Session not found")
@@ -257,31 +223,29 @@ async def revoke_session_endpoint(session_id: int, request: Request) -> Dict[str
         "auth_sessions_changed",
         {"reason": "revoked", "revoked_session_id": int(session_id)},
     )
-    client_ip = _get_client_ip(request)
+    client_ip = get_client_ip(request)
     await dispatch_event_notification(
         event_id="session_revoked",
         title="Device Session Revoked",
         details=f"• Session ID #{session_id} was revoked from IP {client_ip}",
     )
-    raw_token = _extract_raw_token(request)
     return {
         "revoked": True,
-        "sessions": list_auth_sessions(current_raw_token=raw_token),
+        "sessions": list_auth_sessions(current_raw_token=_extract_raw_token(request)),
     }
 
 
-@router.post("/logout-all", dependencies=[Depends(require_auth)])
-async def logout_all_devices_endpoint(
-    request: Request, response: Response
-) -> Dict[str, Any]:
+@router.post("/logout-all", auth_dep=require_auth)
+async def logout_all_devices_endpoint(request: Request) -> Response:
     count = revoke_all_auth_sessions()
-    response.delete_cookie(key=COOKIE_NAME, path="/")
     broadcast_event("auth_sessions_changed", {"reason": "logout_all", "revoked_all": True})
 
-    client_ip = _get_client_ip(request)
+    client_ip = get_client_ip(request)
     await dispatch_event_notification(
         event_id="session_revoked",
         title="All Devices Logged Out",
         details=f"• Revoked {count} active session(s) across all devices (triggered from IP {client_ip})",
     )
-    return {"ok": True, "revoked_count": count}
+    resp = JSONResponse({"ok": True, "revoked_count": count})
+    resp.delete_cookie(key=COOKIE_NAME, path="/")
+    return resp

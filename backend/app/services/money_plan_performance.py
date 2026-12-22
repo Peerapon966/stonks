@@ -9,20 +9,29 @@ from app.db.constants import (
 )
 
 
-def _days_since_iso_or_date(raw: Optional[str], now_dt: datetime) -> int:
+def days_since_iso(raw: Optional[str], now_dt: datetime) -> Optional[int]:
     if not raw:
-        return 0
+        return None
     s = str(raw).strip()
     try:
-        if len(s) == 10 and s[4] == "-" and s[7] == "-":
-            dt = datetime.fromisoformat(f"{s}T00:00:00+00:00")
-        else:
-            dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
-            if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=timezone.utc)
+        dt = (
+            datetime.fromisoformat(f"{s}T00:00:00+00:00")
+            if len(s) == 10 and s[4] == "-" and s[7] == "-"
+            else datetime.fromisoformat(s.replace("Z", "+00:00"))
+        )
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
         return max(0, int((now_dt - dt).total_seconds() // 86400))
     except Exception:
-        return 0
+        return None
+
+
+def us_total_capital_usd(us_portfolio_summary: Dict[str, Any]) -> float:
+    if us_portfolio_summary.get("total_capital_usd") is not None:
+        return float(us_portfolio_summary["total_capital_usd"])
+    return float(us_portfolio_summary.get("total_market_value_usd") or 0.0) + float(
+        us_portfolio_summary.get("available_cash_usd") or 0.0
+    )
 
 
 def compute_money_plan_performance(
@@ -59,52 +68,46 @@ def compute_money_plan_performance(
         principal_native = max(cum_in, max(0.0, cost - yld))
         ret_pct = round((tot_pnl / principal_native) * 100.0, 2) if principal_native > 0 else 0.0
 
-        acc["cost_basis"] = round(cost, 2)
-        acc["cost_basis_thb"] = round(cost * mult, 2)
-        acc["unrealized_pnl"] = unrealized
-        acc["unrealized_pnl_thb"] = round(unrealized * mult, 2)
-        acc["realized_pnl"] = round(realized, 2)
-        acc["realized_pnl_thb"] = round(realized * mult, 2)
-        acc["yield_earned"] = round(yld, 2)
-        acc["yield_earned_thb"] = round(yld * mult, 2)
-        acc["total_pnl"] = tot_pnl
-        acc["total_pnl_thb"] = round(tot_pnl * mult, 2)
-        acc["principal_invested_thb"] = round(principal_native * mult, 2)
-        acc["return_pct"] = ret_pct
-        acc["first_tx_date"] = agg.get("first_tx_date")
+        acc.update({
+            "cost_basis": round(cost, 2),
+            "cost_basis_thb": round(cost * mult, 2),
+            "unrealized_pnl": unrealized,
+            "unrealized_pnl_thb": round(unrealized * mult, 2),
+            "realized_pnl": round(realized, 2),
+            "realized_pnl_thb": round(realized * mult, 2),
+            "yield_earned": round(yld, 2),
+            "yield_earned_thb": round(yld * mult, 2),
+            "total_pnl": tot_pnl,
+            "total_pnl_thb": round(tot_pnl * mult, 2),
+            "principal_invested_thb": round(principal_native * mult, 2),
+            "return_pct": ret_pct,
+            "first_tx_date": agg.get("first_tx_date"),
+        })
 
     # 2. US Portfolio performance metrics in THB
-    us_total_usd = float(
-        us_portfolio_summary.get("total_capital_usd")
-        if us_portfolio_summary.get("total_capital_usd") is not None
-        else (
-            float(us_portfolio_summary.get("total_market_value_usd") or 0.0)
-            + float(us_portfolio_summary.get("available_cash_usd") or 0.0)
-        )
-    )
+    us_total_usd = us_total_capital_usd(us_portfolio_summary)
     us_val_thb = round(us_total_usd * safe_fx, 2)
     us_unreal_usd = float(us_portfolio_summary.get("total_unrealized_pnl_usd") or 0.0)
     us_real_usd = float(us_portfolio_summary.get("realized_pnl_usd") or 0.0)
     us_div_usd = float(us_portfolio_summary.get("dividends_usd") or 0.0)
-    us_all_pnl_usd = float(
-        us_portfolio_summary.get("all_time_pnl_usd")
+    us_all_pnl_usd = (
+        float(us_portfolio_summary["all_time_pnl_usd"])
         if us_portfolio_summary.get("all_time_pnl_usd") is not None
         else (us_unreal_usd + us_real_usd + us_div_usd)
     )
-    us_net_contrib_usd = float(
-        us_portfolio_summary.get("net_contributed_capital_usd")
+    us_net_contrib_usd = (
+        float(us_portfolio_summary["net_contributed_capital_usd"])
         if us_portfolio_summary.get("net_contributed_capital_usd") is not None
         else max(0.0, us_total_usd - us_all_pnl_usd)
     )
-    us_ret_pct = float(
-        us_portfolio_summary.get("all_time_return_pct")
+    us_ret_pct = (
+        float(us_portfolio_summary["all_time_return_pct"])
         if us_portfolio_summary.get("all_time_return_pct") is not None
         else ((us_all_pnl_usd / us_net_contrib_usd * 100.0) if us_net_contrib_usd > 0 else 0.0)
     )
 
-    us_txs = us_transactions or []
     us_days = max(
-        (_days_since_iso_or_date(t.get("created_at"), now_utc) for t in us_txs),
+        (days_since_iso(t.get("created_at"), now_utc) or 0 for t in (us_transactions or [])),
         default=(90 if abs(us_all_pnl_usd) > 0.01 else 0),
     )
 
@@ -112,14 +115,10 @@ def compute_money_plan_performance(
     for b in VALID_WEALTH_BUCKETS:
         model_r = MODEL_BASELINE_RETURN_PCT[b]
         if b == "us_portfolio":
-            val_thb = us_val_thb
-            principal_thb = round(us_net_contrib_usd * safe_fx, 2)
-            unreal_thb = round(us_unreal_usd * safe_fx, 2)
-            real_thb = round(us_real_usd * safe_fx, 2)
-            yield_thb = round(us_div_usd * safe_fx, 2)
-            tot_pnl_thb = round(us_all_pnl_usd * safe_fx, 2)
-            act_pct = round(us_ret_pct, 2)
-            days_tracked = us_days
+            val_thb, principal_thb = us_val_thb, round(us_net_contrib_usd * safe_fx, 2)
+            unreal_thb, real_thb = round(us_unreal_usd * safe_fx, 2), round(us_real_usd * safe_fx, 2)
+            yield_thb, tot_pnl_thb = round(us_div_usd * safe_fx, 2), round(us_all_pnl_usd * safe_fx, 2)
+            act_pct, days_tracked = round(us_ret_pct, 2), us_days
         else:
             b_accs = [a for a in enriched_accounts if a["bucket"] == b]
             val_thb = round(sum(float(a["balance_thb"]) for a in b_accs), 2)
@@ -130,28 +129,22 @@ def compute_money_plan_performance(
             tot_pnl_thb = round(unreal_thb + real_thb + yield_thb, 2)
             act_pct = round((tot_pnl_thb / principal_thb) * 100.0, 2) if principal_thb > 0 else 0.0
             days_tracked = max(
-                (
-                    _days_since_iso_or_date(a.get("first_tx_date") or a.get("created_at"), now_utc)
-                    for a in b_accs
-                ),
+                (days_since_iso(a.get("first_tx_date") or a.get("created_at"), now_utc) or 0 for a in b_accs),
                 default=0,
             )
 
-        if b == "cash_emergency":
-            exp_sofar = round(
-                ((1.0 + model_r / 100.0) ** (max(days_tracked, 30) / 365.0) - 1.0) * 100.0, 2
-            ) if principal_thb > 0 else 0.0
-            alpha_pct = round(act_pct - exp_sofar, 2)
-            status = "safety_net"
-        elif principal_thb <= 0 and val_thb <= 0:
-            exp_sofar = 0.0
-            alpha_pct = 0.0
-            status = "empty"
+        if principal_thb <= 0 and val_thb <= 0 and b != "cash_emergency":
+            exp_sofar, alpha_pct, status = 0.0, 0.0, "empty"
         else:
-            eff_days = max(days_tracked, 30)
-            exp_sofar = round(((1.0 + model_r / 100.0) ** (eff_days / 365.0) - 1.0) * 100.0, 2)
+            exp_sofar = (
+                round(((1.0 + model_r / 100.0) ** (max(days_tracked, 30) / 365.0) - 1.0) * 100.0, 2)
+                if (principal_thb > 0 or b != "cash_emergency")
+                else 0.0
+            )
             alpha_pct = round(act_pct - exp_sofar, 2)
-            if days_tracked < 7 and abs(act_pct) < 1.0:
+            if b == "cash_emergency":
+                status = "safety_net"
+            elif days_tracked < 7 and abs(act_pct) < 1.0:
                 status = "on_pace"
             elif alpha_pct >= 1.5:
                 status = "outperforming"
