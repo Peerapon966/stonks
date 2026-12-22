@@ -2,368 +2,24 @@ import re
 from typing import Any, Dict, Optional
 from zoneinfo import ZoneInfo
 
-from app.http import Field, HTTPException, Request, Router, parse_validated, q_bool, q_str, read_json_object
-
-from app.database import (
-    generate_line_link_code,
-    get_public_settings,
-    get_settings,
-    update_settings,
-)
+from app.database import generate_line_link_code, get_public_settings, get_settings, update_settings
 from app.db.constants import VALID_AI_PROVIDERS
+from app.http import Field, HTTPException, Request, Router, parse_validated, q_bool, q_str, read_json_object
 from app.plugins.line_plugin import line_plugin
 from app.routers.auth import require_auth
 from app.scheduler import VALID_WEEKLY_DAYS, get_scheduler_status, reschedule_briefing_job
 from app.services.ai_advisor import fetch_openrouter_models, get_core_system_prompt
 from app.services.ai_news import resolve_ai_provider_config, verify_ai_provider_connection
 from app.services.concurrency import broadcast_event
-from app.services.event_notifier import (
-    SUPPORTED_EVENTS,
-    dispatch_event_notification,
-    get_registered_channels,
-)
+from app.services.event_notifier import SUPPORTED_EVENTS, dispatch_event_notification, get_registered_channels
 from app.services.security import rate_limiter, validate_safe_external_url
 
 MODEL_ID_FORMAT_RE = re.compile(r"^[a-zA-Z0-9._-]+/[a-zA-Z0-9._:@/-]+$")
 FLEX_MODEL_ID_FORMAT_RE = re.compile(r"^[a-zA-Z0-9._:@/-]+$")
-VALID_INVESTOR_LEVELS = {"beginner", "intermediate", "pro"}
-VALID_CURRENCIES = {"USD", "THB"}
-MAX_CUSTOM_PROMPT_LEN = 4000
-_STRIP_FIELDS = (
-    "ai_custom_base_url",
-    "ai_custom_api_key",
-    "ai_flagship_model",
-    "ai_news_model",
-    "line_user_id",
-    "user_timezone",
-    "money_plan_timezone",
-)
+VALID_INVESTOR_LEVELS, VALID_CURRENCIES, MAX_CUSTOM_PROMPT_LEN = {"beginner", "intermediate", "pro"}, {"USD", "THB"}, 4000
+_STRIP_FIELDS = ("ai_custom_base_url", "ai_custom_api_key", "ai_flagship_model", "ai_news_model", "line_user_id", "user_timezone", "money_plan_timezone")
 _LOWER_FIELDS = ("ai_provider", "money_plan_weekly_day")
-_SETTINGS_NOTIFY_KEYS = (
-    "ai_provider",
-    "ai_custom_base_url",
-    "ai_flagship_model",
-    "ai_news_model",
-    "investor_level",
-    "custom_advisor_prompt",
-    "market_schedules",
-    "user_timezone",
-)
-
-router = Router(prefix="/api/settings", auth_dep=require_auth)
-
-
-def _settings_response(
-    pub_settings: Optional[Dict[str, Any]] = None,
-    scheduler_data: Optional[Dict[str, Any]] = None,
-) -> Dict[str, Any]:
-    return {
-        "settings": pub_settings if pub_settings is not None else get_public_settings(),
-        "scheduler": scheduler_data if scheduler_data is not None else get_scheduler_status(),
-        "supported_events": SUPPORTED_EVENTS,
-        "registered_channels": get_registered_channels(),
-        "core_system_prompt": get_core_system_prompt(),
-    }
-
-
-def _resolve_candidate_provider_cfg(
-    raw_settings: Dict[str, Any],
-    provider_override: Optional[str] = None,
-    base_url_override: Optional[str] = None,
-    api_key_override: Optional[str] = None,
-    *,
-    clear_api_key: bool = False,
-    require_custom_url: bool = False,
-) -> Dict[str, Any]:
-    """Resolve candidate AI provider config with SSRF validation & unpersisted-URL key isolation."""
-    raw_prov = str(provider_override or raw_settings.get("ai_provider") or "openrouter").strip().lower()
-    eff_provider = raw_prov if raw_prov in VALID_AI_PROVIDERS else "openrouter"
-    saved_custom_url = str(raw_settings.get("ai_custom_base_url") or "").strip().rstrip("/")
-    candidate_url = (
-        str(base_url_override).strip().rstrip("/")
-        if base_url_override is not None
-        else saved_custom_url
-    )
-    if eff_provider == "custom" and (candidate_url or require_custom_url):
-        candidate_url = validate_safe_external_url(candidate_url, allow_http=False)
-
-    provider_keys = dict(raw_settings.get("ai_provider_keys") or {})
-    clean_key = str(api_key_override or "").strip()
-    if clean_key:
-        provider_keys[eff_provider] = clean_key
-    elif clear_api_key or (eff_provider == "custom" and candidate_url and candidate_url != saved_custom_url):
-        # Clear saved override when reverting to .env or switching to a different unpersisted custom URL
-        provider_keys[eff_provider] = ""
-
-    eff_settings = {
-        **raw_settings,
-        "ai_provider": eff_provider,
-        "ai_custom_base_url": candidate_url,
-        "ai_provider_keys": provider_keys,
-        "ai_custom_api_key": provider_keys.get(eff_provider, ""),
-    }
-    return resolve_ai_provider_config(eff_settings)
-
-
-async def validate_settings_payload(payload: Dict[str, Any]) -> Dict[str, str]:
-    """
-    Server-side validation for PUT /api/settings (never trust frontend input).
-    Returns a dict of {field_key: human_readable_error}. Empty dict means valid.
-    """
-    if not isinstance(payload, dict):
-        return {"_form": "Settings payload must be a JSON object."}
-
-    current = get_settings(include_raw_secrets=False)
-    merged = {**current, **payload}
-    errors: Dict[str, str] = {}
-
-    def _check_bool(key: str, msg: str) -> None:
-        if key in payload and not isinstance(payload[key], bool):
-            errors[key] = msg
-
-    def _check_enum(key: str, allowed: Any, msg: str, *, upper: bool = False) -> None:
-        if key not in payload:
-            return
-        val = payload[key]
-        norm = (val.strip().upper() if upper else val.strip().lower()) if isinstance(val, str) else None
-        if norm not in allowed:
-            errors[key] = msg
-
-    def _check_tz(key: str, req_msg: str) -> None:
-        if key not in payload:
-            return
-        val = payload[key]
-        if not isinstance(val, str) or not val.strip():
-            errors[key] = req_msg
-        else:
-            try:
-                ZoneInfo(val.strip())
-            except Exception:
-                errors[key] = f"Unknown IANA timezone '{val.strip()}'."
-
-    def _check_int_range(key: str, lo: int, hi: int, msg: str) -> None:
-        if key not in payload:
-            return
-        val = payload[key]
-        if isinstance(val, bool) or not isinstance(val, int) or val < lo or val > hi:
-            errors[key] = msg
-
-    def _check_id_list(key: str, valid_ids: set[str], type_msg: str, unknown_prefix: str) -> None:
-        if key not in payload:
-            return
-        raw = payload[key]
-        if not isinstance(raw, list) or not all(isinstance(x, str) for x in raw):
-            errors[key] = type_msg
-        elif unknown := [x for x in raw if x not in valid_ids]:
-            errors[key] = f"{unknown_prefix}: {', '.join(unknown)}."
-
-    # 0. AI Provider & Custom Base URL validation
-    _check_enum("ai_provider", VALID_AI_PROVIDERS, "AI provider must be one of: openrouter, opencode, custom.")
-    eff_provider = str(merged.get("ai_provider") or "openrouter").strip().lower()
-    if eff_provider not in VALID_AI_PROVIDERS:
-        eff_provider = "openrouter"
-
-    if "ai_custom_base_url" in payload or eff_provider == "custom":
-        raw_url = merged.get("ai_custom_base_url")
-        if raw_url is not None and not isinstance(raw_url, str):
-            errors["ai_custom_base_url"] = "Custom Base URL must be a valid URL string."
-        else:
-            clean_url = str(raw_url or "").strip().rstrip("/")
-            if eff_provider == "custom" and not clean_url:
-                errors["ai_custom_base_url"] = (
-                    "Base URL is required when using a Custom OpenAI-compatible provider (e.g. https://api.example.com/v1)."
-                )
-            elif clean_url:
-                try:
-                    validate_safe_external_url(clean_url, allow_http=False)
-                except ValueError as exc:
-                    errors["ai_custom_base_url"] = str(exc)
-
-    if "ai_custom_api_key" in payload:
-        raw_k = payload["ai_custom_api_key"]
-        if raw_k is not None and not isinstance(raw_k, str):
-            errors["ai_custom_api_key"] = "Provider API key must be text."
-        elif isinstance(raw_k, str) and len(raw_k) > 400:
-            errors["ai_custom_api_key"] = "Provider API key is too long."
-
-    # Live-verify new API key, or effective (.env / saved) key when switching provider,
-    # reverting to .env server key, or changing custom base URL.
-    clear_key = bool(payload.get("clear_ai_custom_api_key"))
-    new_key_submitted = (
-        isinstance(payload.get("ai_custom_api_key"), str)
-        and bool(payload["ai_custom_api_key"].strip())
-        and not clear_key
-    )
-    curr_provider = str(current.get("ai_provider") or "openrouter").strip().lower()
-    provider_changed = "ai_provider" in payload and eff_provider != curr_provider
-    custom_url_changed = (
-        eff_provider == "custom"
-        and "ai_custom_base_url" in payload
-        and str(merged.get("ai_custom_base_url") or "").strip().rstrip("/")
-        != str(current.get("ai_custom_base_url") or "").strip().rstrip("/")
-    )
-    if (new_key_submitted or clear_key or provider_changed or custom_url_changed) and not any(
-        k in errors for k in ("ai_provider", "ai_custom_base_url", "ai_custom_api_key")
-    ):
-        raw_settings = get_settings(include_raw_secrets=True)
-        probe_cfg = _resolve_candidate_provider_cfg(
-            raw_settings,
-            provider_override=eff_provider,
-            base_url_override=str(merged.get("ai_custom_base_url") or ""),
-            api_key_override=payload.get("ai_custom_api_key") if new_key_submitted else None,
-            clear_api_key=clear_key,
-        )
-        if probe_cfg["api_key"]:
-            ver = await verify_ai_provider_connection(
-                provider=eff_provider,
-                base_url=probe_cfg["base_url"],
-                api_key=probe_cfg["api_key"],
-                model_id=str(merged.get("ai_flagship_model") or "").strip(),
-            )
-            if not ver.get("ok"):
-                field = str(ver.get("field") or "ai_custom_api_key")
-                err_msg = str(ver.get("error") or "API key verification failed.")
-                using_env_key = not new_key_submitted and (
-                    clear_key or not str((raw_settings.get("ai_provider_keys") or {}).get(eff_provider) or "").strip()
-                )
-                if using_env_key and field == "ai_custom_api_key":
-                    err_msg = f"Server .env API key failed verification — {err_msg}"
-                errors[field] = err_msg
-
-    # 1. AI Model validation (checked against live OpenRouter catalog when using OpenRouter)
-    catalog_ids: set[str] = set()
-    if ("ai_flagship_model" in payload or "ai_news_model" in payload) and eff_provider == "openrouter":
-        catalog = await fetch_openrouter_models(force_refresh=False, provider="openrouter")
-        catalog_ids = {m["id"] for m in catalog if m.get("id")}
-
-    model_re = MODEL_ID_FORMAT_RE if eff_provider == "openrouter" else FLEX_MODEL_ID_FORMAT_RE
-    for key, required in (("ai_flagship_model", True), ("ai_news_model", False)):
-        if key not in payload:
-            continue
-        raw_m = payload[key]
-        if not isinstance(raw_m, str):
-            errors[key] = "Briefing & Chat model ID is required." if required else "News Summarizer model ID must be a string."
-            continue
-        m_id = raw_m.strip()
-        if not m_id:
-            if required:
-                errors[key] = "Briefing & Chat model ID is required."
-            continue
-        if len(m_id) > 200 or not model_re.match(m_id):
-            errors[key] = (
-                "Invalid model ID format (expected 'provider/model-name', e.g. 'anthropic/claude-opus-4.6')."
-                if eff_provider == "openrouter"
-                else "Invalid model ID format (letters, numbers, '.', '_', '-', ':', '/', '@' only)."
-            )
-        elif eff_provider == "openrouter" and catalog_ids and m_id not in catalog_ids:
-            errors[key] = f"Model '{m_id}' was not found in OpenRouter's live catalog. Select a valid model from the list."
-
-    _check_bool("enable_reasoning", "Extended reasoning flag must be true or false.")
-    _check_enum("investor_level", VALID_INVESTOR_LEVELS, "Investment experience level must be one of: beginner, intermediate, pro.")
-
-    if "custom_advisor_prompt" in payload:
-        raw_p = payload["custom_advisor_prompt"]
-        if not isinstance(raw_p, str):
-            errors["custom_advisor_prompt"] = "Additional instructions must be text."
-        elif len(raw_p) > MAX_CUSTOM_PROMPT_LEN:
-            errors["custom_advisor_prompt"] = f"Additional instructions cannot exceed {MAX_CUSTOM_PROMPT_LEN:,} characters."
-
-    # 2. Display Currency & Timezone (Cash is owned exclusively by the Cash Ledger)
-    _check_enum("display_currency", VALID_CURRENCIES, "Display currency must be USD or THB.", upper=True)
-    _check_tz("user_timezone", "Display timezone is required.")
-
-    # 3. Market Schedules (0m .. 1435m, 5-minute steps)
-    if "market_schedules" in payload:
-        raw_sched = payload["market_schedules"]
-        if not isinstance(raw_sched, dict):
-            errors["market_schedules"] = "Market schedules must be an object."
-        else:
-            for mkt_id, cfg in raw_sched.items():
-                if not isinstance(cfg, dict):
-                    errors["market_schedules"] = f"Invalid schedule entry for '{mkt_id}'."
-                    break
-                if "enabled" in cfg and not isinstance(cfg["enabled"], bool):
-                    errors["market_schedules"] = f"Schedule 'enabled' for '{mkt_id}' must be a boolean."
-                    break
-                if "offset_minutes" in cfg:
-                    off = cfg["offset_minutes"]
-                    if isinstance(off, bool) or not isinstance(off, int):
-                        errors["market_schedules"] = f"Schedule offset for '{mkt_id}' must be a whole number of minutes."
-                        break
-                    if off < 0 or off > 1435 or (off % 5) != 0:
-                        errors["market_schedules"] = (
-                            f"Schedule offset for '{mkt_id}' must be between 0 and 1435 minutes in 5-minute increments."
-                        )
-                        break
-
-    # 3b. Weekly Money Plan Digest Schedule
-    _check_bool("money_plan_weekly_digest_enabled", "Weekly Money Plan digest toggle must be true or false.")
-    _check_enum("money_plan_weekly_day", VALID_WEEKLY_DAYS, "Weekly digest day must be one of: mon, tue, wed, thu, fri, sat, sun.")
-    _check_int_range("money_plan_weekly_hour", 0, 23, "Weekly digest hour must be a whole number between 0 and 23.")
-    _check_int_range("money_plan_weekly_minute", 0, 59, "Weekly digest minute must be a whole number between 0 and 59.")
-    _check_tz("money_plan_timezone", "Weekly digest timezone is required.")
-
-    errors.update(line_plugin.validate_user_config(merged, payload))
-    _check_bool("event_notifications_enabled", "Event notifications toggle must be a boolean.")
-    _check_id_list("event_channels", {line_plugin.plugin_id}, "Event channels must be a list of channel IDs.", "Unknown notification channel(s)")
-    _check_id_list("subscribed_events", {e["id"] for e in SUPPORTED_EVENTS}, "Subscribed events must be a list of event IDs.", "Unknown event ID(s)")
-    return errors
-
-
-@router.get("")
-async def get_settings_endpoint(_request: Request) -> Dict[str, Any]:
-    return _settings_response()
-
-
-@router.put("")
-async def update_settings_endpoint(request: Request) -> Dict[str, Any]:
-    payload = await read_json_object(request)
-    field_errors = await validate_settings_payload(payload)
-    if field_errors:
-        first_err = next(iter(field_errors.values()))
-        raise HTTPException(
-            status_code=422,
-            detail={"message": first_err, "field_errors": field_errors},
-        )
-
-    sanitized = dict(payload)
-    # Never allow client PUT /api/settings to forge server-managed link codes or overwrite ledger cash
-    for protected in ("line_link_code", "line_link_code_expires_at", "available_cash_usd"):
-        sanitized.pop(protected, None)
-    for key in _STRIP_FIELDS:
-        if isinstance(sanitized.get(key), str):
-            sanitized[key] = sanitized[key].strip()
-    for key in _LOWER_FIELDS:
-        if isinstance(sanitized.get(key), str):
-            sanitized[key] = sanitized[key].strip().lower()
-    if isinstance(sanitized.get("display_currency"), str):
-        sanitized["display_currency"] = sanitized["display_currency"].strip().upper()
-
-    updated = update_settings(sanitized)
-    sched = reschedule_briefing_job()
-    pub_settings = get_public_settings()
-    broadcast_event("settings_updated", {"settings": pub_settings, "scheduler": sched})
-    if any(k in payload for k in _SETTINGS_NOTIFY_KEYS):
-        mins = int(updated.get("schedule_minutes_before_open") or 0)
-        hrs, rem = divmod(mins, 60)
-        news_model_label = (updated.get("ai_news_model") or "").strip() or "Same as Briefing"
-        provider_cfg = resolve_ai_provider_config(updated)
-        await dispatch_event_notification(
-            event_id="settings_updated",
-            title="Settings / Schedule Updated",
-            details=(
-                f"• AI Provider: {provider_cfg['provider_label']}\n"
-                f"• Briefing Model: {updated.get('ai_flagship_model')}\n"
-                f"• News Model: {news_model_label}\n"
-                f"• Advisor Level: {str(updated.get('investor_level') or 'beginner').title()}\n"
-                f"• Timezone: {updated.get('user_timezone')}\n"
-                f"• US Briefing: {hrs}h {rem:02d}m before open "
-                f"({'Enabled' if updated.get('schedule_enabled') else 'Paused'})"
-            ),
-        )
-    return _settings_response(pub_settings, sched)
-
-
+_SETTINGS_NOTIFY_KEYS = ("ai_provider", "ai_custom_base_url", "ai_flagship_model", "ai_news_model", "investor_level", "custom_advisor_prompt", "market_schedules", "user_timezone")
 _TEST_AI_SCHEMA = {
     "ai_provider": Field("str", default=None, nullable=True, max_len=32),
     "ai_custom_base_url": Field("str", default=None, nullable=True, max_len=300),
@@ -372,68 +28,177 @@ _TEST_AI_SCHEMA = {
     "clear_ai_custom_api_key": Field("bool", default=False),
 }
 
+router = Router(prefix="/api/settings", auth_dep=require_auth)
+
+
+def _settings_response(pub: Optional[Dict[str, Any]] = None, sched: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    return {"settings": pub if pub is not None else get_public_settings(), "scheduler": sched if sched is not None else get_scheduler_status(), "supported_events": SUPPORTED_EVENTS, "registered_channels": get_registered_channels(), "core_system_prompt": get_core_system_prompt()}
+
+
+def _resolve_candidate_provider_cfg(raw: Dict[str, Any], provider_override: Optional[str] = None, base_url_override: Optional[str] = None, api_key_override: Optional[str] = None, *, clear_api_key: bool = False, require_custom_url: bool = False) -> Dict[str, Any]:
+    raw_p = str(provider_override or raw.get("ai_provider") or "openrouter").strip().lower()
+    eff_p = raw_p if raw_p in VALID_AI_PROVIDERS else "openrouter"
+    saved_url = str(raw.get("ai_custom_base_url") or "").strip().rstrip("/")
+    cand_url = str(base_url_override).strip().rstrip("/") if base_url_override is not None else saved_url
+    if eff_p == "custom" and (cand_url or require_custom_url):
+        cand_url = validate_safe_external_url(cand_url, allow_http=False)
+    pkeys = dict(raw.get("ai_provider_keys") or {})
+    if clean_k := str(api_key_override or "").strip(): pkeys[eff_p] = clean_k
+    elif clear_api_key or (eff_p == "custom" and cand_url and cand_url != saved_url): pkeys[eff_p] = ""
+    return resolve_ai_provider_config({**raw, "ai_provider": eff_p, "ai_custom_base_url": cand_url, "ai_provider_keys": pkeys, "ai_custom_api_key": pkeys.get(eff_p, "")})
+
+
+async def validate_settings_payload(payload: Dict[str, Any]) -> Dict[str, str]:
+    if not isinstance(payload, dict): return {"_form": "Settings payload must be a JSON object."}
+    current = get_settings(include_raw_secrets=False)
+    merged, errors = {**current, **payload}, {}
+
+    for k, msg in (("enable_reasoning", "Extended reasoning flag must be true or false."), ("money_plan_weekly_digest_enabled", "Weekly Money Plan digest toggle must be true or false."), ("event_notifications_enabled", "Event notifications toggle must be a boolean.")):
+        if k in payload and not isinstance(payload[k], bool): errors[k] = msg
+    for k, allowed, upper, msg in (
+        ("ai_provider", VALID_AI_PROVIDERS, False, "AI provider must be one of: openrouter, opencode, custom."),
+        ("investor_level", VALID_INVESTOR_LEVELS, False, "Investment experience level must be one of: beginner, intermediate, pro."),
+        ("display_currency", VALID_CURRENCIES, True, "Display currency must be USD or THB."),
+        ("money_plan_weekly_day", VALID_WEEKLY_DAYS, False, "Weekly digest day must be one of: mon, tue, wed, thu, fri, sat, sun."),
+    ):
+        if k in payload:
+            v = payload[k]
+            norm = (v.strip().upper() if upper else v.strip().lower()) if isinstance(v, str) else None
+            if norm not in allowed:
+                errors[k] = msg
+    for k, lo, hi, msg in (("money_plan_weekly_hour", 0, 23, "Weekly digest hour must be a whole number between 0 and 23."), ("money_plan_weekly_minute", 0, 59, "Weekly digest minute must be a whole number between 0 and 59.")):
+        if k in payload and (isinstance(v := payload[k], bool) or not isinstance(v, int) or v < lo or v > hi): errors[k] = msg
+    for k, req_msg in (("user_timezone", "Display timezone is required."), ("money_plan_timezone", "Weekly digest timezone is required.")):
+        if k in payload:
+            if not isinstance(v := payload[k], str) or not v.strip(): errors[k] = req_msg
+            else:
+                try: ZoneInfo(v.strip())
+                except Exception: errors[k] = f"Unknown IANA timezone '{v.strip()}'."
+    for k, valid_ids, tmsg, upref in (("event_channels", {line_plugin.plugin_id}, "Event channels must be a list of channel IDs.", "Unknown notification channel(s)"), ("subscribed_events", {e["id"] for e in SUPPORTED_EVENTS}, "Subscribed events must be a list of event IDs.", "Unknown event ID(s)")):
+        if k in payload:
+            if not isinstance(raw := payload[k], list) or not all(isinstance(x, str) for x in raw): errors[k] = tmsg
+            elif unk := [x for x in raw if x not in valid_ids]: errors[k] = f"{upref}: {', '.join(unk)}."
+
+    eff_p = str(merged.get("ai_provider") or "openrouter").strip().lower()
+    eff_p = eff_p if eff_p in VALID_AI_PROVIDERS else "openrouter"
+    if "ai_custom_base_url" in payload or eff_p == "custom":
+        raw_url = merged.get("ai_custom_base_url")
+        if raw_url is not None and not isinstance(raw_url, str): errors["ai_custom_base_url"] = "Custom Base URL must be a valid URL string."
+        else:
+            clean_url = str(raw_url or "").strip().rstrip("/")
+            if eff_p == "custom" and not clean_url: errors["ai_custom_base_url"] = "Base URL is required when using a Custom OpenAI-compatible provider (e.g. https://api.example.com/v1)."
+            elif clean_url:
+                try: validate_safe_external_url(clean_url, allow_http=False)
+                except ValueError as exc: errors["ai_custom_base_url"] = str(exc)
+
+    if "ai_custom_api_key" in payload:
+        rk = payload["ai_custom_api_key"]
+        if rk is not None and not isinstance(rk, str): errors["ai_custom_api_key"] = "Provider API key must be text."
+        elif isinstance(rk, str) and len(rk) > 400: errors["ai_custom_api_key"] = "Provider API key is too long."
+
+    clear_key = bool(payload.get("clear_ai_custom_api_key"))
+    new_key = isinstance(payload.get("ai_custom_api_key"), str) and bool(payload["ai_custom_api_key"].strip()) and not clear_key
+    prov_chg = "ai_provider" in payload and eff_p != str(current.get("ai_provider") or "openrouter").strip().lower()
+    url_chg = eff_p == "custom" and "ai_custom_base_url" in payload and str(merged.get("ai_custom_base_url") or "").strip().rstrip("/") != str(current.get("ai_custom_base_url") or "").strip().rstrip("/")
+    if (new_key or clear_key or prov_chg or url_chg) and not any(k in errors for k in ("ai_provider", "ai_custom_base_url", "ai_custom_api_key")):
+        raw_s = get_settings(include_raw_secrets=True)
+        pcfg = _resolve_candidate_provider_cfg(raw_s, eff_p, str(merged.get("ai_custom_base_url") or ""), payload.get("ai_custom_api_key") if new_key else None, clear_api_key=clear_key)
+        if pcfg["api_key"]:
+            ver = await verify_ai_provider_connection(eff_p, pcfg["base_url"], pcfg["api_key"], str(merged.get("ai_flagship_model") or "").strip())
+            if not ver.get("ok"):
+                field, emsg = str(ver.get("field") or "ai_custom_api_key"), str(ver.get("error") or "API key verification failed.")
+                if not new_key and (clear_key or not str((raw_s.get("ai_provider_keys") or {}).get(eff_p) or "").strip()) and field == "ai_custom_api_key":
+                    emsg = f"Server .env API key failed verification — {emsg}"
+                errors[field] = emsg
+
+    catalog_ids = {m["id"] for m in await fetch_openrouter_models(False, "openrouter") if m.get("id")} if (("ai_flagship_model" in payload or "ai_news_model" in payload) and eff_p == "openrouter") else set()
+    m_re = MODEL_ID_FORMAT_RE if eff_p == "openrouter" else FLEX_MODEL_ID_FORMAT_RE
+    for k, req in (("ai_flagship_model", True), ("ai_news_model", False)):
+        if k not in payload: continue
+        if not isinstance(rm := payload[k], str): errors[k] = "Briefing & Chat model ID is required." if req else "News Summarizer model ID must be a string."
+        elif not (mid := rm.strip()):
+            if req: errors[k] = "Briefing & Chat model ID is required."
+        elif len(mid) > 200 or not m_re.match(mid):
+            errors[k] = "Invalid model ID format (expected 'provider/model-name', e.g. 'anthropic/claude-opus-4.6')." if eff_p == "openrouter" else "Invalid model ID format (letters, numbers, '.', '_', '-', ':', '/', '@' only)."
+        elif eff_p == "openrouter" and catalog_ids and mid not in catalog_ids:
+            errors[k] = f"Model '{mid}' was not found in OpenRouter's live catalog. Select a valid model from the list."
+
+    if "custom_advisor_prompt" in payload:
+        rp = payload["custom_advisor_prompt"]
+        if not isinstance(rp, str): errors["custom_advisor_prompt"] = "Additional instructions must be text."
+        elif len(rp) > MAX_CUSTOM_PROMPT_LEN: errors["custom_advisor_prompt"] = f"Additional instructions cannot exceed {MAX_CUSTOM_PROMPT_LEN:,} characters."
+
+    if "market_schedules" in payload:
+        rs = payload["market_schedules"]
+        if not isinstance(rs, dict): errors["market_schedules"] = "Market schedules must be an object."
+        else:
+            for mid, cfg in rs.items():
+                if not isinstance(cfg, dict): errors["market_schedules"] = f"Invalid schedule entry for '{mid}'."; break
+                if "enabled" in cfg and not isinstance(cfg["enabled"], bool): errors["market_schedules"] = f"Schedule 'enabled' for '{mid}' must be a boolean."; break
+                if "offset_minutes" in cfg:
+                    off = cfg["offset_minutes"]
+                    if isinstance(off, bool) or not isinstance(off, int): errors["market_schedules"] = f"Schedule offset for '{mid}' must be a whole number of minutes."; break
+                    if off < 0 or off > 1435 or (off % 5) != 0: errors["market_schedules"] = f"Schedule offset for '{mid}' must be between 0 and 1435 minutes in 5-minute increments."; break
+
+    errors.update(line_plugin.validate_user_config(merged, payload))
+    return errors
+
+
+@router.get("")
+async def get_settings_endpoint(_request: Request) -> Dict[str, Any]: return _settings_response()
+
+
+@router.put("")
+async def update_settings_endpoint(request: Request) -> Dict[str, Any]:
+    payload = await read_json_object(request)
+    if errs := await validate_settings_payload(payload):
+        raise HTTPException(status_code=422, detail={"message": next(iter(errs.values())), "field_errors": errs})
+    san = {k: v for k, v in payload.items() if k not in ("line_link_code", "line_link_code_expires_at", "available_cash_usd")}
+    for k in _STRIP_FIELDS:
+        if isinstance(san.get(k), str): san[k] = san[k].strip()
+    for k in _LOWER_FIELDS:
+        if isinstance(san.get(k), str): san[k] = san[k].strip().lower()
+    if isinstance(san.get("display_currency"), str): san["display_currency"] = san["display_currency"].strip().upper()
+
+    updated, sched, pub = update_settings(san), reschedule_briefing_job(), get_public_settings()
+    broadcast_event("settings_updated", {"settings": pub, "scheduler": sched})
+    if any(k in payload for k in _SETTINGS_NOTIFY_KEYS):
+        hrs, rem = divmod(int(updated.get("schedule_minutes_before_open") or 0), 60)
+        await dispatch_event_notification(
+            "settings_updated", "Settings / Schedule Updated",
+            f"• AI Provider: {resolve_ai_provider_config(updated)['provider_label']}\n• Briefing Model: {updated.get('ai_flagship_model')}\n"
+            f"• News Model: {(updated.get('ai_news_model') or '').strip() or 'Same as Briefing'}\n• Advisor Level: {str(updated.get('investor_level') or 'beginner').title()}\n"
+            f"• Timezone: {updated.get('user_timezone')}\n• US Briefing: {hrs}h {rem:02d}m before open ({'Enabled' if updated.get('schedule_enabled') else 'Paused'})",
+        )
+    return _settings_response(pub, sched)
+
 
 @router.get("/models")
 async def get_openrouter_models_endpoint(request: Request) -> Dict[str, Any]:
-    force_refresh = q_bool(request, "force_refresh", default=False)
-    provider = q_str(request, "provider", default="")
-    base_url = q_str(request, "base_url", default="", max_len=300)
-    raw_settings = get_settings(include_raw_secrets=True)
+    bu = q_str(request, "base_url", default="", max_len=300)
     try:
-        cfg = _resolve_candidate_provider_cfg(
-            raw_settings,
-            provider_override=provider or None,
-            base_url_override=base_url if base_url.strip() else None,
-        )
+        cfg = _resolve_candidate_provider_cfg(get_settings(True), q_str(request, "provider", default="") or None, bu if bu.strip() else None)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-    models = await fetch_openrouter_models(
-        force_refresh=force_refresh,
-        provider=cfg["provider"],
-        base_url=cfg["base_url"],
-        api_key=cfg["api_key"],
-    )
+    models = await fetch_openrouter_models(q_bool(request, "force_refresh", default=False), cfg["provider"], cfg["base_url"], cfg["api_key"])
     return {"provider": cfg["provider"], "count": len(models), "models": models}
 
 
 @router.post("/test-ai")
 async def test_ai_provider_endpoint(request: Request) -> Dict[str, Any]:
-    """Live-verify either the active saved/server API key or a newly entered API key."""
-    payload = await parse_validated(request, _TEST_AI_SCHEMA)
+    p = await parse_validated(request, _TEST_AI_SCHEMA)
     if not rate_limiter.allow("test_ai_provider", limit=20, window_seconds=60.0):
-        raise HTTPException(
-            status_code=429,
-            detail="Too many provider verification requests. Please wait a minute.",
-        )
-
-    raw_settings = get_settings(include_raw_secrets=True)
+        raise HTTPException(status_code=429, detail="Too many provider verification requests. Please wait a minute.")
+    raw = get_settings(True)
     try:
-        cfg = _resolve_candidate_provider_cfg(
-            raw_settings,
-            provider_override=payload["ai_provider"],
-            base_url_override=payload["ai_custom_base_url"],
-            api_key_override=payload["ai_custom_api_key"],
-            clear_api_key=bool(payload["clear_ai_custom_api_key"]),
-            require_custom_url=True,
-        )
+        cfg = _resolve_candidate_provider_cfg(raw, p["ai_provider"], p["ai_custom_base_url"], p["ai_custom_api_key"], clear_api_key=bool(p["clear_ai_custom_api_key"]), require_custom_url=True)
     except ValueError as exc:
         return {"ok": False, "field": "ai_custom_base_url", "error": str(exc)}
-
-    candidate_model = str(
-        payload["ai_flagship_model"] or raw_settings.get("ai_flagship_model") or ""
-    ).strip()
-    return await verify_ai_provider_connection(
-        provider=cfg["provider"],
-        base_url=cfg["base_url"],
-        api_key=cfg["api_key"],
-        model_id=candidate_model,
-    )
+    return await verify_ai_provider_connection(cfg["provider"], cfg["base_url"], cfg["api_key"], str(p["ai_flagship_model"] or raw.get("ai_flagship_model") or "").strip())
 
 
-def _require_plugin(plugin_id: str) -> Any:
-    if plugin_id != line_plugin.plugin_id:
-        raise HTTPException(status_code=404, detail=f"Plugin '{plugin_id}' not found")
+def _require_plugin(pid: str) -> Any:
+    if pid != line_plugin.plugin_id: raise HTTPException(status_code=404, detail=f"Plugin '{pid}' not found")
     return line_plugin
 
 
