@@ -1,4 +1,5 @@
-import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import type { FunctionComponent } from 'preact';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { Bell, Bot, Check, Clock, Loader2, Save, ShieldAlert } from '../components/icons';
 import {
   AiKeyHealth,
@@ -16,13 +17,13 @@ import {
 } from '../api';
 import { LoadingSpinner } from '../components/LoadingSpinner';
 
-const AiAdvisorSection = lazyNamed(() => import('./settings/AiAdvisorSection'), 'AiAdvisorSection');
-const ChannelsSection = lazyNamed(() => import('./settings/ChannelsSection'), 'ChannelsSection');
-const ScheduleSection = lazyNamed(() => import('./settings/ScheduleSection'), 'ScheduleSection');
-const SecurityAlertsSection = lazyNamed(
-  () => import('./settings/SecurityAlertsSection'),
-  'SecurityAlertsSection'
+const settingsFallback = (
+  <div className="flex min-h-[260px] items-center justify-center card"><LoadingSpinner label="Loading settings..." /></div>
 );
+const AiAdvisorSection = lazyNamed(() => import('./settings/AiAdvisorSection'), 'AiAdvisorSection', settingsFallback);
+const ChannelsSection = lazyNamed(() => import('./settings/ChannelsSection'), 'ChannelsSection', settingsFallback);
+const ScheduleSection = lazyNamed(() => import('./settings/ScheduleSection'), 'ScheduleSection', settingsFallback);
+const SecurityAlertsSection = lazyNamed(() => import('./settings/SecurityAlertsSection'), 'SecurityAlertsSection', settingsFallback);
 
 const MODEL_ID_FORMAT_RE = /^[a-zA-Z0-9._-]+\/[a-zA-Z0-9._:@/-]+$/;
 const FLEX_MODEL_ID_FORMAT_RE = /^[a-zA-Z0-9._:@/-]+$/;
@@ -58,7 +59,7 @@ const SETTINGS_NAV_ITEMS: Array<{
   id: SettingsSectionId;
   label: string;
   shortLabel: string;
-  icon: React.FC<{ className?: string }>;
+  icon: FunctionComponent<{ className?: string }>;
 }> = [
   { id: 'ai', label: 'AI Advisor Model', shortLabel: 'AI Model', icon: Bot },
   { id: 'channels', label: 'Notification Plugins', shortLabel: 'Plugins', icon: Bell },
@@ -106,7 +107,7 @@ interface SettingsPageProps {
   onLoggedOutAll: () => void;
 }
 
-export const SettingsPage: React.FC<SettingsPageProps> = ({
+export const SettingsPage = ({
   activeSection,
   onActiveSectionChange,
   authSessionsVersion = 0,
@@ -120,7 +121,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   onDirtyChange,
   onSettingsChanged,
   onLoggedOutAll,
-}) => {
+}: SettingsPageProps) => {
   const [formSettings, setFormSettings] = useState<AppSettings>(settings);
   const [models, setModels] = useState<OpenRouterModel[]>([]);
   const [modelsProvider, setModelsProvider] = useState<string>('');
@@ -300,7 +301,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     if (targetTab && targetTab !== activeSection) onActiveSectionChange(targetTab);
   };
 
-  const handleSaveSettings = async (e?: React.FormEvent) => {
+  const handleSaveSettings = async (e?: Event) => {
     if (e) e.preventDefault();
     if (Object.keys(clientValidationErrors).length > 0) {
       focusFirstErrorTab(clientValidationErrors);
@@ -381,19 +382,19 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               ? `inline-flex shrink-0 items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold transition ${
                   isActive
                     ? 'border-emerald-500/50 bg-emerald-500 text-slate-950 shadow'
-                    : 'border-slate-800 bg-slate-900/80 text-slate-300 hover:text-white'
+                    : 'border-slate-800 bg-slate-900/75 text-slate-300 hover:text-white'
                 }`
               : `group flex w-full items-center gap-3 rounded-xl border-l-4 px-3.5 py-2.5 text-left text-xs sm:text-sm font-semibold transition ${
                   isActive
-                    ? 'border-emerald-400 bg-slate-800/90 text-white shadow-sm'
-                    : 'border-transparent text-slate-400 hover:bg-slate-900/70 hover:text-slate-200'
+                    ? 'border-emerald-400 bg-slate-800/80 text-white shadow-sm'
+                    : 'border-transparent text-slate-400 hover:bg-slate-900/75 hover:text-slate-200'
                 }`
           }
         >
           <Icon
             className={
               mobile
-                ? 'h-3.5 w-3.5'
+                ? 'ico-sm'
                 : `h-4 w-4 shrink-0 ${
                     isActive ? 'text-emerald-400' : 'text-slate-500 group-hover:text-slate-300'
                   }`
@@ -426,72 +427,64 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         </aside>
 
         <section className="md:col-span-9 space-y-6">
-          <Suspense
-            fallback={
-              <div className="flex min-h-[260px] items-center justify-center rounded-2xl border border-slate-800 bg-slate-900/75">
-                <LoadingSpinner label="Loading settings..." />
-              </div>
-            }
-          >
-            {activeSection === 'ai' && (
-              <AiAdvisorSection
-                formSettings={formSettings}
-                savedSettings={settings}
-                models={models}
-                loadingModels={loadingModels}
-                coreSystemPrompt={coreSystemPrompt}
-                validationErrors={validationErrors}
-                aiKeyHealth={aiKeyHealth}
-                onUpdateAiKeyHealth={onUpdateAiKeyHealth}
-                onChangeSettings={setFormSettings}
-                onRefreshModels={() => loadModels(true, activeProvider, activeCustomBaseUrl)}
-                onSubmit={handleSaveSettings}
-              />
-            )}
-            {activeSection === 'channels' && (
-              <ChannelsSection
-                formSettings={formSettings}
-                pluginsToRender={pluginsToRender}
-                validationErrors={validationErrors}
-                hasValidationErrors={hasValidationErrors}
-                onChangeSettings={setFormSettings}
-                onSettingsChanged={onSettingsChanged}
-                onServerFieldErrors={setServerFieldErrors}
-                onFocusFirstErrorTab={focusFirstErrorTab}
-                onSubmit={handleSaveSettings}
-              />
-            )}
-            {activeSection === 'general' && (
-              <ScheduleSection
-                formSettings={formSettings}
-                scheduler={scheduler}
-                validationErrors={validationErrors}
-                onChangeSettings={setFormSettings}
-                onSubmit={handleSaveSettings}
-              />
-            )}
-            {activeSection === 'security' && (
-              <SecurityAlertsSection
-                formSettings={formSettings}
-                pluginsToRender={pluginsToRender}
-                supportedEvents={supportedEvents}
-                hasAnyChannelConfigured={hasAnyChannelConfigured}
-                authSessionsVersion={authSessionsVersion}
-                activeTz={formSettings.user_timezone || 'UTC'}
-                onChangeSettings={setFormSettings}
-                onLoggedOutAll={onLoggedOutAll}
-                onSubmit={handleSaveSettings}
-              />
-            )}
-          </Suspense>
+          {activeSection === 'ai' && (
+            <AiAdvisorSection
+              formSettings={formSettings}
+              savedSettings={settings}
+              models={models}
+              loadingModels={loadingModels}
+              coreSystemPrompt={coreSystemPrompt}
+              validationErrors={validationErrors}
+              aiKeyHealth={aiKeyHealth}
+              onUpdateAiKeyHealth={onUpdateAiKeyHealth}
+              onChangeSettings={setFormSettings}
+              onRefreshModels={() => loadModels(true, activeProvider, activeCustomBaseUrl)}
+              onSubmit={handleSaveSettings}
+            />
+          )}
+          {activeSection === 'channels' && (
+            <ChannelsSection
+              formSettings={formSettings}
+              pluginsToRender={pluginsToRender}
+              validationErrors={validationErrors}
+              hasValidationErrors={hasValidationErrors}
+              onChangeSettings={setFormSettings}
+              onSettingsChanged={onSettingsChanged}
+              onServerFieldErrors={setServerFieldErrors}
+              onFocusFirstErrorTab={focusFirstErrorTab}
+              onSubmit={handleSaveSettings}
+            />
+          )}
+          {activeSection === 'general' && (
+            <ScheduleSection
+              formSettings={formSettings}
+              scheduler={scheduler}
+              validationErrors={validationErrors}
+              onChangeSettings={setFormSettings}
+              onSubmit={handleSaveSettings}
+            />
+          )}
+          {activeSection === 'security' && (
+            <SecurityAlertsSection
+              formSettings={formSettings}
+              pluginsToRender={pluginsToRender}
+              supportedEvents={supportedEvents}
+              hasAnyChannelConfigured={hasAnyChannelConfigured}
+              authSessionsVersion={authSessionsVersion}
+              activeTz={formSettings.user_timezone || 'UTC'}
+              onChangeSettings={setFormSettings}
+              onLoggedOutAll={onLoggedOutAll}
+              onSubmit={handleSaveSettings}
+            />
+          )}
         </section>
       </div>
 
       {(hasUnsavedConfigChanges || settingsSavedMsg || hasValidationErrors) && (
         <div className="fixed bottom-4 inset-x-3.5 sm:left-1/2 sm:right-auto sm:-translate-x-1/2 sm:w-full sm:max-w-lg z-40">
           <div
-            className={`flex items-center justify-between gap-3 rounded-2xl border bg-slate-900/95 px-4 py-3 shadow-2xl backdrop-blur-md ${
-              hasValidationErrors ? 'border-rose-500/60' : 'border-slate-700/90'
+            className={`flex items-center justify-between gap-3 rounded-2xl border bg-slate-900/90 px-4 py-3 shadow-2xl backdrop-blur-md ${
+              hasValidationErrors ? 'border-rose-500/60' : 'border-slate-700'
             }`}
           >
             <div className="min-w-0 text-xs font-semibold">
@@ -505,7 +498,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   saving
                 </button>
               ) : settingsSavedMsg ? (
-                <span className="flex items-center gap-1.5 text-emerald-400">
+                <span className="row-sm text-emerald-400">
                   <Check className="h-4 w-4 shrink-0" />
                   {settingsSavedMsg}
                 </span>

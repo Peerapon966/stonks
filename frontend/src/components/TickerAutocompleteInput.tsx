@@ -1,4 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
+import type { FunctionComponent } from 'preact';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { Loader2, Search } from './icons';
 import { api, TickerSearchResult } from '../api';
 import { useDismiss } from '../hooks/useCommon';
@@ -18,7 +19,7 @@ interface TickerAutocompleteInputProps {
   iconPosition?: 'left' | 'right';
 }
 
-export const TickerAutocompleteInput: React.FC<TickerAutocompleteInputProps> = ({
+export const TickerAutocompleteInput: FunctionComponent<TickerAutocompleteInputProps> = ({
   value,
   onChange,
   onSelect,
@@ -76,8 +77,8 @@ export const TickerAutocompleteInput: React.FC<TickerAutocompleteInputProps> = (
         maxLength={maxLength}
         autoComplete="off"
         onFocus={() => setShowDropdown(true)}
-        onChange={(e) => {
-          onChange(e.target.value.toUpperCase());
+        onInput={(e) => {
+          onChange(e.currentTarget.value.toUpperCase());
           setShowDropdown(true);
         }}
         placeholder={placeholder}

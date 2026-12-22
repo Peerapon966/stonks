@@ -1,4 +1,5 @@
-import React, { useRef, useState } from 'react';
+import type { ComponentType } from 'preact';
+import { useRef, useState } from 'preact/hooks';
 import {
   LayoutDashboard,
   Loader2,
@@ -37,7 +38,7 @@ interface TopNavHeaderProps {
 const NAV_ITEMS: Array<{
   id: AppTabId;
   label: string;
-  Icon: React.ComponentType<{ className?: string }>;
+  Icon: ComponentType<{ className?: string }>;
   desktopIconClass?: string;
 }> = [
   { id: 'money_plan', label: 'Money Plan', Icon: Target, desktopIconClass: 'text-emerald-400' },
@@ -51,7 +52,7 @@ const CURRENCIES: Array<{ id: Currency; label: string }> = [
   { id: 'THB', label: 'THB ฿' },
 ];
 
-export const TopNavHeader: React.FC<TopNavHeaderProps> = ({
+export const TopNavHeader = ({
   activeTab,
   currency,
   marketStatus,
@@ -66,7 +67,7 @@ export const TopNavHeader: React.FC<TopNavHeaderProps> = ({
   onOpenTransactionModal,
   onOpenRunBriefingModal,
   onLogout,
-}) => {
+}: TopNavHeaderProps) => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const headerRef = useRef<HTMLElement>(null);
 
@@ -126,7 +127,7 @@ export const TopNavHeader: React.FC<TopNavHeaderProps> = ({
   return (
     <header
       ref={headerRef}
-      className="sticky top-0 shrink-0 z-30 border-b border-slate-800/90 bg-slate-950/95 backdrop-blur-md"
+      className="sticky top-0 shrink-0 z-30 border-b border-slate-800 bg-slate-950/80 backdrop-blur-md"
     >
       <div className="mx-auto flex max-w-[1600px] items-center justify-between gap-3 px-4 py-2.5 sm:px-6 sm:py-3">
         <div className="flex items-center gap-3 md:gap-5 min-w-0">
@@ -139,12 +140,12 @@ export const TopNavHeader: React.FC<TopNavHeaderProps> = ({
               <TrendingUp className="h-4 w-4 sm:h-5 sm:w-5 stroke-[2.5]" />
             </div>
             <div className="min-w-0">
-              <div className="flex items-center gap-1.5 min-w-0">
+              <div className="row-sm min-w-0">
                 <span className="text-base sm:text-lg font-black tracking-tight text-white leading-none shrink-0">
                   STONKS
                 </span>
                 <MarketStatusBadge marketStatus={marketStatus} />
-                <span className="inline-flex items-center gap-1 min-w-0 rounded-md border border-slate-800 bg-slate-900 px-1.5 py-0.5 t10 font-bold text-slate-300 md:hidden">
+                <span className="iflex-sm min-w-0 rounded-md border border-slate-800 bg-slate-900 px-1.5 py-0.5 t10 font-bold text-slate-300 md:hidden">
                   <span className="truncate">{activeLabel}</span>
                   {isCashNegative && (
                     <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-400" />
@@ -187,7 +188,7 @@ export const TopNavHeader: React.FC<TopNavHeaderProps> = ({
                   />
                 )}
                 {id === 'news' && newsCount > 0 && (
-                  <span className="rounded bg-slate-950/90 px-1.5 py-0.2 font-mono t10 text-slate-400">
+                  <span className="rounded bg-slate-950/80 px-1.5 py-0.2 font-mono t10 text-slate-400">
                     {newsCount}
                   </span>
                 )}
@@ -234,7 +235,7 @@ export const TopNavHeader: React.FC<TopNavHeaderProps> = ({
       </div>
 
       {mobileMenuOpen && (
-        <div className="border-t border-slate-800/90 bg-slate-950/98 px-4 py-3.5 shadow-2xl md:hidden space-y-3">
+        <div className="border-t border-slate-800 bg-slate-950/98 px-4 py-3.5 shadow-2xl md:hidden space-y-3">
           <div className="grid grid-cols-2 gap-2">
             {NAV_ITEMS.map(({ id, label, Icon }) => (
               <button
@@ -244,7 +245,7 @@ export const TopNavHeader: React.FC<TopNavHeaderProps> = ({
                 className={`flex flex-col items-center justify-center gap-1 rounded-xl border py-2.5 text-xs font-bold transition ${
                   activeTab === id
                     ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
-                    : 'border-slate-800 bg-slate-900/80 text-slate-300'
+                    : 'border-slate-800 bg-slate-900/75 text-slate-300'
                 }`}
               >
                 <Icon className="h-4 w-4" />
@@ -261,7 +262,7 @@ export const TopNavHeader: React.FC<TopNavHeaderProps> = ({
             ))}
           </div>
 
-          <div className="row-b gap-2.5 pt-1 border-t border-slate-800/80">
+          <div className="row-b gap-2.5 pt-1 border-t border-slate-800">
             {renderRunBriefingBtn(true)}
             {renderCurrencyToggle('px-2.5 py-1')}
             {authEnabled && (

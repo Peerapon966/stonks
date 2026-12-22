@@ -1,4 +1,4 @@
-import React, { Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import { AlertTriangle, CheckCircle2, X } from './components/icons';
 import {
   AiKeyHealth,
@@ -34,10 +34,13 @@ import { RunBriefingModal } from './components/RunBriefingModal';
 import { TopNavHeader } from './components/TopNavHeader';
 import type { SettingsSectionId } from './pages/SettingsPage';
 
-const MoneyPlanPage = lazyNamed(() => import('./pages/MoneyPlanPage'), 'MoneyPlanPage');
-const OverviewPage = lazyNamed(() => import('./pages/OverviewPage'), 'OverviewPage');
-const NewsPage = lazyNamed(() => import('./pages/NewsPage'), 'NewsPage');
-const SettingsPage = lazyNamed(() => import('./pages/SettingsPage'), 'SettingsPage');
+const viewFallback = (
+  <div className="flex min-h-[50vh] items-center justify-center"><LoadingSpinner label="Loading view..." /></div>
+);
+const MoneyPlanPage = lazyNamed(() => import('./pages/MoneyPlanPage'), 'MoneyPlanPage', viewFallback);
+const OverviewPage = lazyNamed(() => import('./pages/OverviewPage'), 'OverviewPage', viewFallback);
+const NewsPage = lazyNamed(() => import('./pages/NewsPage'), 'NewsPage', viewFallback);
+const SettingsPage = lazyNamed(() => import('./pages/SettingsPage'), 'SettingsPage', viewFallback);
 const TransactionModal = lazyNamed(() => import('./components/TransactionModal'), 'TransactionModal');
 
 const CURRENCY_STORAGE_KEY = 'stonks_ui_currency';
@@ -48,9 +51,9 @@ const EMPTY_SERVER_BRIEFING: LiveBriefingState = {
   source: null,
 };
 const NOTICE_TONE_CLASSES = {
-  amber: 'border-amber-500/45 bg-slate-900/95 text-amber-200',
-  rose: 'border-rose-500/45 bg-slate-900/95 text-rose-200',
-  emerald: 'border-emerald-500/45 bg-slate-900/95 text-emerald-200',
+  amber: 'border-amber-500/45 bg-slate-900/90 text-amber-200',
+  rose: 'border-rose-500/45 bg-slate-900/90 text-rose-200',
+  emerald: 'border-emerald-500/45 bg-slate-900/90 text-emerald-200',
 };
 
 const isChatStateActive = (st?: WebSessionChatState | null) =>
@@ -99,7 +102,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   money_plan_timezone: 'Asia/Bangkok',
 };
 
-export const App: React.FC = () => {
+export const App = () => {
   const [authChecking, setAuthChecking] = useState(true);
   const [authEnabled, setAuthEnabled] = useState(false);
   const [isAuthenticated, setIsAuthenticated] = useState(false);
@@ -538,7 +541,7 @@ export const App: React.FC = () => {
     });
   }, [isAuthenticated, fetchBriefingAndSettings, fetchSettingsOnly, fetchNewsFeed, fetchPortfolioData]);
 
-  const handleLoginSubmit = async (e: React.FormEvent) => {
+  const handleLoginSubmit = async (e: Event) => {
     e.preventDefault();
     if (!loginPassword.trim() || isLoggingIn) return;
     setIsLoggingIn(true);
@@ -756,143 +759,133 @@ export const App: React.FC = () => {
           activeTab === 'overview' ? 'flex-1 min-h-0 flex flex-col overflow-hidden' : 'flex-1'
         }
       >
-        <Suspense
-          fallback={
-            <div className="flex min-h-[50vh] items-center justify-center">
-              <LoadingSpinner label="Loading view..." />
-            </div>
-          }
-        >
-          {activeTab === 'money_plan' && (
-            <div className="mx-auto max-w-[1600px] px-4 py-5 sm:px-6">
-              <MoneyPlanPage
-                currency={currency}
-                userTimezone={userTz}
-                weeklySchedule={scheduler?.money_plan_digest}
-                serverCfoRunning={serverCfoRunning}
-                liveCfoChatSyncEvent={liveCfoChatSyncEvent}
-                refreshVersion={moneyPlanVersion}
-                isAuthenticated={isAuthenticated}
-                onGoToUsPortfolio={() => handleRequestSelectTab('overview')}
-                onOpenScheduleSettings={() => {
-                  setSettingsSection('general');
-                  handleRequestSelectTab('settings');
-                }}
-                onNotify={showAppNotice}
-              />
-            </div>
-          )}
-
-          {(hasVisitedOverview || activeTab === 'overview') && (
-            <div
-              className={
-                activeTab === 'overview'
-                  ? 'flex-1 min-h-0 flex flex-col overflow-hidden'
-                  : 'hidden'
-              }
-            >
-              <OverviewPage
-                isVisible={activeTab === 'overview'}
-                currency={currency}
-                userTimezone={userTz}
-                configuredModel={settings.ai_flagship_model}
-                aiServerReady={settings.ai_server_ready ?? true}
-                fx={fx}
-                isLoadingPortfolio={isLoadingPortfolio}
-                isLoadingBriefing={isLoadingBriefing}
-                isRefreshingFx={isRefreshingFx}
-                summary={summary}
-                holdings={holdings}
-                watchlist={watchlist}
-                equityHistory={equityHistory}
-                recentTransactions={recentTransactions}
-                latestSession={latestSession}
-                recentSessions={recentSessions}
-                isRunningBriefing={effectiveRunningBriefing}
-                isBriefingRefreshingNews={effectiveBriefingRefreshingNews}
-                activeBriefingTradingDate={serverBriefing.trading_date}
-                liveWebChats={liveWebChats}
-                liveSyncedSessionEvent={liveSyncedSessionEvent}
-                onRefreshFx={() => fetchPortfolioData(true)}
-                onOpenTransactionModal={handleOpenTransactionModal}
-                onPortfolioChanged={refreshPortfolioAndNews}
-                onSessionUpdated={(updated) => {
-                  if (!latestSession || updated.id === latestSession.id) setLatestSession(updated);
-                }}
-                onRefreshBriefing={() => fetchBriefingAndSettings(false)}
-                onShowNotice={showAppNotice}
-              />
-            </div>
-          )}
-
-          {activeTab === 'news' && (
-            <NewsPage
+        {activeTab === 'money_plan' && (
+          <div className="mx-auto max-w-[1600px] px-4 py-5 sm:px-6">
+            <MoneyPlanPage
+              currency={currency}
               userTimezone={userTz}
-              holdings={holdings}
-              newsFeed={newsFeed}
-              scheduler={scheduler}
-              isLoadingNews={isLoadingNews}
-              isRefreshingNews={effectiveRefreshingNews}
-              isBriefingRefreshingNews={effectiveBriefingRefreshingNews}
-              onRefreshNews={handleRefreshNews}
+              weeklySchedule={scheduler?.money_plan_digest}
+              serverCfoRunning={serverCfoRunning}
+              liveCfoChatSyncEvent={liveCfoChatSyncEvent}
+              refreshVersion={moneyPlanVersion}
+              isAuthenticated={isAuthenticated}
+              onGoToUsPortfolio={() => handleRequestSelectTab('overview')}
+              onOpenScheduleSettings={() => {
+                setSettingsSection('general');
+                handleRequestSelectTab('settings');
+              }}
+              onNotify={showAppNotice}
             />
-          )}
+          </div>
+        )}
 
-          {activeTab === 'settings' && (
-            <SettingsPage
-              activeSection={settingsSection}
-              onActiveSectionChange={setSettingsSection}
-              authSessionsVersion={authSessionsVersion}
-              settings={settings}
-              scheduler={scheduler}
-              supportedEvents={supportedEvents}
-              registeredChannels={registeredChannels}
-              coreSystemPrompt={coreSystemPrompt}
-              aiKeyHealth={aiKeyHealth}
-              onUpdateAiKeyHealth={(prov, res) =>
-                setAiKeyHealth((prev) => {
-                  const next = { ...prev };
-                  if (res) next[prov] = res;
-                  else delete next[prov];
-                  return next;
-                })
-              }
-              onDirtyChange={setHasUnsavedSettings}
-              onSettingsChanged={(newSettings, newSched, evs, chs) => {
-                settingsLoadedRef.current = true;
-                lastCheckedAiKeyRef.current = '';
-                setAiKeyHealth({});
-                setSettings(newSettings);
-                setScheduler(newSched);
-                if (evs) setSupportedEvents(evs);
-                if (chs) setRegisteredChannels(chs);
-                setHasUnsavedSettings(false);
+        {(hasVisitedOverview || activeTab === 'overview') && (
+          <div
+            className={
+              activeTab === 'overview'
+                ? 'flex-1 min-h-0 flex flex-col overflow-hidden'
+                : 'hidden'
+            }
+          >
+            <OverviewPage
+              isVisible={activeTab === 'overview'}
+              currency={currency}
+              userTimezone={userTz}
+              configuredModel={settings.ai_flagship_model}
+              aiServerReady={settings.ai_server_ready ?? true}
+              fx={fx}
+              isLoadingPortfolio={isLoadingPortfolio}
+              isLoadingBriefing={isLoadingBriefing}
+              isRefreshingFx={isRefreshingFx}
+              summary={summary}
+              holdings={holdings}
+              watchlist={watchlist}
+              equityHistory={equityHistory}
+              recentTransactions={recentTransactions}
+              latestSession={latestSession}
+              recentSessions={recentSessions}
+              isRunningBriefing={effectiveRunningBriefing}
+              isBriefingRefreshingNews={effectiveBriefingRefreshingNews}
+              activeBriefingTradingDate={serverBriefing.trading_date}
+              liveWebChats={liveWebChats}
+              liveSyncedSessionEvent={liveSyncedSessionEvent}
+              onRefreshFx={() => fetchPortfolioData(true)}
+              onOpenTransactionModal={handleOpenTransactionModal}
+              onPortfolioChanged={refreshPortfolioAndNews}
+              onSessionUpdated={(updated) => {
+                if (!latestSession || updated.id === latestSession.id) setLatestSession(updated);
               }}
-              onLoggedOutAll={() => {
-                if (authEnabled) setIsAuthenticated(false);
-              }}
+              onRefreshBriefing={() => fetchBriefingAndSettings(false)}
+              onShowNotice={showAppNotice}
             />
-          )}
-        </Suspense>
+          </div>
+        )}
+
+        {activeTab === 'news' && (
+          <NewsPage
+            userTimezone={userTz}
+            holdings={holdings}
+            newsFeed={newsFeed}
+            scheduler={scheduler}
+            isLoadingNews={isLoadingNews}
+            isRefreshingNews={effectiveRefreshingNews}
+            isBriefingRefreshingNews={effectiveBriefingRefreshingNews}
+            onRefreshNews={handleRefreshNews}
+          />
+        )}
+
+        {activeTab === 'settings' && (
+          <SettingsPage
+            activeSection={settingsSection}
+            onActiveSectionChange={setSettingsSection}
+            authSessionsVersion={authSessionsVersion}
+            settings={settings}
+            scheduler={scheduler}
+            supportedEvents={supportedEvents}
+            registeredChannels={registeredChannels}
+            coreSystemPrompt={coreSystemPrompt}
+            aiKeyHealth={aiKeyHealth}
+            onUpdateAiKeyHealth={(prov, res) =>
+              setAiKeyHealth((prev) => {
+                const next = { ...prev };
+                if (res) next[prov] = res;
+                else delete next[prov];
+                return next;
+              })
+            }
+            onDirtyChange={setHasUnsavedSettings}
+            onSettingsChanged={(newSettings, newSched, evs, chs) => {
+              settingsLoadedRef.current = true;
+              lastCheckedAiKeyRef.current = '';
+              setAiKeyHealth({});
+              setSettings(newSettings);
+              setScheduler(newSched);
+              if (evs) setSupportedEvents(evs);
+              if (chs) setRegisteredChannels(chs);
+              setHasUnsavedSettings(false);
+            }}
+            onLoggedOutAll={() => {
+              if (authEnabled) setIsAuthenticated(false);
+            }}
+          />
+        )}
       </main>
 
       {txModalOpen && (
-        <Suspense fallback={null}>
-          <TransactionModal
-            isOpen={txModalOpen}
-            isLineQuickMode={txModalLineMode}
-            preset={txModalPreset}
-            currency={currency}
-            fxRate={fx.rate || 34.5}
-            userTimezone={userTz}
-            holdings={holdings}
-            recentTransactions={recentTransactions}
-            canUndoLast={summary?.can_undo_last_transaction}
-            onClose={() => setTxModalOpen(false)}
-            onPortfolioChanged={refreshPortfolioAndNews}
-            onError={(msg) => showAppNotice('rose', msg)}
-          />
-        </Suspense>
+        <TransactionModal
+          isOpen={txModalOpen}
+          isLineQuickMode={txModalLineMode}
+          preset={txModalPreset}
+          currency={currency}
+          fxRate={fx.rate || 34.5}
+          userTimezone={userTz}
+          holdings={holdings}
+          recentTransactions={recentTransactions}
+          canUndoLast={summary?.can_undo_last_transaction}
+          onClose={() => setTxModalOpen(false)}
+          onPortfolioChanged={refreshPortfolioAndNews}
+          onError={(msg) => showAppNotice('rose', msg)}
+        />
       )}
 
       <RunBriefingModal

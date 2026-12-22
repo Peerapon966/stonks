@@ -1,4 +1,4 @@
-import React from 'react';
+import { Fragment, type ComponentChildren, type FunctionComponent } from 'preact';
 import { getTradingViewChartUrl } from '../utils/format';
 
 function normalizeMarkdownLinkHref(rawUrl: string): string {
@@ -23,7 +23,7 @@ const HEADINGS: Array<{ prefix: string; tag: 'h4' | 'h3' | 'h2' | 'h1'; cls: str
 const INLINE_TOKEN_RE =
   /(\*\*[^*\n]+\*\*|\*[^*\s](?:[^*\n]*?[^*\s])?\*|`[^`]+`|\[[^\]]+\]\(https?:\/\/[^\s)]+\))/g;
 
-export function renderInline(text: string): React.ReactNode[] {
+export function renderInline(text: string): ComponentChildren[] {
   return text.split(INLINE_TOKEN_RE).map((part, idx) => {
     if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
       return <strong key={idx} className="font-semibold text-slate-100">{part.slice(2, -2)}</strong>;
@@ -33,7 +33,7 @@ export function renderInline(text: string): React.ReactNode[] {
     }
     if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
       return (
-        <code key={idx} className="rounded bg-slate-800/90 px-1.5 py-0.5 font-mono text-xs text-emerald-300 border border-slate-700/60">
+        <code key={idx} className="rounded bg-slate-800/80 px-1.5 py-0.5 font-mono text-xs text-emerald-300 border border-slate-700/60">
           {part.slice(1, -1)}
         </code>
       );
@@ -52,7 +52,7 @@ export function renderInline(text: string): React.ReactNode[] {
         </a>
       );
     }
-    return <React.Fragment key={idx}>{part}</React.Fragment>;
+    return <Fragment key={idx}>{part}</Fragment>;
   });
 }
 
@@ -66,11 +66,11 @@ const isTableSeparatorLine = (line: string) => {
   return cells.length > 0 && (cells.length > 1 || trimmed.includes('|')) && cells.every((c) => /^:?-{2,}:?$/.test(c));
 };
 
-export const MarkdownRenderer: React.FC<{ content: string; className?: string }> = React.memo(
+export const MarkdownRenderer: FunctionComponent<{ content: string; className?: string }> = 
   ({ content, className = '' }) => {
     if (!content) return null;
     const lines = content.split('\n');
-    const elements: React.ReactNode[] = [];
+    const elements: ComponentChildren[] = [];
 
     for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i].trim();
@@ -93,7 +93,7 @@ export const MarkdownRenderer: React.FC<{ content: string; className?: string }>
           j += 1;
         }
         elements.push(
-          <div key={`tbl-${i}`} className="my-2 overflow-x-auto box bg-slate-950/75">
+          <div key={`tbl-${i}`} className="my-2 overflow-x-auto box bg-slate-950/70">
             <table className="w-full border-collapse text-xs">
               <thead>
                 <tr className="border-b border-slate-800 bg-slate-900/90 t11 font-semibold uppercase tracking-wider text-slate-300">
@@ -179,4 +179,4 @@ export const MarkdownRenderer: React.FC<{ content: string; className?: string }>
       </div>
     );
   }
-);
+;

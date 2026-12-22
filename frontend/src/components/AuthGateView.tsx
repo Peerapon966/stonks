@@ -1,4 +1,3 @@
-import React from 'react';
 import { KeyRound, Loader2, Lock } from './icons';
 
 interface AuthGateViewProps {
@@ -6,19 +5,19 @@ interface AuthGateViewProps {
   error: string | null;
   isLoggingIn: boolean;
   onPasswordChange: (val: string) => void;
-  onSubmit: (e: React.FormEvent) => void;
+  onSubmit: (e: Event) => void;
 }
 
-export const AuthGateView: React.FC<AuthGateViewProps> = ({
+export const AuthGateView = ({
   password,
   error,
   isLoggingIn,
   onPasswordChange,
   onSubmit,
-}) => {
+}: AuthGateViewProps) => {
   return (
     <div className="flex min-h-[100dvh] items-center justify-center bg-slate-950 px-4">
-      <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-slate-900/90 p-6 shadow-2xl">
+      <div className="w-full max-w-md card p-6 shadow-2xl">
         <div className="flex items-center gap-3">
           <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-emerald-500 text-slate-950 shadow-lg shadow-emerald-500/20">
             <Lock className="h-5 w-5 stroke-[2.5]" />
@@ -33,7 +32,7 @@ export const AuthGateView: React.FC<AuthGateViewProps> = ({
 
         <form onSubmit={onSubmit} className="mt-6 space-y-4">
           <div>
-            <label className="block text-xs font-semibold text-slate-300 mb-1.5 flex items-center gap-1.5">
+            <label className="block text-xs font-semibold text-slate-300 mb-1.5 row-sm">
               <KeyRound className="ico-sm text-emerald-400" />
               Password
             </label>
@@ -42,7 +41,7 @@ export const AuthGateView: React.FC<AuthGateViewProps> = ({
               required
               autoFocus
               value={password}
-              onChange={(e) => onPasswordChange(e.target.value)}
+              onInput={(e) => onPasswordChange(e.currentTarget.value)}
               placeholder="Enter password"
               className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
             />

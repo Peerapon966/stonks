@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import type { ComponentChildren } from 'preact';
+import { useState } from 'preact/hooks';
 import {
   ArrowUpRight,
   Coins,
@@ -40,14 +41,14 @@ interface WealthBucketsCardProps {
   onDeleteAccount: (accountId: number) => Promise<unknown>;
 }
 
-const BUCKET_ACCENT: Record<WealthBucketId, { icon: React.ReactNode; ring: string; bar: string }> = {
+const BUCKET_ACCENT: Record<WealthBucketId, { icon: ComponentChildren; ring: string; bar: string }> = {
   us_portfolio: { icon: <TrendingUp className="h-4 w-4 text-sky-400" />, ring: 'border-sky-500/25', bar: 'bg-sky-400' },
   cash_emergency: { icon: <Shield className="h-4 w-4 text-emerald-400" />, ring: 'border-emerald-500/25', bar: 'bg-emerald-400' },
   thai_retirement: { icon: <Landmark className="h-4 w-4 text-violet-400" />, ring: 'border-violet-500/25', bar: 'bg-violet-400' },
   gold_crypto: { icon: <Coins className="h-4 w-4 text-amber-400" />, ring: 'border-amber-500/25', bar: 'bg-amber-400' },
 };
 
-export const WealthBucketsCard: React.FC<WealthBucketsCardProps> = ({
+export const WealthBucketsCard = ({
   data,
   currency,
   isSaving,
@@ -55,7 +56,7 @@ export const WealthBucketsCard: React.FC<WealthBucketsCardProps> = ({
   onOpenWealthTxModal,
   onUpdateAccount,
   onDeleteAccount,
-}) => {
+}: WealthBucketsCardProps) => {
   const fxRate = data.fx.rate || 34.5;
   const [editingAccount, setEditingAccount] = useState<WealthAccount | null>(null);
   const [editDraft, setEditDraft] = useState({
@@ -77,7 +78,7 @@ export const WealthBucketsCard: React.FC<WealthBucketsCardProps> = ({
     setFormError(null);
   };
 
-  const handleSubmitEdit = async (e: React.FormEvent) => {
+  const handleSubmitEdit = async (e: Event) => {
     e.preventDefault();
     if (!editingAccount) return;
     const cleanName = editDraft.name.trim();
@@ -159,7 +160,7 @@ export const WealthBucketsCard: React.FC<WealthBucketsCardProps> = ({
                 </div>
 
                 {perf && (perf.value_thb > 0 || perf.principal_invested_thb > 0) && (
-                  <div className="mt-2.5 row-bw rounded-lg border border-slate-800/80 bg-slate-900/50 px-2.5 py-1.5 t11">
+                  <div className="mt-2.5 row-bw rounded-lg border border-slate-800 bg-slate-900/50 px-2.5 py-1.5 t11">
                     {bucket.id === 'cash_emergency' ? (
                       <span className="text-slate-300">
                         Runway:{' '}
@@ -179,7 +180,7 @@ export const WealthBucketsCard: React.FC<WealthBucketsCardProps> = ({
                 )}
 
                 {bucket.is_auto ? (
-                  <div className="mt-3 flex items-center justify-between rounded-lg border border-slate-800/80 bg-slate-900/70 px-3 py-2.5 text-xs">
+                  <div className="mt-3 flex items-center justify-between rounded-lg border border-slate-800 bg-slate-900/75 px-3 py-2.5 text-xs">
                     <div className="text-slate-300">
                       <span className="font-semibold text-white">{bucket.account_count}</span> US holdings + cash ·{' '}
                       <span className="font-mono text-sky-300">{formatNativeCurrency(bucket.value_usd, 'USD')}</span>
@@ -187,7 +188,7 @@ export const WealthBucketsCard: React.FC<WealthBucketsCardProps> = ({
                     <button
                       type="button"
                       onClick={onGoToUsPortfolio}
-                      className="inline-flex items-center gap-1 font-bold text-sky-400 hover:text-sky-300 transition shrink-0"
+                      className="iflex-sm font-bold text-sky-400 hover:text-sky-300 transition shrink-0"
                     >
                       <span>Open US Ledger</span>
                       <ArrowUpRight className="ico-sm" />
@@ -207,7 +208,7 @@ export const WealthBucketsCard: React.FC<WealthBucketsCardProps> = ({
                       return (
                         <div
                           key={acc.id}
-                          className="row-b rounded-lg border border-slate-800/80 bg-slate-900/60 px-3 py-2 text-xs"
+                          className="row-b rounded-lg border border-slate-800 bg-slate-900/75 px-3 py-2 text-xs"
                         >
                           <div className="min-w-0">
                             <div className="flex flex-wrap items-center gap-1.5">
@@ -232,7 +233,7 @@ export const WealthBucketsCard: React.FC<WealthBucketsCardProps> = ({
                             </div>
                           </div>
 
-                          <div className="flex items-center gap-1.5 shrink-0">
+                          <div className="row-sm shrink-0">
                             <div className="text-right mr-1">
                               <div className="font-mono font-bold text-white">
                                 {formatNativeCurrency(acc.balance, acc.currency)}
@@ -290,13 +291,13 @@ export const WealthBucketsCard: React.FC<WealthBucketsCardProps> = ({
                             type="text"
                             placeholder="Account name"
                             value={editDraft.name}
-                            onChange={(e) => setEditDraft((p) => ({ ...p, name: e.target.value }))}
+                            onInput={(e) => setEditDraft((p) => ({ ...p, name: e.currentTarget.value }))}
                             className="h-8 inp-base px-2.5 text-white"
                           />
                           <StyledSelect
-                            chevronClassName="right-2 h-3.5 w-3.5 text-slate-400"
+                            chevronClassName="right-2 ico-sm text-slate-400"
                             value={editDraft.assetType}
-                            onChange={(e) => setEditDraft((p) => ({ ...p, assetType: e.target.value as WealthAssetType }))}
+                            onChange={(e) => setEditDraft((p) => ({ ...p, assetType: e.currentTarget.value as WealthAssetType }))}
                             className="h-8 w-full inp-base pl-2.5 pr-7 text-white"
                           >
                             {WEALTH_BUCKET_ASSET_OPTIONS[editingAccount.bucket].map((opt) => (
@@ -304,9 +305,9 @@ export const WealthBucketsCard: React.FC<WealthBucketsCardProps> = ({
                             ))}
                           </StyledSelect>
                           <StyledSelect
-                            chevronClassName="right-2 h-3.5 w-3.5 text-slate-400"
+                            chevronClassName="right-2 ico-sm text-slate-400"
                             value={editDraft.currency}
-                            onChange={(e) => setEditDraft((p) => ({ ...p, currency: e.target.value as Currency }))}
+                            onChange={(e) => setEditDraft((p) => ({ ...p, currency: e.currentTarget.value as Currency }))}
                             className="h-8 w-full inp-base pl-2.5 pr-7 text-white"
                           >
                             <option value="THB">THB (฿)</option>
@@ -318,7 +319,7 @@ export const WealthBucketsCard: React.FC<WealthBucketsCardProps> = ({
                           type="text"
                           placeholder="Optional note"
                           value={editDraft.notes}
-                          onChange={(e) => setEditDraft((p) => ({ ...p, notes: e.target.value }))}
+                          onInput={(e) => setEditDraft((p) => ({ ...p, notes: e.currentTarget.value }))}
                           className="h-8 w-full inp-base px-2.5 text-white placeholder-slate-500"
                         />
 
@@ -339,14 +340,14 @@ export const WealthBucketsCard: React.FC<WealthBucketsCardProps> = ({
               </div>
 
               {!bucket.is_auto && (
-                <div className="mt-3 pt-2 border-t border-slate-800/70 flex items-center justify-between">
+                <div className="mt-3 pt-2 border-t border-slate-800 flex items-center justify-between">
                   <span className="t11 text-slate-500">
                     Planned DCA: {formatThbMoney(bucket.monthly_dca_thb, currency, fxRate)}/mo
                   </span>
                   <button
                     type="button"
                     onClick={() => onOpenWealthTxModal({ bucket: bucket.id as ManualWealthBucketId, createNew: true })}
-                    className="inline-flex items-center gap-1 box-sm bg-slate-900 px-2.5 py-1 t11 font-bold text-slate-300 hover:border-slate-700 hover:text-white transition"
+                    className="iflex-sm box-sm bg-slate-900 px-2.5 py-1 t11 font-bold text-slate-300 hover:border-slate-700 hover:text-white transition"
                   >
                     <Plus className="h-3 w-3" />
                     <span>Add Account / Buy</span>

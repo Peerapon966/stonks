@@ -1,14 +1,16 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import type { RefObject } from 'preact';
+import { useEffect, useMemo, useState } from 'preact/hooks';
 
-/** Close popovers/modals on Escape and/or outside click across any set of refs. */
+/** Close popovers/modals on Escape, outside click, and optionally scroll/resize. */
 export function useDismiss(
   open: boolean,
   onClose: () => void,
-  refs?: Array<React.RefObject<HTMLElement | null>>,
-  options?: { escape?: boolean; outside?: boolean }
+  refs?: Array<RefObject<HTMLElement | null>>,
+  options?: { escape?: boolean; outside?: boolean; scroll?: boolean }
 ): void {
   const esc = options?.escape ?? true;
   const outside = options?.outside ?? Boolean(refs && refs.length > 0);
+  const scroll = options?.scroll ?? false;
   useEffect(() => {
     if (!open) return;
     const onDown = (e: MouseEvent) => {
@@ -21,30 +23,28 @@ export function useDismiss(
     };
     if (outside) document.addEventListener('mousedown', onDown);
     if (esc) document.addEventListener('keydown', onKey);
+    if (scroll) {
+      window.addEventListener('scroll', onClose, true);
+      window.addEventListener('resize', onClose);
+    }
     return () => {
       if (outside) document.removeEventListener('mousedown', onDown);
       if (esc) document.removeEventListener('keydown', onKey);
+      if (scroll) {
+        window.removeEventListener('scroll', onClose, true);
+        window.removeEventListener('resize', onClose);
+      }
     };
-  }, [open, onClose, esc, outside]);
+  }, [open, onClose, esc, outside, scroll]);
 }
 
 /** Shared client-side pagination with auto-reset on filter change and auto-clamp. */
-export function usePaginatedList<T>(
-  items: T[],
-  pageSize: number,
-  resetDeps: ReadonlyArray<unknown>
-) {
+export function usePaginatedList<T>(items: T[], pageSize: number, resetDeps: ReadonlyArray<unknown>) {
   const [page, setPage] = useState(1);
   const totalPages = Math.max(1, Math.ceil(items.length / pageSize));
 
-  useEffect(() => {
-    setPage(1);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, resetDeps);
-
-  useEffect(() => {
-    setPage((prev) => Math.min(prev, totalPages));
-  }, [totalPages]);
+  useEffect(() => { setPage(1); }, resetDeps);
+  useEffect(() => { setPage((prev) => Math.min(prev, totalPages)); }, [totalPages]);
 
   const safePage = Math.min(page, totalPages);
   const pageItems = useMemo(

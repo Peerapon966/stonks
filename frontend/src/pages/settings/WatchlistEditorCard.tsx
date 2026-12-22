@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'preact/hooks';
 import { Compass, ExternalLink, Loader2, Plus, X } from '../../components/icons';
 import { api, getTradingViewChartUrl, WatchlistItem } from '../../api';
 import { TickerAutocompleteInput } from '../../components/TickerAutocompleteInput';
@@ -8,10 +8,10 @@ interface WatchlistEditorCardProps {
   onPortfolioChanged: () => Promise<void>;
 }
 
-export const WatchlistEditorCard: React.FC<WatchlistEditorCardProps> = ({
+export const WatchlistEditorCard = ({
   watchlistProp,
   onPortfolioChanged,
-}) => {
+}: WatchlistEditorCardProps) => {
   const [watchlist, setWatchlist] = useState<WatchlistItem[]>(() => watchlistProp || []);
   const [watchTickerInput, setWatchTickerInput] = useState('');
   const [watchNoteInput, setWatchNoteInput] = useState('');
@@ -35,7 +35,7 @@ export const WatchlistEditorCard: React.FC<WatchlistEditorCardProps> = ({
     };
   }, [watchlistProp]);
 
-  const handleAddWatchlistItem = async (e: React.FormEvent) => {
+  const handleAddWatchlistItem = async (e: Event) => {
     e.preventDefault();
     const sym = watchTickerInput.trim().toUpperCase();
     if (!sym) return;
@@ -66,9 +66,9 @@ export const WatchlistEditorCard: React.FC<WatchlistEditorCardProps> = ({
   };
 
   return (
-    <div className="box bg-slate-950/75 p-4 space-y-3">
+    <div className="box bg-slate-950/70 p-4 space-y-3">
       <div>
-        <div className="flex items-center gap-1.5 t11 font-semibold uppercase tracking-wider text-slate-300">
+        <div className="row-sm t11 font-semibold uppercase tracking-wider text-slate-300">
           <Compass className="ico-sm text-sky-400" />
           Watchlist / Opportunity Radar ({watchlist.length}/20)
         </div>
@@ -94,16 +94,16 @@ export const WatchlistEditorCard: React.FC<WatchlistEditorCardProps> = ({
           }}
           accent="sky"
           wrapperClassName="relative w-full sm:w-44"
-          inputClassName="h-9 w-full rounded-lg border border-slate-700/90 bg-slate-900 pl-3 pr-8 font-mono text-xs font-bold uppercase text-white placeholder:font-normal placeholder:normal-case placeholder-slate-500 focus:border-sky-500 focus:outline-none"
+          inputClassName="h-9 w-full rounded-lg border border-slate-700 bg-slate-900 pl-3 pr-8 font-mono text-xs font-bold uppercase text-white placeholder:font-normal placeholder:normal-case placeholder-slate-500 focus:border-sky-500 focus:outline-none"
         />
 
         <input
           type="text"
           value={watchNoteInput}
-          onChange={(e) => setWatchNoteInput(e.target.value)}
+          onInput={(e) => setWatchNoteInput(e.currentTarget.value)}
           placeholder="Optional note (e.g. wait for pullback under $130)"
           maxLength={300}
-          className="h-9 flex-1 rounded-lg border border-slate-700/90 bg-slate-900 px-3 text-xs text-white placeholder-slate-500 focus:border-sky-500 focus:outline-none"
+          className="h-9 flex-1 rounded-lg border border-slate-700 bg-slate-900 px-3 text-xs text-white placeholder-slate-500 focus:border-sky-500 focus:outline-none"
         />
 
         <button
@@ -123,7 +123,7 @@ export const WatchlistEditorCard: React.FC<WatchlistEditorCardProps> = ({
       {watchError && <div className="t11 font-medium text-rose-400">{watchError}</div>}
 
       {watchlist.length === 0 ? (
-        <div className="rounded-lg border border-dashed border-slate-800/90 px-3 py-2.5 t11 text-slate-500">
+        <div className="rounded-lg border border-dashed border-slate-800 px-3 py-2.5 t11 text-slate-500">
           No watchlist tickers yet — Scout Ideas will still scan liquid US leaders automatically, or
           add your own names above.
         </div>
@@ -139,7 +139,7 @@ export const WatchlistEditorCard: React.FC<WatchlistEditorCardProps> = ({
                 target="_blank"
                 rel="noopener noreferrer"
                 title={`Open ${w.ticker} chart on TradingView`}
-                className="inline-flex items-center gap-1 font-mono font-bold text-sky-300 hover:text-sky-200 transition"
+                className="iflex-sm font-mono font-bold text-sky-300 hover:text-sky-200 transition"
               >
                 {w.ticker}
                 <ExternalLink className="h-2.5 w-2.5 opacity-70" />

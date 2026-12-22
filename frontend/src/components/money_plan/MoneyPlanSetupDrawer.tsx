@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState } from 'preact/hooks';
 import { Info, Save, SlidersHorizontal } from '../icons';
 import { BucketConfigEntry, MoneyPlanProfile, SwingHorizon, WealthBucketId } from '../../api';
 import { ModalActions, ModalShell } from '../ModalShell';
@@ -69,13 +69,13 @@ type SetupDraft = Record<NumericProfileKey, number> & {
   bucket_config: Record<WealthBucketId, BucketConfigEntry>;
 };
 
-export const MoneyPlanSetupDrawer: React.FC<MoneyPlanSetupDrawerProps> = ({
+export const MoneyPlanSetupDrawer = ({
   open,
   profile,
   isSaving,
   onClose,
   onSaveProfile,
-}) => {
+}: MoneyPlanSetupDrawerProps) => {
   const [draft, setDraft] = useState<SetupDraft>(() => ({
     current_age: profile.current_age,
     target_age: profile.target_age,
@@ -118,7 +118,7 @@ export const MoneyPlanSetupDrawer: React.FC<MoneyPlanSetupDrawerProps> = ({
         max={f.max}
         step={f.step}
         value={draft[f.key]}
-        onChange={(e) => patchDraft(f.key, Number(e.target.value))}
+        onInput={(e) => patchDraft(f.key, Number(e.currentTarget.value))}
         className="mt-1 h-9 w-full inp-base px-2.5 font-mono text-white focus:border-emerald-500 focus:outline-none"
       />
     </label>
@@ -129,7 +129,7 @@ export const MoneyPlanSetupDrawer: React.FC<MoneyPlanSetupDrawerProps> = ({
     0
   );
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handleSubmit = async (e: Event) => {
     e.preventDefault();
     if (draft.target_age <= draft.current_age) {
       setError('Target age must be greater than current age.');
@@ -214,7 +214,7 @@ export const MoneyPlanSetupDrawer: React.FC<MoneyPlanSetupDrawerProps> = ({
                     min={0}
                     step="any"
                     value={draft.bucket_config[row.id]?.monthly_dca_thb ?? 0}
-                    onChange={(e) => updateBucketDca(row.id, Number(e.target.value))}
+                    onInput={(e) => updateBucketDca(row.id, Number(e.currentTarget.value))}
                     className="h-9 w-full btn-dark pl-6 pr-10 font-mono text-white focus:border-emerald-500 focus:outline-none"
                   />
                   <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 t10 text-slate-500">
@@ -261,9 +261,9 @@ export const MoneyPlanSetupDrawer: React.FC<MoneyPlanSetupDrawerProps> = ({
               <span className="block truncate text-slate-400">Typical Hold Time</span>
               <StyledSelect
                 wrapperClassName="relative mt-1"
-                chevronClassName="right-2 h-3.5 w-3.5 text-slate-400"
+                chevronClassName="right-2 ico-sm text-slate-400"
                 value={draft.swing_horizon}
-                onChange={(e) => patchDraft('swing_horizon', e.target.value as SwingHorizon)}
+                onChange={(e) => patchDraft('swing_horizon', e.currentTarget.value as SwingHorizon)}
                 className="cursor-pointer h-9 w-full inp-base pl-2.5 pr-7 text-white focus:border-emerald-500 focus:outline-none"
               >
                 <option value="1-4w">1–4 Weeks</option>

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'preact/hooks';
 import {
   KeyRound,
   Loader2,
@@ -27,10 +27,10 @@ interface SecurityAlertsSectionProps {
   activeTz: string;
   onChangeSettings: (next: AppSettings) => void;
   onLoggedOutAll: () => void;
-  onSubmit: (e: React.FormEvent) => void;
+  onSubmit: (e: Event) => void;
 }
 
-export const SecurityAlertsSection: React.FC<SecurityAlertsSectionProps> = ({
+export const SecurityAlertsSection = ({
   formSettings,
   pluginsToRender,
   supportedEvents,
@@ -40,7 +40,7 @@ export const SecurityAlertsSection: React.FC<SecurityAlertsSectionProps> = ({
   onChangeSettings,
   onLoggedOutAll,
   onSubmit,
-}) => {
+}: SecurityAlertsSectionProps) => {
   const [authSessions, setAuthSessions] = useState<AuthSessionItem[]>([]);
   const [authEnabled, setAuthEnabled] = useState(false);
   const [loadingSessions, setLoadingSessions] = useState(false);
@@ -100,7 +100,7 @@ export const SecurityAlertsSection: React.FC<SecurityAlertsSectionProps> = ({
       {/* Sub-card A: Event Notification Subscriptions */}
       <form
         onSubmit={onSubmit}
-        className="rounded-2xl border border-slate-800 bg-slate-900/75 p-4 sm:p-6 shadow-xl space-y-4"
+        className="card p-4 sm:p-6 shadow-xl space-y-4"
       >
         <div className="row-bw">
           <div>
@@ -120,7 +120,7 @@ export const SecurityAlertsSection: React.FC<SecurityAlertsSectionProps> = ({
               onChange={(e) =>
                 onChangeSettings({
                   ...formSettings,
-                  event_notifications_enabled: e.target.checked,
+                  event_notifications_enabled: e.currentTarget.checked,
                 })
               }
               className="h-4 w-4 accent-emerald-500 disabled:opacity-40"
@@ -173,8 +173,8 @@ export const SecurityAlertsSection: React.FC<SecurityAlertsSectionProps> = ({
                 key={ev.id}
                 className={`flex items-start gap-2.5 rounded-xl border p-3 text-xs cursor-pointer transition ${
                   checked
-                    ? 'border-emerald-500/40 bg-slate-950/90 text-slate-100'
-                    : 'border-slate-800 bg-slate-950/40 text-slate-400'
+                    ? 'border-emerald-500/40 bg-slate-950/80 text-slate-100'
+                    : 'border-slate-800 bg-slate-950/70 text-slate-400'
                 } ${
                   !hasAnyChannelConfigured || !formSettings.event_notifications_enabled
                     ? 'opacity-50 pointer-events-none'
@@ -200,7 +200,7 @@ export const SecurityAlertsSection: React.FC<SecurityAlertsSectionProps> = ({
       </form>
 
       {/* Sub-card B: Active Device Sessions & Revocation */}
-      <div className="rounded-2xl border border-slate-800 bg-slate-900/75 p-4 sm:p-6 shadow-xl space-y-4">
+      <div className="card p-4 sm:p-6 shadow-xl space-y-4">
         <div className="row-bw">
           <div>
             <h2 className="text-base font-bold text-white row">
@@ -225,7 +225,7 @@ export const SecurityAlertsSection: React.FC<SecurityAlertsSectionProps> = ({
         </div>
 
         {!authEnabled ? (
-          <div className="box-dashed bg-slate-950/60 p-4 text-xs text-slate-400 row gap-2.5">
+          <div className="box-dashed bg-slate-950/70 p-4 text-xs text-slate-400 row gap-2.5">
             <KeyRound className="h-4 w-4 text-amber-400 shrink-0" />
             <span>
               <strong>Password Protection Not Enabled:</strong> Once password sign-in is enabled on the server, active device sessions and remote sign-out controls will appear here.
@@ -266,7 +266,7 @@ export const SecurityAlertsSection: React.FC<SecurityAlertsSectionProps> = ({
                   type="button"
                   disabled={revokingId === sess.id}
                   onClick={() => handleRevokeSession(sess.id, sess.is_current)}
-                  className="inline-flex items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-500/10 px-2.5 py-1 text-xs font-semibold text-rose-300 hover:bg-rose-500/20 transition"
+                  className="iflex-sm rounded-lg border border-rose-500/40 bg-rose-500/10 px-2.5 py-1 text-xs font-semibold text-rose-300 hover:bg-rose-500/20 transition"
                 >
                   {revokingId === sess.id ? (
                     <Loader2 className="h-3 w-3 animate-spin" />

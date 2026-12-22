@@ -1,4 +1,4 @@
-import React, { Suspense, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { Sparkles, Wallet } from '../components/icons';
 import {
   Currency,
@@ -17,14 +17,15 @@ import {
 import { LoadingSpinner } from '../components/LoadingSpinner';
 import { ModalShell } from '../components/ModalShell';
 import { AdvisorBriefingCard } from '../components/overview/AdvisorBriefingCard';
-import { PerformanceChart } from '../components/overview/PerformanceChart';
 import { PortfolioOverviewCard } from '../components/overview/PortfolioOverviewCard';
-import { PortfolioXrayCard } from '../components/overview/PortfolioXrayCard';
 import { SegmentedControl } from '../components/ui';
 
+const PortfolioXrayCard = lazyNamed(() => import('../components/overview/PortfolioXrayCard'), 'PortfolioXrayCard');
+const PerformanceChart = lazyNamed(() => import('../components/overview/PerformanceChart'), 'PerformanceChart');
 const HoldingsOverrideSection = lazyNamed(
   () => import('./settings/HoldingsOverrideSection'),
-  'HoldingsOverrideSection'
+  'HoldingsOverrideSection',
+  <div className="flex min-h-[260px] items-center justify-center"><LoadingSpinner label="Loading holdings manager..." /></div>
 );
 
 interface OverviewPageProps {
@@ -61,7 +62,7 @@ interface OverviewPageProps {
   onShowNotice?: (tone: 'amber' | 'rose' | 'emerald', message: string) => void;
 }
 
-export const OverviewPage: React.FC<OverviewPageProps> = ({
+export const OverviewPage = ({
   isVisible = true,
   currency,
   userTimezone,
@@ -89,7 +90,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
   onSessionUpdated,
   onRefreshBriefing,
   onShowNotice,
-}) => {
+}: OverviewPageProps) => {
   const [mobileTab, setMobileTab] = useState<'portfolio' | 'advisor'>('portfolio');
   const [managerOpen, setManagerOpen] = useState(false);
   const [holdingsPage, setHoldingsPage] = useState(1);
@@ -194,33 +195,25 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
           closeAriaLabel="Close Watchlist & Holdings Manager"
           bodyClassName="max-h-[82vh] overflow-y-auto"
         >
-          <Suspense
-            fallback={
-              <div className="flex min-h-[260px] items-center justify-center">
-                <LoadingSpinner label="Loading holdings manager..." />
-              </div>
-            }
-          >
-            <HoldingsOverrideSection
-              currency={currency}
-              fxRate={fx.rate || 34.5}
-              userTimezone={userTimezone}
-              isLoadingPortfolio={isLoadingPortfolio}
-              summary={summary}
-              holdings={holdings}
-              watchlist={watchlist}
-              recentTransactions={recentTransactions}
-              holdingsPage={holdingsPage}
-              onHoldingsPageChange={setHoldingsPage}
-              holdingsSearch={holdingsSearch}
-              onHoldingsSearchChange={setHoldingsSearch}
-              onOpenTransactionModal={(preset) => {
-                setManagerOpen(false);
-                onOpenTransactionModal(preset);
-              }}
-              onPortfolioChanged={onPortfolioChanged}
-            />
-          </Suspense>
+          <HoldingsOverrideSection
+            currency={currency}
+            fxRate={fx.rate || 34.5}
+            userTimezone={userTimezone}
+            isLoadingPortfolio={isLoadingPortfolio}
+            summary={summary}
+            holdings={holdings}
+            watchlist={watchlist}
+            recentTransactions={recentTransactions}
+            holdingsPage={holdingsPage}
+            onHoldingsPageChange={setHoldingsPage}
+            holdingsSearch={holdingsSearch}
+            onHoldingsSearchChange={setHoldingsSearch}
+            onOpenTransactionModal={(preset) => {
+              setManagerOpen(false);
+              onOpenTransactionModal(preset);
+            }}
+            onPortfolioChanged={onPortfolioChanged}
+          />
         </ModalShell>
       )}
     </div>

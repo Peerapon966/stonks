@@ -1,11 +1,31 @@
-import { lazy, type ComponentType, type LazyExoticComponent } from 'react';
+import { h, type ComponentChildren, type ComponentProps, type ComponentType } from 'preact';
+import { useEffect, useState } from 'preact/hooks';
 import { AppSettings, Currency, DailySession } from '../types';
+
+export const DEFAULT_FX_RATE = 34.5;
 
 export function lazyNamed<
   T extends Record<K, ComponentType<any>>,
   K extends keyof T,
->(loader: () => Promise<T>, name: K): LazyExoticComponent<T[K]> {
-  return lazy(() => loader().then((m) => ({ default: m[name] })));
+>(
+  loader: () => Promise<T>,
+  name: K,
+  fallback: ComponentChildren = null
+): ComponentType<ComponentProps<T[K]>> {
+  let cached: T[K] | null = null;
+  let pending: Promise<T[K]> | null = null;
+  return function Lazy(props: ComponentProps<T[K]>) {
+    const [Comp, setComp] = useState<T[K] | null>(() => cached);
+    useEffect(() => {
+      if (cached) return;
+      let alive = true;
+      (pending ??= loader().then((m) => (cached = m[name]))).then((c) => {
+        if (alive) setComp(() => c);
+      });
+      return () => { alive = false; };
+    }, []);
+    return Comp ? h(Comp, props) : fallback;
+  };
 }
 
 export function sanitizeSettingsPayload(formSettings: AppSettings): Partial<AppSettings> {
@@ -69,7 +89,7 @@ export function formatThbMoney(
   fxRate: number,
   decimals: number = 0
 ): string {
-  const safeFx = fxRate > 0 ? fxRate : 34.5;
+  const safeFx = fxRate > 0 ? fxRate : DEFAULT_FX_RATE;
   const val = currency === 'USD' ? amountThb / safeFx : amountThb;
   return formatWithSymbol(val, currency === 'USD' ? '$' : '฿', decimals);
 }
@@ -88,7 +108,7 @@ export function formatCompactThbMoney(
   currency: Currency,
   fxRate: number
 ): string {
-  const safeFx = fxRate > 0 ? fxRate : 34.5;
+  const safeFx = fxRate > 0 ? fxRate : DEFAULT_FX_RATE;
   const val = currency === 'USD' ? amountThb / safeFx : amountThb;
   const symbol = currency === 'USD' ? '$' : '฿';
   const sign = val < 0 ? '-' : '';

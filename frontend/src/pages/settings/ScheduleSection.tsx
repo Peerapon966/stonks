@@ -1,4 +1,4 @@
-import React from 'react';
+import type { FunctionComponent } from 'preact';
 import { CalendarClock, Clock, Globe } from '../../components/icons';
 import {
   AppSettings, formatDateTimeInTz, formatTimeInTz,
@@ -28,19 +28,19 @@ const HOURS_24 = Array.from({ length: 24 }, (_, h) => h);
 const MINS_STEP_5 = Array.from({ length: 12 }, (_, i) => i * 5);
 const SELECT_CLS = 'cursor-pointer h-9 w-full inp-base pl-3 pr-7 text-xs sm:text-sm text-white focus:border-emerald-500 focus:outline-none';
 
-const OptSelect: React.FC<{
+const OptSelect: FunctionComponent<{
   ariaLabel?: string; value: string | number; onChange: (v: string) => void;
   options: ReadonlyArray<readonly [string | number, string]>;
   className?: string; wrapperClassName?: string; chevronClassName?: string; optClass?: string;
 }> = ({ ariaLabel, value, onChange, options, className = SELECT_CLS, wrapperClassName, chevronClassName, optClass = 'bg-slate-950 text-white' }) => (
-  <StyledSelect aria-label={ariaLabel} value={value} onChange={(e) => onChange(e.target.value)} className={className} wrapperClassName={wrapperClassName} chevronClassName={chevronClassName}>
+  <StyledSelect aria-label={ariaLabel} value={value} onChange={(e) => onChange(e.currentTarget.value)} className={className} wrapperClassName={wrapperClassName} chevronClassName={chevronClassName}>
     {options.map(([val, lbl]) => <option key={val} value={val} className={optClass}>{lbl}</option>)}
   </StyledSelect>
 );
 
-const AutoRunToggle: React.FC<{ checked: boolean; onChange: (v: boolean) => void }> = ({ checked, onChange }) => (
+const AutoRunToggle: FunctionComponent<{ checked: boolean; onChange: (v: boolean) => void }> = ({ checked, onChange }) => (
   <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-300 cursor-pointer shrink-0">
-    <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} className="h-4 w-4 accent-emerald-500" />
+    <input type="checkbox" checked={checked} onChange={(e) => onChange(e.currentTarget.checked)} className="h-4 w-4 accent-emerald-500" />
     Auto-Run
   </label>
 );
@@ -50,12 +50,12 @@ interface ScheduleSectionProps {
   scheduler: SchedulerStatus | null;
   validationErrors: Record<string, string>;
   onChangeSettings: (next: AppSettings) => void;
-  onSubmit: (e: React.FormEvent) => void;
+  onSubmit: (e: Event) => void;
 }
 
-export const ScheduleSection: React.FC<ScheduleSectionProps> = ({
+export const ScheduleSection = ({
   formSettings, scheduler, validationErrors, onChangeSettings, onSubmit,
-}) => {
+}: ScheduleSectionProps) => {
   const activeTz = formSettings.user_timezone || 'UTC';
   const updateMarketSchedule = (marketId: string, patch: Partial<MarketScheduleConfig>) => {
     const all = formSettings.market_schedules || { US: { enabled: true, offset_minutes: 30 } };
@@ -81,7 +81,7 @@ export const ScheduleSection: React.FC<ScheduleSectionProps> = ({
     || validationErrors.money_plan_weekly_minute || validationErrors.money_plan_timezone;
 
   return (
-    <form onSubmit={onSubmit} className="rounded-2xl border border-slate-800 bg-slate-900/75 p-4 sm:p-6 shadow-xl space-y-6">
+    <form onSubmit={onSubmit} className="card p-4 sm:p-6 shadow-xl space-y-6">
       <div>
         <h2 className="text-base sm:text-lg font-bold text-white row">
           <Clock className="h-5 w-5 text-emerald-400" /> Timezone &amp; Pre-Market Briefing Schedule
@@ -91,8 +91,8 @@ export const ScheduleSection: React.FC<ScheduleSectionProps> = ({
         </p>
       </div>
 
-      <div className="box bg-slate-950/75 p-4">
-        <label className="text-xs font-bold uppercase tracking-wider text-slate-300 mb-1.5 flex items-center gap-1.5">
+      <div className="box bg-slate-950/70 p-4">
+        <label className="text-xs font-bold uppercase tracking-wider text-slate-300 mb-1.5 row-sm">
           <Globe className="h-4 w-4 text-emerald-400" /> Display Timezone (Default: UTC)
         </label>
         <OptSelect
@@ -137,7 +137,7 @@ export const ScheduleSection: React.FC<ScheduleSectionProps> = ({
           }
 
           return (
-            <div key={mkt.id} className="box bg-slate-950/75 p-4 space-y-4">
+            <div key={mkt.id} className="box bg-slate-950/70 p-4 space-y-4">
               <div className="row-b">
                 <div>
                   <div className="text-sm font-bold text-white">{mkt.name}</div>
@@ -148,20 +148,20 @@ export const ScheduleSection: React.FC<ScheduleSectionProps> = ({
                 <AutoRunToggle checked={cfg.enabled} onChange={(v) => updateMarketSchedule(mkt.id, { enabled: v })} />
               </div>
 
-              <div className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800/90 bg-slate-900/60 px-3.5 py-3 transition ${!cfg.enabled ? 'opacity-45 pointer-events-none' : ''}`}>
+              <div className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-900/75 px-3.5 py-3 transition ${!cfg.enabled ? 'opacity-45 pointer-events-none' : ''}`}>
                 <div className="row-w text-xs sm:text-sm text-slate-300">
                   <span>Run</span>
                   <OptSelect
                     ariaLabel="Hours before market open" value={offsetHours}
                     onChange={(v) => updateMarketSchedule(mkt.id, { offset_minutes: Number(v) * 60 + offsetRemMins })}
                     options={HOURS_24.map((h) => [h, `${h}h`])}
-                    chevronClassName="right-2 h-3.5 w-3.5 text-slate-400" className={`${SELECT_CLS} font-mono`}
+                    chevronClassName="right-2 ico-sm text-slate-400" className={`${SELECT_CLS} font-mono`}
                   />
                   <OptSelect
                     ariaLabel="Minutes before market open" value={offsetRemMins}
                     onChange={(v) => updateMarketSchedule(mkt.id, { offset_minutes: offsetHours * 60 + Number(v) })}
                     options={MINS_STEP_5.map((m) => [m, `${String(m).padStart(2, '0')}m`])}
-                    chevronClassName="right-2 h-3.5 w-3.5 text-slate-400" className={`${SELECT_CLS} font-mono`}
+                    chevronClassName="right-2 ico-sm text-slate-400" className={`${SELECT_CLS} font-mono`}
                   />
                   <span className="text-slate-400">before open</span>
                 </div>
@@ -184,7 +184,7 @@ export const ScheduleSection: React.FC<ScheduleSectionProps> = ({
         })}
       </div>
 
-      <div className="box bg-slate-950/75 p-4 space-y-4">
+      <div className="box bg-slate-950/70 p-4 space-y-4">
         <div className="flex items-start justify-between gap-2">
           <div>
             <div className="row text-sm font-bold text-white">
@@ -197,7 +197,7 @@ export const ScheduleSection: React.FC<ScheduleSectionProps> = ({
           <AutoRunToggle checked={weeklyEnabled} onChange={(v) => onChangeSettings({ ...formSettings, money_plan_weekly_digest_enabled: v })} />
         </div>
 
-        <div className={`grid grid-cols-1 gap-3 sm:grid-cols-3 rounded-xl border border-slate-800/90 bg-slate-900/60 p-3.5 transition ${!weeklyEnabled ? 'opacity-45 pointer-events-none' : ''}`}>
+        <div className={`grid grid-cols-1 gap-3 sm:grid-cols-3 rounded-xl border border-slate-800 bg-slate-900/75 p-3.5 transition ${!weeklyEnabled ? 'opacity-45 pointer-events-none' : ''}`}>
           <div>
             <label className="block t11 font-semibold text-slate-400 mb-1">Day of Week</label>
             <OptSelect ariaLabel="Weekly digest day" value={formSettings.money_plan_weekly_day || 'sun'} onChange={(v) => onChangeSettings({ ...formSettings, money_plan_weekly_day: v })} options={WEEKLY_DAYS} />
@@ -206,14 +206,14 @@ export const ScheduleSection: React.FC<ScheduleSectionProps> = ({
             <label className="block t11 font-semibold text-slate-400 mb-1">Time (24h)</label>
             <div className="row">
               <OptSelect
-                ariaLabel="Weekly digest hour" wrapperClassName="relative flex-1" chevronClassName="right-2 h-3.5 w-3.5 text-slate-400"
+                ariaLabel="Weekly digest hour" wrapperClassName="relative flex-1" chevronClassName="right-2 ico-sm text-slate-400"
                 value={formSettings.money_plan_weekly_hour ?? 19}
                 onChange={(v) => onChangeSettings({ ...formSettings, money_plan_weekly_hour: Number(v) })}
                 options={HOURS_24.map((h) => [h, String(h).padStart(2, '0')])} className={`${SELECT_CLS} font-mono`}
               />
               <span className="font-mono text-slate-400">:</span>
               <OptSelect
-                ariaLabel="Weekly digest minute" wrapperClassName="relative flex-1" chevronClassName="right-2 h-3.5 w-3.5 text-slate-400"
+                ariaLabel="Weekly digest minute" wrapperClassName="relative flex-1" chevronClassName="right-2 ico-sm text-slate-400"
                 value={Math.round(((formSettings.money_plan_weekly_minute ?? 0) as number) / 5) * 5}
                 onChange={(v) => onChangeSettings({ ...formSettings, money_plan_weekly_minute: Number(v) })}
                 options={MINS_STEP_5.map((m) => [m, String(m).padStart(2, '0')])} className={`${SELECT_CLS} font-mono`}

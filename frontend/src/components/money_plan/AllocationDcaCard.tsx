@@ -1,4 +1,3 @@
-import React from 'react';
 import { Activity, Award, SlidersHorizontal, TrendingDown } from '../icons';
 import { Currency, formatSignedThbMoney, formatThbMoney, MoneyPlanDashboard } from '../../api';
 import { PaceBadge, StatTile } from '../ui';
@@ -9,11 +8,11 @@ interface AllocationDcaCardProps {
   onOpenSetup: () => void;
 }
 
-export const AllocationDcaCard: React.FC<AllocationDcaCardProps> = ({
+export const AllocationDcaCard = ({
   data,
   currency,
   onOpenSetup,
-}) => {
+}: AllocationDcaCardProps) => {
   const fxRate = data.fx.rate || 34.5;
   const { allocation, cashflow, performance } = data;
 
@@ -57,7 +56,7 @@ export const AllocationDcaCard: React.FC<AllocationDcaCardProps> = ({
         <button
           type="button"
           onClick={onOpenSetup}
-          className="inline-flex items-center gap-1 t11 font-bold text-slate-400 hover:text-white transition"
+          className="iflex-sm t11 font-bold text-slate-400 hover:text-white transition"
         >
           <SlidersHorizontal className="h-3 w-3" />
           <span>Edit Monthly DCA</span>
@@ -122,13 +121,13 @@ export const AllocationDcaCard: React.FC<AllocationDcaCardProps> = ({
         {allocation.buckets.map((row) => (
           <div
             key={row.bucket}
-            className="rounded-xl border border-slate-800/80 bg-slate-950/60 px-3.5 py-3 text-xs"
+            className="subcard px-3.5 py-3 text-xs"
           >
             <div className="row-bw">
               <div className="row-w">
                 <span className="font-bold text-white">{row.short_label}</span>
                 <span className="font-mono text-slate-400">{row.current_pct.toFixed(1)}% share</span>
-                <span className="rounded bg-slate-800/90 px-1.5 py-0.5 font-mono t10 text-slate-400">
+                <span className="rounded bg-slate-800/80 px-1.5 py-0.5 font-mono t10 text-slate-400">
                   Model: {row.model_annual_return_pct}%/yr
                 </span>
                 <PaceBadge status={row.status} alphaPct={row.alpha_vs_expected_pct} />
@@ -162,7 +161,7 @@ export const AllocationDcaCard: React.FC<AllocationDcaCardProps> = ({
         <div className="mt-3.5 grid grid-cols-1 gap-2.5 sm:grid-cols-2 t11">
           {highlightCards.map(({ items, title, Icon, boxCls, titleCls, valCls, prefixPlus }) => (
             <div key={title} className={`rounded-xl border p-3 ${boxCls}`}>
-              <div className={`flex items-center gap-1.5 font-bold ${titleCls}`}>
+              <div className={`row-sm font-bold ${titleCls}`}>
                 <Icon className="ico-sm" />
                 <span>{title}</span>
               </div>

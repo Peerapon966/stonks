@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import {
   AlertTriangle,
   Bot,
@@ -97,7 +97,7 @@ const makeReqId = (prefix: string) =>
     ? crypto.randomUUID()
     : `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 
-export const AdvisorBriefingCard: React.FC<AdvisorBriefingCardProps> = ({
+export const AdvisorBriefingCard = ({
   isVisible,
   userTimezone,
   configuredModel,
@@ -113,7 +113,7 @@ export const AdvisorBriefingCard: React.FC<AdvisorBriefingCardProps> = ({
   onSessionUpdated,
   onRefreshBriefing,
   onShowNotice,
-}) => {
+}: AdvisorBriefingCardProps) => {
   const [activeSession, setActiveSession] = useState<DailySession | null>(latestSession);
   const [loadingSession, setLoadingSession] = useState(false);
   const [showSearchBar, setShowSearchBar] = useState(false);
@@ -217,7 +217,7 @@ export const AdvisorBriefingCard: React.FC<AdvisorBriefingCardProps> = ({
     }
   };
 
-  const handleSearch = async (e: React.FormEvent) => {
+  const handleSearch = async (e: Event) => {
     e.preventDefault();
     if (!searchQuery.trim()) return setSearchResults(null);
     setIsSearching(true);
@@ -388,8 +388,8 @@ export const AdvisorBriefingCard: React.FC<AdvisorBriefingCardProps> = ({
   const composerDisabled = !chatReady || isBriefingOnCurrentView;
 
   return (
-    <div className="flex flex-1 min-h-0 flex-col rounded-2xl border border-slate-800/90 bg-slate-900/80 shadow-xl overflow-hidden">
-      <div className="shrink-0 border-b border-slate-800 bg-slate-950/90 px-3.5 py-2.5">
+    <div className="flex flex-1 min-h-0 flex-col card shadow-xl overflow-hidden">
+      <div className="shrink-0 border-b border-slate-800 bg-slate-950/80 px-3.5 py-2.5">
         <div className="row-b">
           <div className="row gap-2.5 min-w-0">
             <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-400">
@@ -403,7 +403,7 @@ export const AdvisorBriefingCard: React.FC<AdvisorBriefingCardProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="row-sm shrink-0">
             <button
               type="button"
               onClick={() => handleScoutIdeas('all')}
@@ -426,12 +426,12 @@ export const AdvisorBriefingCard: React.FC<AdvisorBriefingCardProps> = ({
             </button>
 
             {recentSessions.length > 0 && (
-              <div className="flex items-center gap-1.5">
+              <div className="row-sm">
                 <History className="ico-sm text-slate-400 hidden sm:inline shrink-0" />
                 <StyledSelect
                   aria-label="Select 7-day chat session"
                   value={activeSession?.id || ''}
-                  onChange={(e) => handleSelectSession(Number(e.target.value))}
+                  onChange={(e) => handleSelectSession(Number(e.currentTarget.value))}
                   className="cursor-pointer btn-dark pl-3 pr-8 py-1.5 text-xs font-medium text-slate-200 hover:border-slate-600 focus:border-emerald-500 focus:outline-none transition"
                 >
                   {recentSessions.slice(0, 7).map((s, idx) => (
@@ -462,7 +462,7 @@ export const AdvisorBriefingCard: React.FC<AdvisorBriefingCardProps> = ({
         </div>
 
         {showSearchBar && (
-          <form onSubmit={handleSearch} className="mt-2.5 flex items-center gap-1.5">
+          <form onSubmit={handleSearch} className="mt-2.5 row-sm">
             <SearchInput
               value={searchQuery}
               onChange={(v) => {
@@ -545,7 +545,7 @@ export const AdvisorBriefingCard: React.FC<AdvisorBriefingCardProps> = ({
           />
         ) : (
           <>
-            <div className="mr-2 rounded-xl border border-emerald-500/25 bg-slate-950/90 p-3.5 text-xs sm:text-sm text-slate-200">
+            <div className="mr-2 rounded-xl border border-emerald-500/25 bg-slate-950/80 p-3.5 text-xs sm:text-sm text-slate-200">
               <div className="mb-2 flex items-center justify-between t10 text-slate-400">
                 <span className="iflex font-bold uppercase tracking-wider text-emerald-400">
                   <Sparkles className="ico-sm" />
@@ -569,7 +569,7 @@ export const AdvisorBriefingCard: React.FC<AdvisorBriefingCardProps> = ({
                 </p>
               )}
 
-              <div className="mt-3 flex items-center gap-1.5 rounded-lg bg-slate-900/90 px-2.5 py-1.5 t11 text-slate-400 border border-slate-800">
+              <div className="mt-3 row-sm rounded-lg bg-slate-900/90 px-2.5 py-1.5 t11 text-slate-400 border border-slate-800">
                 <AlertTriangle className="ico-sm text-amber-400 shrink-0" />
                 <span>
                   For informational &amp; decision-support purposes only — you are in full control of
@@ -584,14 +584,14 @@ export const AdvisorBriefingCard: React.FC<AdvisorBriefingCardProps> = ({
                 className={`group rounded-xl p-3 text-xs sm:text-sm ${
                   msg.role === 'user'
                     ? 'ml-5 bg-emerald-500/15 border border-emerald-500/30 text-slate-100'
-                    : 'mr-2 bg-slate-950/90 border border-slate-800 text-slate-200'
+                    : 'mr-2 bg-slate-950/80 border border-slate-800 text-slate-200'
                 }`}
               >
                 <div className="mb-1 flex items-center justify-between t10 text-slate-400">
                   <span className="font-bold uppercase tracking-wider">
                     {msg.role === 'user' ? 'You' : 'Stonks AI'}
                   </span>
-                  <div className="flex items-center gap-1.5">
+                  <div className="row-sm">
                     <span>{formatTimeInTz(msg.created_at, userTimezone)}</span>
                     <button
                       type="button"
@@ -691,11 +691,11 @@ export const AdvisorBriefingCard: React.FC<AdvisorBriefingCardProps> = ({
         sendTitle={chatReady ? 'Send message' : 'Generate AI advice first to enable chat'}
         textareaClassName="text-xs sm:text-sm"
         formClassName="shrink-0 border-t border-slate-800 bg-slate-950 p-3 space-y-2"
-        boxClassName="rounded-xl border border-slate-700/80 bg-slate-900 focus-within:border-emerald-500 transition overflow-hidden"
+        boxClassName="rounded-xl border border-slate-700 bg-slate-900 focus-within:border-emerald-500 transition overflow-hidden"
         onImageWarning={setChatError}
         topSlot={
           !composerDisabled ? (
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 t11">
+            <div className="row-sm overflow-x-auto pb-0.5 t11">
               {DISCOVERY_PILLS.map((pill) => (
                 <button
                   key={pill.label}

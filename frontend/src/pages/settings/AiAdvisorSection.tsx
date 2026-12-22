@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import type { ComponentChildren, FunctionComponent } from 'preact';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import {
   AlertCircle,
   Bot,
@@ -89,7 +90,7 @@ const INVESTOR_LEVEL_OPTIONS: Array<{ id: InvestorLevel; label: string; descript
 const fieldBorder = (hasErr?: string, okFocus = 'focus:border-emerald-400') =>
   hasErr ? 'border-rose-500/80 focus:border-rose-400' : `border-slate-700 ${okFocus}`;
 
-const ChoiceCard: React.FC<{
+const ChoiceCard: FunctionComponent<{
   active: boolean;
   title: string;
   subMono?: string;
@@ -109,7 +110,7 @@ const ChoiceCard: React.FC<{
   >
     <div className="row-b">
       <span className="text-xs font-bold">{title}</span>
-      <div className="flex items-center gap-1.5 shrink-0">
+      <div className="row-sm shrink-0">
         {dotTitle && <span className={`h-2 w-2 rounded-full ${dotClass}`} title={dotTitle} />}
         {active && <Check className="ico-sm text-emerald-400 shrink-0" />}
       </div>
@@ -119,7 +120,7 @@ const ChoiceCard: React.FC<{
   </button>
 );
 
-const ModelTargetCard: React.FC<{
+const ModelTargetCard: FunctionComponent<{
   title: string;
   isActive: boolean;
   value: string;
@@ -128,17 +129,17 @@ const ModelTargetCard: React.FC<{
   error?: string;
   onFocusSelect: () => void;
   onChange: (val: string) => void;
-  extraAction?: React.ReactNode;
+  extraAction?: ComponentChildren;
 }> = ({ title, isActive, value, placeholder, hint, error, onFocusSelect, onChange, extraAction }) => (
   <div
     onClick={onFocusSelect}
     className={`rounded-xl border p-3 transition cursor-pointer ${
-      isActive ? 'border-emerald-500/60 bg-emerald-500/5' : 'border-slate-800 bg-slate-950/60 hover:border-slate-700'
+      isActive ? 'border-emerald-500/60 bg-emerald-500/5' : 'border-slate-800 bg-slate-950/70 hover:border-slate-700'
     }`}
   >
     <div className="row-b mb-1.5">
       <label className="text-xs font-bold text-slate-200">{title}</label>
-      <div className="flex items-center gap-1.5">
+      <div className="row-sm">
         {extraAction}
         {isActive && (
           <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 t10 font-bold text-emerald-300">
@@ -151,7 +152,7 @@ const ModelTargetCard: React.FC<{
       type="text"
       value={value}
       onFocus={onFocusSelect}
-      onChange={(e) => onChange(e.target.value)}
+      onInput={(e) => onChange(e.currentTarget.value)}
       placeholder={placeholder}
       className={`w-full rounded-lg border bg-slate-950 px-2.5 py-1.5 text-xs font-mono text-emerald-300 placeholder-slate-500 focus:outline-none ${fieldBorder(error)}`}
     />
@@ -174,10 +175,10 @@ interface AiAdvisorSectionProps {
   onUpdateAiKeyHealth?: (provider: AiProviderId, result: AiKeyHealth | null) => void;
   onChangeSettings: (next: AppSettings) => void;
   onRefreshModels: () => void;
-  onSubmit: (e: React.FormEvent) => void;
+  onSubmit: (e: Event) => void;
 }
 
-export const AiAdvisorSection: React.FC<AiAdvisorSectionProps> = ({
+export const AiAdvisorSection = ({
   formSettings,
   savedSettings,
   models,
@@ -189,7 +190,7 @@ export const AiAdvisorSection: React.FC<AiAdvisorSectionProps> = ({
   onChangeSettings,
   onRefreshModels,
   onSubmit,
-}) => {
+}: AiAdvisorSectionProps) => {
   const [modelSearch, setModelSearch] = useState('');
   const [activeModelTarget, setActiveModelTarget] = useState<'briefing' | 'news'>('briefing');
   const [isEditingKey, setIsEditingKey] = useState(false);
@@ -362,7 +363,7 @@ export const AiAdvisorSection: React.FC<AiAdvisorSectionProps> = ({
   return (
     <form
       onSubmit={onSubmit}
-      className="rounded-2xl border border-slate-800 bg-slate-900/75 p-4 sm:p-6 shadow-xl space-y-5"
+      className="card p-4 sm:p-6 shadow-xl space-y-5"
     >
       <div>
         <h2 className="text-base sm:text-lg font-bold text-white row">
@@ -409,19 +410,19 @@ export const AiAdvisorSection: React.FC<AiAdvisorSectionProps> = ({
           })}
         </div>
 
-        <div className={`box bg-slate-950/75 p-3.5 space-y-3 ${isInvalidKey ? 'border-rose-500/45' : ''}`}>
+        <div className={`box bg-slate-950/70 p-3.5 space-y-3 ${isInvalidKey ? 'border-rose-500/45' : ''}`}>
           {activeProvider === 'custom' ? (
             <div>
-              <label className="mb-1 flex items-center gap-1.5 text-xs font-bold text-slate-200">
+              <label className="mb-1 row-sm text-xs font-bold text-slate-200">
                 <Server className="ico-sm text-sky-400" />
                 {provMeta.endpointLabel}
               </label>
               <input
                 type="url"
                 value={formSettings.ai_custom_base_url || ''}
-                onChange={(e) => {
+                onInput={(e) => {
                   setKeyTestResult(null);
-                  onChangeSettings({ ...formSettings, ai_custom_base_url: e.target.value });
+                  onChangeSettings({ ...formSettings, ai_custom_base_url: e.currentTarget.value });
                 }}
                 placeholder="https://api.example.com/v1"
                 className={`w-full rounded-lg border bg-slate-950 px-3 py-2 text-xs font-mono text-sky-300 placeholder-slate-500 focus:outline-none ${fieldBorder(
@@ -450,28 +451,28 @@ export const AiAdvisorSection: React.FC<AiAdvisorSectionProps> = ({
             </div>
           )}
 
-          <div className="border-t border-slate-800/80 pt-3 space-y-2.5">
+          <div className="border-t border-slate-800 pt-3 space-y-2.5">
             <div className="row-bw">
               <div className="row">
                 <KeyRound className="ico-sm text-amber-400 shrink-0" />
                 <span className="text-xs font-bold text-slate-200">{provMeta.keyLabel}</span>
                 {isCheckingKey ? (
-                  <span className="inline-flex items-center gap-1 rounded-full border border-slate-700 bg-slate-800/80 px-2 py-0.5 t10 font-bold text-slate-300">
+                  <span className="iflex-sm rounded-full border border-slate-700 bg-slate-800/80 px-2 py-0.5 t10 font-bold text-slate-300">
                     <Loader2 className="h-2.5 w-2.5 animate-spin" />
                     Checking...
                   </span>
                 ) : isInvalidKey ? (
-                  <span className="inline-flex items-center gap-1 rounded-full border border-rose-500/45 bg-rose-500/15 px-2 py-0.5 t10 font-bold text-rose-300">
+                  <span className="iflex-sm rounded-full border border-rose-500/45 bg-rose-500/15 px-2 py-0.5 t10 font-bold text-rose-300">
                     <AlertCircle className="h-3 w-3 text-rose-400" />
                     Invalid key
                   </span>
                 ) : isVerifiedKey ? (
-                  <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/15 px-2 py-0.5 t10 font-bold text-emerald-300">
+                  <span className="iflex-sm rounded-full border border-emerald-500/35 bg-emerald-500/15 px-2 py-0.5 t10 font-bold text-emerald-300">
                     <CheckCircle2 className="h-3 w-3 text-emerald-400" />
                     Verified
                   </span>
                 ) : isKeyActive ? (
-                  <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/15 px-2 py-0.5 t10 font-bold text-emerald-300">
+                  <span className="iflex-sm rounded-full border border-emerald-500/35 bg-emerald-500/15 px-2 py-0.5 t10 font-bold text-emerald-300">
                     <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
                     Active
                   </span>
@@ -516,9 +517,9 @@ export const AiAdvisorSection: React.FC<AiAdvisorSectionProps> = ({
                   type="password"
                   autoComplete="off"
                   value={formSettings.ai_custom_api_key || ''}
-                  onChange={(e) => {
+                  onInput={(e) => {
                     setKeyTestResult(null);
-                    onChangeSettings({ ...formSettings, ai_custom_api_key: e.target.value, clear_ai_custom_api_key: false });
+                    onChangeSettings({ ...formSettings, ai_custom_api_key: e.currentTarget.value, clear_ai_custom_api_key: false });
                   }}
                   placeholder={provMeta.keyPlaceholder}
                   className={`w-full rounded-lg border bg-slate-950 px-3 py-2 text-xs font-mono text-white placeholder-slate-500 focus:outline-none ${fieldBorder(
@@ -629,7 +630,7 @@ export const AiAdvisorSection: React.FC<AiAdvisorSectionProps> = ({
           />
         </div>
 
-        <div className="box bg-slate-950/90 p-2.5">
+        <div className="box bg-slate-950/80 p-2.5">
           <div className="mb-2 row-bw">
             <span className="t11 text-slate-400">
               Click a model to set{' '}
@@ -640,7 +641,7 @@ export const AiAdvisorSection: React.FC<AiAdvisorSectionProps> = ({
             <button
               type="button"
               onClick={onRefreshModels}
-              className="inline-flex items-center gap-1 t11 text-emerald-400 hover:text-emerald-300"
+              className="iflex-sm t11 text-emerald-400 hover:text-emerald-300"
             >
               <RefreshCw className={`h-3 w-3 ${loadingModels ? 'animate-spin' : ''}`} />
               Refresh Live Catalog
@@ -735,12 +736,12 @@ export const AiAdvisorSection: React.FC<AiAdvisorSectionProps> = ({
         <input
           type="checkbox"
           checked={formSettings.enable_reasoning}
-          onChange={(e) => onChangeSettings({ ...formSettings, enable_reasoning: e.target.checked })}
+          onChange={(e) => onChangeSettings({ ...formSettings, enable_reasoning: e.currentTarget.checked })}
           className="h-4 w-4 accent-emerald-500"
         />
       </div>
 
-      <div className="space-y-2 border-t border-slate-800/80 pt-4">
+      <div className="space-y-2 border-t border-slate-800 pt-4">
         <div>
           <label className="block text-xs font-bold uppercase tracking-wider text-slate-300">
             Investment Experience Level
@@ -762,7 +763,7 @@ export const AiAdvisorSection: React.FC<AiAdvisorSectionProps> = ({
         </div>
       </div>
 
-      <div className="space-y-2 border-t border-slate-800/80 pt-4">
+      <div className="space-y-2 border-t border-slate-800 pt-4">
         <div>
           <label className="block text-xs font-bold uppercase tracking-wider text-slate-300">
             Your Additional Prompt / Advisor Instructions
@@ -774,7 +775,7 @@ export const AiAdvisorSection: React.FC<AiAdvisorSectionProps> = ({
         <textarea
           rows={4}
           value={formSettings.custom_advisor_prompt || ''}
-          onChange={(e) => onChangeSettings({ ...formSettings, custom_advisor_prompt: e.target.value })}
+          onInput={(e) => onChangeSettings({ ...formSettings, custom_advisor_prompt: e.currentTarget.value })}
           placeholder="e.g. Answer concisely in casual English (or Thai). Focus on revenue durability, FCF margins, and earnings catalysts."
           className={`w-full rounded-xl border bg-slate-950 px-3 py-2.5 text-xs sm:text-sm text-white placeholder-slate-500 focus:outline-none ${fieldBorder(
             validationErrors.custom_advisor_prompt,
@@ -791,7 +792,7 @@ export const AiAdvisorSection: React.FC<AiAdvisorSectionProps> = ({
         ) : null}
 
         {coreSystemPrompt && (
-          <details className="rounded-xl border border-slate-800/80 bg-slate-950/60 p-3">
+          <details className="subcard p-3">
             <summary className="cursor-pointer text-xs font-semibold text-slate-400 hover:text-slate-200">
               Inspect Server Core System Prompt (Read-Only)
             </summary>

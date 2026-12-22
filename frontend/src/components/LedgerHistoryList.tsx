@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState } from 'preact/hooks';
 import { Loader2, RotateCcw } from './icons';
 import {
   api,
@@ -28,7 +28,7 @@ const EVENT_BADGE: Record<string, string> = {
   INIT: 'bg-slate-800 text-slate-300 border-slate-700',
 };
 
-export const LedgerHistoryList: React.FC<LedgerHistoryListProps> = ({
+export const LedgerHistoryList = ({
   transactions,
   canUndoLast = false,
   currency,
@@ -36,7 +36,7 @@ export const LedgerHistoryList: React.FC<LedgerHistoryListProps> = ({
   userTimezone,
   onChanged,
   onError,
-}) => {
+}: LedgerHistoryListProps) => {
   const [isUndoing, setIsUndoing] = useState(false);
 
   const handleUndo = async () => {
@@ -61,7 +61,7 @@ export const LedgerHistoryList: React.FC<LedgerHistoryListProps> = ({
   }
 
   return (
-    <div className="rounded-xl border border-slate-800/90 bg-slate-950/60 p-3">
+    <div className="subcard p-3">
       <div className="mb-2 row-b">
         <span className="t11 font-bold kicker">
           Asset &amp; Cash Ledger ({transactions.length})
@@ -72,7 +72,7 @@ export const LedgerHistoryList: React.FC<LedgerHistoryListProps> = ({
             disabled={isUndoing}
             onClick={handleUndo}
             title="Reverse the most recent ledger entry (restores shares, avg cost, realized P&L, and cash)"
-            className="inline-flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 t11 font-semibold text-amber-300 hover:bg-amber-500/20 disabled:opacity-40 transition"
+            className="iflex-sm rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 t11 font-semibold text-amber-300 hover:bg-amber-500/20 disabled:opacity-40 transition"
           >
             {isUndoing ? <Loader2 className="h-3 w-3 animate-spin" /> : <RotateCcw className="h-3 w-3" />}
             Undo Last Entry

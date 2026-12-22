@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import type { JSX } from 'preact';
+import { useEffect, useMemo, useState, type Dispatch, type StateUpdater } from 'preact/hooks';
 import { Briefcase, Check, Edit3, Loader2, Plus, Trash2, X } from '../../components/icons';
 import {
   api,
@@ -34,14 +35,14 @@ interface HoldingsOverrideSectionProps {
   watchlist?: WatchlistItem[];
   recentTransactions: TransactionRecord[];
   holdingsPage: number;
-  onHoldingsPageChange: React.Dispatch<React.SetStateAction<number>>;
+  onHoldingsPageChange: Dispatch<StateUpdater<number>>;
   holdingsSearch: string;
   onHoldingsSearchChange: (q: string) => void;
   onOpenTransactionModal: (preset?: TransactionModalPreset) => void;
   onPortfolioChanged: () => Promise<void>;
 }
 
-export const HoldingsOverrideSection: React.FC<HoldingsOverrideSectionProps> = ({
+export const HoldingsOverrideSection = ({
   currency,
   fxRate,
   userTimezone,
@@ -56,7 +57,7 @@ export const HoldingsOverrideSection: React.FC<HoldingsOverrideSectionProps> = (
   onHoldingsSearchChange,
   onOpenTransactionModal,
   onPortfolioChanged,
-}) => {
+}: HoldingsOverrideSectionProps) => {
   const [editingTicker, setEditingTicker] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState({
     shares: '',
@@ -166,7 +167,7 @@ export const HoldingsOverrideSection: React.FC<HoldingsOverrideSectionProps> = (
   };
 
   return (
-    <div className="rounded-2xl border border-slate-800 bg-slate-900/75 p-4 sm:p-6 shadow-xl space-y-6">
+    <div className="card p-4 sm:p-6 shadow-xl space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 className="text-base sm:text-lg font-bold text-white row">
@@ -205,7 +206,7 @@ export const HoldingsOverrideSection: React.FC<HoldingsOverrideSectionProps> = (
         )}
 
         {isLoadingPortfolio ? (
-          <div className="rounded-xl border border-slate-800/80 bg-slate-950/40 py-8">
+          <div className="subcard py-8">
             <LoadingSpinner label="Loading holdings..." />
           </div>
         ) : holdings.length === 0 ? (
@@ -231,7 +232,7 @@ export const HoldingsOverrideSection: React.FC<HoldingsOverrideSectionProps> = (
               onChange={handleHoldingsSearchChange}
               placeholder="Search holding by ticker (e.g. MELI, ORCL)..."
               className="mb-3 relative"
-              inputClassName="w-full rounded-lg border border-slate-800 bg-slate-950/90 pl-8 pr-8 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:border-emerald-500/60 focus:outline-none"
+              inputClassName="w-full rounded-lg border border-slate-800 bg-slate-950/80 pl-8 pr-8 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:border-emerald-500/60 focus:outline-none"
             />
 
             {filteredSettingsHoldings.length === 0 ? (
@@ -261,7 +262,7 @@ export const HoldingsOverrideSection: React.FC<HoldingsOverrideSectionProps> = (
                     <tbody className="select-text divide-y divide-slate-800/70 text-xs sm:text-sm">
                       {paginatedSettingsHoldings.map((h) => {
                         if (editingTicker === h.ticker) {
-                          const handleEditKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+                          const handleEditKeyDown = (e: JSX.TargetedKeyboardEvent<HTMLInputElement>) => {
                             if (e.key === 'Enter') {
                               e.preventDefault();
                               void saveDirectOverride(h.ticker);
@@ -279,7 +280,7 @@ export const HoldingsOverrideSection: React.FC<HoldingsOverrideSectionProps> = (
                                       <span className="rounded-lg bg-slate-950 px-2.5 py-1 text-sm font-bold text-white border border-slate-800">
                                         {h.ticker}
                                       </span>
-                                      <div className="inline-flex items-center gap-1">
+                                      <div className="iflex-sm">
                                         {STRATEGY_TAG_LIST.map((tagId) => {
                                           const meta = STRATEGY_TAG_META[tagId];
                                           return (
@@ -293,7 +294,7 @@ export const HoldingsOverrideSection: React.FC<HoldingsOverrideSectionProps> = (
                                               className={`rounded-lg border px-2.5 py-1 text-xs font-bold transition ${
                                                 editDraft.strategyTag === tagId
                                                   ? meta.activeClass
-                                                  : 'border-slate-700/90 bg-slate-950 text-slate-400 hover:border-slate-600 hover:text-slate-200'
+                                                  : 'border-slate-700 bg-slate-950 text-slate-400 hover:border-slate-600 hover:text-slate-200'
                                               }`}
                                             >
                                               {meta.label}
@@ -303,7 +304,7 @@ export const HoldingsOverrideSection: React.FC<HoldingsOverrideSectionProps> = (
                                       </div>
                                     </div>
 
-                                    <div className="flex items-center gap-1.5 ml-auto">
+                                    <div className="row-sm ml-auto">
                                       <button
                                         type="button"
                                         disabled={isSavingOverride}
@@ -321,7 +322,7 @@ export const HoldingsOverrideSection: React.FC<HoldingsOverrideSectionProps> = (
                                         type="button"
                                         disabled={isSavingOverride}
                                         onClick={() => setEditingTicker(null)}
-                                        className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs font-medium text-slate-300 hover:text-white transition"
+                                        className="iflex-sm rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs font-medium text-slate-300 hover:text-white transition"
                                       >
                                         <X className="ico-sm" />
                                         Cancel
@@ -352,7 +353,7 @@ export const HoldingsOverrideSection: React.FC<HoldingsOverrideSectionProps> = (
                                             step="any"
                                             value={editDraft[f.key]}
                                             onKeyDown={handleEditKeyDown}
-                                            onChange={(e) => updateCostField(f.key, e.target.value)}
+                                            onInput={(e) => updateCostField(f.key, e.currentTarget.value)}
                                             className={`w-full inp-base ${
                                               f.prefix ? 'pl-6 pr-2.5' : 'px-2.5'
                                             } py-1.5 font-mono text-xs text-white focus:border-emerald-500 focus:outline-none`}
@@ -370,7 +371,7 @@ export const HoldingsOverrideSection: React.FC<HoldingsOverrideSectionProps> = (
                                       type="text"
                                       value={editDraft.notes}
                                       onKeyDown={handleEditKeyDown}
-                                      onChange={(e) => setEditDraft((p) => ({ ...p, notes: e.target.value }))}
+                                      onInput={(e) => setEditDraft((p) => ({ ...p, notes: e.currentTarget.value }))}
                                       placeholder="e.g. Accumulate on dips, trim above target, exit before earnings..."
                                       className="w-full inp-base px-2.5 py-1.5 text-xs text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
                                     />
@@ -417,7 +418,7 @@ export const HoldingsOverrideSection: React.FC<HoldingsOverrideSectionProps> = (
                                 <button
                                   type="button"
                                   onClick={() => startEditingHolding(h)}
-                                  className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 py-1 text-xs text-slate-200 hover:border-emerald-500/50 hover:text-emerald-300 transition"
+                                  className="iflex-sm rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 py-1 text-xs text-slate-200 hover:border-emerald-500/50 hover:text-emerald-300 transition"
                                 >
                                   <Edit3 className="ico-sm" />
                                   Edit

@@ -1,4 +1,4 @@
-import React from 'react';
+import type { ComponentChildren } from 'preact';
 import { X } from './icons';
 import { useDismiss } from '../hooks/useCommon';
 
@@ -7,20 +7,20 @@ interface ModalShellProps {
   onClose: () => void;
   maxWidthClass?: string;
   zIndexClass?: string;
-  icon?: React.ReactNode;
+  icon?: ComponentChildren;
   iconBoxClass?: string;
-  title?: React.ReactNode;
-  subtitle?: React.ReactNode;
+  title?: ComponentChildren;
+  subtitle?: ComponentChildren;
   showHeader?: boolean;
   closeAriaLabel?: string;
   panelClassName?: string;
   headerClassName?: string;
   bodyClassName?: string;
-  footer?: React.ReactNode;
-  children: React.ReactNode;
+  footer?: ComponentChildren;
+  children: ComponentChildren;
 }
 
-export const ModalShell: React.FC<ModalShellProps> = ({
+export const ModalShell = ({
   open = true,
   onClose,
   maxWidthClass = 'max-w-lg',
@@ -36,7 +36,7 @@ export const ModalShell: React.FC<ModalShellProps> = ({
   bodyClassName = '',
   footer,
   children,
-}) => {
+}: ModalShellProps) => {
   useDismiss(open, onClose, undefined, { escape: true, outside: false });
 
   if (!open) return null;
@@ -46,7 +46,7 @@ export const ModalShell: React.FC<ModalShellProps> = ({
       className={`fixed inset-0 ${zIndexClass} flex items-center justify-center bg-slate-950/80 p-3 sm:p-4 backdrop-blur-sm overflow-y-auto`}
     >
       <div
-        className={`my-auto w-full ${maxWidthClass} rounded-2xl border border-slate-700/90 bg-slate-900 shadow-2xl overflow-hidden ${panelClassName}`}
+        className={`my-auto w-full ${maxWidthClass} rounded-2xl border border-slate-700 bg-slate-900 shadow-2xl overflow-hidden ${panelClassName}`}
       >
         {showHeader && (
           <div className={`flex items-start justify-between gap-3 ${headerClassName}`}>
@@ -83,7 +83,7 @@ export const ModalShell: React.FC<ModalShellProps> = ({
 interface ModalActionsProps {
   onCancel: () => void;
   cancelLabel?: string;
-  submitLabel: React.ReactNode;
+  submitLabel: ComponentChildren;
   submitType?: 'submit' | 'button';
   onSubmitClick?: () => void;
   disabled?: boolean;
@@ -91,7 +91,7 @@ interface ModalActionsProps {
   className?: string;
 }
 
-export const ModalActions: React.FC<ModalActionsProps> = ({
+export const ModalActions = ({
   onCancel,
   cancelLabel = 'Cancel',
   submitLabel,
@@ -100,7 +100,7 @@ export const ModalActions: React.FC<ModalActionsProps> = ({
   disabled,
   submitClassName = 'bg-emerald-500 text-slate-950 hover:bg-emerald-400',
   className = 'flex items-center justify-end gap-2 pt-1',
-}) => (
+}: ModalActionsProps) => (
   <div className={className}>
     <button
       type="button"
