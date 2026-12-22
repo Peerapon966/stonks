@@ -13,7 +13,7 @@ from app.http import Field, HTTPException, Request, Router, parse_validated, pat
 from app.routers.auth import require_auth
 from app.services.ai_cfo import chat_with_cfo_strategist, run_money_plan_cfo_review
 from app.services.concurrency import CfoReviewInProgressError, broadcast_event
-from app.services.money_plan_engine import assemble_money_plan_from_db, record_snapshot_from_dashboard
+from app.services.money_plan_engine import assemble_money_plan_from_db, record_snapshot_from_dashboard, simulate_trajectory_whatif
 from app.services.pipeline import get_enriched_portfolio
 from app.services.thai_tax_engine import simulate_pvd_tax_tradeoff
 
@@ -85,6 +85,14 @@ _TAX_WHATIF_SCHEMA = {
     "candidate_pvd_employer_pct": _F("float", ge=0.0, le=15.0),
     "candidate_annual_rmf_thb": _F("float", ge=0.0), "candidate_annual_thai_esg_thb": _F("float", ge=0.0),
     "redirect_return_pct": _F("float", ge=-10.0, le=40.0), "pvd_return_pct": _F("float", ge=-10.0, le=40.0),
+}
+_TRAJ_WHATIF_SCHEMA = {
+    "start_balances": Field("dict", required=True),
+    "dca_by_bucket": Field("dict", required=True),
+    "auto_retirement_monthly_thb": Field("float", default=0.0, ge=0.0),
+    "annual_bonus_net_thb": Field("float", default=0.0, ge=0.0),
+    "extra_monthly_dca_thb": Field("float", default=0.0),
+    "extra_annual_bonus_thb": Field("float", default=0.0),
 }
 _CFO_CHAT_SCHEMA = {"message": Field("str", default="", max_len=4000), "images": _F("list", max_len=3, item_kind="str")}
 
@@ -180,6 +188,12 @@ async def tax_whatif_endpoint(request: Request) -> Dict[str, Any]:
     if ytd["rmf_bought_thb"] > 0: profile["annual_rmf_thb"] = ytd["rmf_bought_thb"]
     if ytd["thai_esg_bought_thb"] > 0: profile["annual_thai_esg_thb"] = ytd["thai_esg_bought_thb"]
     return simulate_pvd_tax_tradeoff(profile=profile, **p)
+
+
+@router.post("/trajectory-whatif")
+async def trajectory_whatif_endpoint(request: Request) -> Dict[str, Any]:
+    p = await parse_validated(request, _TRAJ_WHATIF_SCHEMA)
+    return simulate_trajectory_whatif(profile=get_money_plan_profile(), **p)
 
 
 @router.get("/digests")

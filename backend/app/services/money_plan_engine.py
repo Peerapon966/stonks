@@ -279,6 +279,25 @@ def record_snapshot_from_dashboard(dashboard: Dict[str, Any], snapshot_date: str
     return snap
 
 
+def simulate_trajectory_whatif(
+    profile: Dict[str, Any], start_balances: Dict[str, float], dca_by_bucket: Dict[str, float],
+    auto_retirement_monthly_thb: float, annual_bonus_net_thb: float,
+    extra_monthly_dca_thb: float = 0.0, extra_annual_bonus_thb: float = 0.0,
+) -> Dict[str, Any]:
+    c_age, t_age = int(profile["current_age"]), int(profile["target_age"])
+    years, returns = max(1, t_age - c_age), dict(MODEL_BASELINE_RETURN_PCT)
+    tot_dca = sum(max(0.0, float(dca_by_bucket.get(b, 0.0))) for b in VALID_WEALTH_BUCKETS)
+    w = {b: max(0.0, float(dca_by_bucket.get(b, 0.0))) / tot_dca for b in VALID_WEALTH_BUCKETS} if tot_dca > 0 else {"us_portfolio": 1.0, "cash_emergency": 0.0, "thai_retirement": 0.0, "gold_crypto": 0.0}
+    inflows = {b: max(0.0, float(dca_by_bucket.get(b, 0.0)) + extra_monthly_dca_thb * w[b]) + (auto_retirement_monthly_thb if b == "thai_retirement" else 0.0) for b in VALID_WEALTH_BUCKETS}
+    bonus = max(0.0, annual_bonus_net_thb + extra_annual_bonus_thb)
+    phases = [{**p, "monthly_dca_thb": max(0.0, float(p.get("monthly_dca_thb", 0.0)) + extra_monthly_dca_thb), "annual_bonus_thb": max(0.0, float(p.get("annual_bonus_thb", 0.0)) + extra_annual_bonus_thb)} for p in (profile.get("life_phases") or [])]
+    growth, infl = MODEL_BASELINE_INCOME_GROWTH_PCT, MODEL_BASELINE_INFLATION_PCT
+    _s = lambda inf, sh: _simulate_multi_bucket_path(start_balances, inflows, returns, bonus, w, growth, years, inflation_pct=inf, rate_shift_pct=sh, current_age=c_age, life_phases=phases, auto_retirement_monthly_thb=auto_retirement_monthly_thb)  # noqa: E731
+    nb, nbase, nbull, rb, rbase, rbull = _s(0.0, -2.0), _s(0.0, 0.0), _s(0.0, 2.0), _s(infl, -2.0), _s(infl, 0.0), _s(infl, 2.0)
+    now_yr = datetime.now(timezone.utc).year
+    return {"points": [{"year_offset": i, "calendar_year": now_yr + i, "age": c_age + i, "nominal_bear_thb": nb[i]["total_thb"], "nominal_base_thb": nbase[i]["total_thb"], "nominal_bull_thb": nbull[i]["total_thb"], "real_bear_thb": rb[i]["total_thb"], "real_base_thb": rbase[i]["total_thb"], "real_bull_thb": rbull[i]["total_thb"]} for i in range(years + 1)]}
+
+
 def assemble_money_plan_from_db(port: Dict[str, Any]) -> Dict[str, Any]:
     from app.database import (
         can_undo_last_wealth_transaction, get_money_plan_profile, get_wealth_ledger_aggregates,
