@@ -9,7 +9,6 @@ RUN npm run build
 # Stage 2: Install 100% Pure-Python Runtime Dependencies (no FastAPI/Pydantic/uvloop/C-extension bloat)
 FROM python:3.12-alpine AS python-deps
 WORKDIR /app
-
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     STONKS_DATA_DIR=/app/backend/data
@@ -30,13 +29,10 @@ COPY backend/ ./backend/
 COPY --from=frontend-builder /app/frontend/dist ./frontend/dist
 WORKDIR /app/backend
 
-# Stage 3: Final Ultra-Lean Alpine Non-Root Production Runtime (~55 MB total)
-FROM python:3.12-alpine AS runtime
+# Stage 3a: Prune CPython stdlib/pip/caches in a builder stage so Stage 3b copies zero OverlayFS whiteouts
+FROM python:3.12-alpine AS runtime-prep
 WORKDIR /app
-ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1 \
-    STONKS_DATA_DIR=/app/backend/data
-
+COPY --from=python-deps /install /usr/local
 RUN rm -rf \
       /usr/local/lib/python3.12/site-packages/pip* \
       /usr/local/lib/python3.12/site-packages/wheel* \
@@ -48,15 +44,24 @@ RUN rm -rf \
       /usr/local/lib/python3.12/turtledemo \
       /usr/local/lib/python3.12/pydoc_data \
       /usr/local/lib/python3.12/test \
+      /usr/local/include \
+      /usr/local/share/man \
     && find /usr/local/lib/python3.12 -type f \( -name "*.pyc" -o -name "*.pyo" \) -delete \
     && addgroup -S stonks \
     && adduser -S -G stonks stonks \
     && mkdir -p /app/backend/data \
     && chown -R stonks:stonks /app
 
-COPY --from=python-deps /install /usr/local
 COPY --chown=stonks:stonks backend/app/ ./backend/app/
 COPY --chown=stonks:stonks --from=frontend-builder /app/frontend/dist ./frontend/dist
+
+# Stage 3b: Final Squashed Non-Root Production Runtime (reclaims ~15+ MB of OverlayFS whiteouts)
+FROM scratch AS runtime
+COPY --from=runtime-prep / /
+ENV PATH=/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    STONKS_DATA_DIR=/app/backend/data
 
 WORKDIR /app/backend
 USER stonks
