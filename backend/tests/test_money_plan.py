@@ -327,7 +327,7 @@ def test_cfo_review_endpoint_and_context_dossier(isolated_db):
 
         # 2. Mocked LLM CFO review
         with patch.dict(os.environ, {"OPENROUTER_API_KEY": "sk-or-test"}), patch(
-            "app.services.ai_cfo._call_openrouter_cfo",
+            "app.services.ai_cfo._call_cfo_llm",
             new=AsyncMock(return_value="### 🎯 North-Star Trajectory Verdict\n- **LLM Call:** Keep 7% match and add Thai ESG."),
         ):
             res2 = client.post("/api/money-plan/cfo-review")
@@ -843,7 +843,7 @@ def test_openrouter_retry_and_no_line_notification_on_failure(isolated_db):
     # 3. Failed Weekly Money Plan Digest: ZERO LINE push, no broken digest saved, queues retry
     with patch.dict(os.environ, {"OPENROUTER_API_KEY": "sk-or-test"}), \
          patch("app.services.ai_cfo.get_enriched_portfolio", new=AsyncMock(return_value=mock_port)), \
-         patch("app.services.ai_cfo._call_openrouter_cfo", new=AsyncMock(side_effect=RuntimeError("HTTP 503"))), \
+         patch("app.services.ai_cfo._call_cfo_llm", new=AsyncMock(side_effect=RuntimeError("HTTP 503"))), \
          patch.object(line_plugin, "send_cfo_digest", new=AsyncMock(return_value={"ok": True})) as mock_line_cfo, \
          patch("app.scheduler.schedule_weekly_digest_retry") as mock_weekly_retry:
         asyncio.run(_scheduled_weekly_digest_task())
