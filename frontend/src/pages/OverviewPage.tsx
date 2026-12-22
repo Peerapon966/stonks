@@ -1,11 +1,12 @@
-import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
-import { Sparkles, Wallet, X } from 'lucide-react';
+import React, { Suspense, useEffect, useRef, useState } from 'react';
+import { Sparkles, Wallet } from '../components/icons';
 import {
   Currency,
   DailySession,
   EquitySnapshotPoint,
   FxInfo,
   HoldingItem,
+  lazyNamed,
   PortfolioSummary,
   SessionListItem,
   TransactionModalPreset,
@@ -14,15 +15,16 @@ import {
   WebSessionChatState,
 } from '../api';
 import { LoadingSpinner } from '../components/LoadingSpinner';
+import { ModalShell } from '../components/ModalShell';
 import { AdvisorBriefingCard } from '../components/overview/AdvisorBriefingCard';
 import { PerformanceChart } from '../components/overview/PerformanceChart';
 import { PortfolioOverviewCard } from '../components/overview/PortfolioOverviewCard';
 import { PortfolioXrayCard } from '../components/overview/PortfolioXrayCard';
+import { SegmentedControl } from '../components/ui';
 
-const HoldingsOverrideSection = lazy(() =>
-  import('./settings/HoldingsOverrideSection').then((m) => ({
-    default: m.HoldingsOverrideSection,
-  }))
+const HoldingsOverrideSection = lazyNamed(
+  () => import('./settings/HoldingsOverrideSection'),
+  'HoldingsOverrideSection'
 );
 
 interface OverviewPageProps {
@@ -94,19 +96,6 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
   const [holdingsSearch, setHoldingsSearch] = useState('');
   const leftPaneScrollRef = useRef<HTMLDivElement>(null);
   const leftPaneScrollTopRef = useRef(0);
-  const prevVisibleRef = useRef(isVisible);
-
-  useEffect(() => {
-    const justBecameVisible = isVisible && !prevVisibleRef.current;
-    prevVisibleRef.current = isVisible;
-    if (!justBecameVisible) return;
-    const frame = requestAnimationFrame(() => {
-      if (leftPaneScrollRef.current) {
-        leftPaneScrollRef.current.scrollTop = leftPaneScrollTopRef.current;
-      }
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [isVisible]);
 
   useEffect(() => {
     if (!isVisible || mobileTab !== 'portfolio') return;
@@ -120,35 +109,19 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
 
   return (
     <div className="mx-auto flex w-full max-w-[1600px] flex-1 min-h-0 flex-col overflow-hidden px-3.5 pt-3.5 pb-3 sm:px-6 sm:py-5">
-      {/* Mobile Segmented Switcher (< 1024px) */}
-      <div className="mb-3.5 flex shrink-0 rounded-xl border border-slate-800 bg-slate-900/90 p-1 lg:hidden">
-        <button
-          type="button"
-          onClick={() => setMobileTab('portfolio')}
-          className={`flex flex-1 items-center justify-center gap-2 rounded-lg py-2 text-xs font-semibold transition ${
-            mobileTab === 'portfolio'
-              ? 'bg-emerald-500 text-slate-950 shadow'
-              : 'text-slate-400 hover:text-slate-200'
-          }`}
-        >
-          <Wallet className="h-4 w-4" />
-          Portfolio &amp; P&amp;L
-        </button>
-        <button
-          type="button"
-          onClick={() => setMobileTab('advisor')}
-          className={`flex flex-1 items-center justify-center gap-2 rounded-lg py-2 text-xs font-semibold transition ${
-            mobileTab === 'advisor'
-              ? 'bg-emerald-500 text-slate-950 shadow'
-              : 'text-slate-400 hover:text-slate-200'
-          }`}
-        >
-          <Sparkles className="h-4 w-4" />
-          AI Advice &amp; Chat
-        </button>
-      </div>
+      <SegmentedControl
+        options={[
+          { id: 'portfolio' as const, label: <><Wallet className="h-4 w-4" />Portfolio & P&L</> },
+          { id: 'advisor' as const, label: <><Sparkles className="h-4 w-4" />AI Advice & Chat</> },
+        ]}
+        value={mobileTab}
+        onChange={setMobileTab}
+        className="mb-3.5 flex shrink-0 box bg-slate-900/90 p-1 lg:hidden"
+        buttonClassName="flex flex-1 items-center justify-center gap-2 rounded-lg py-2 text-xs font-semibold transition"
+        activeClassName="bg-emerald-500 text-slate-950 shadow"
+        inactiveClassName="text-slate-400 hover:text-slate-200"
+      />
 
-      {/* Main 2-Column Split Grid */}
       <div className="flex-1 min-h-0 grid grid-cols-1 gap-5 lg:grid-cols-12 overflow-hidden">
         <div
           ref={leftPaneScrollRef}
@@ -177,19 +150,13 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
             onPortfolioChanged={onPortfolioChanged}
             onShowNotice={onShowNotice}
           />
-
           <PortfolioXrayCard
             summary={summary}
             holdings={holdings}
             currency={currency}
             fxRate={fx.rate || 34.5}
           />
-
-          <PerformanceChart
-            history={equityHistory}
-            currency={currency}
-            fxRate={fx.rate || 34.5}
-          />
+          <PerformanceChart history={equityHistory} currency={currency} fxRate={fx.rate || 34.5} />
         </div>
 
         <div
@@ -217,48 +184,44 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
         </div>
       </div>
 
-      {/* In-Tab Watchlist, AI Notes & Emergency Holdings Fix Modal */}
       {managerOpen && (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm">
-          <div className="relative max-h-[88vh] w-full max-w-4xl overflow-y-auto rounded-2xl border border-slate-800 bg-slate-900 shadow-2xl">
-            <button
-              type="button"
-              onClick={() => setManagerOpen(false)}
-              aria-label="Close Watchlist & Holdings Manager"
-              className="sticky top-3 float-right mr-3 mt-3 z-10 rounded-lg border border-slate-700 bg-slate-800 p-1.5 text-slate-300 hover:bg-slate-700 hover:text-white"
-            >
-              <X className="h-4 w-4" />
-            </button>
-            <Suspense
-              fallback={
-                <div className="flex min-h-[260px] items-center justify-center">
-                  <LoadingSpinner label="Loading holdings manager..." />
-                </div>
-              }
-            >
-              <HoldingsOverrideSection
-                currency={currency}
-                fxRate={fx.rate || 34.5}
-                userTimezone={userTimezone}
-                isLoadingPortfolio={isLoadingPortfolio}
-                summary={summary}
-                holdings={holdings}
-                watchlist={watchlist}
-                recentTransactions={recentTransactions}
-                holdingsPage={holdingsPage}
-                onHoldingsPageChange={setHoldingsPage}
-                holdingsSearch={holdingsSearch}
-                onHoldingsSearchChange={setHoldingsSearch}
-                onEditingChange={() => {}}
-                onOpenTransactionModal={(preset) => {
-                  setManagerOpen(false);
-                  onOpenTransactionModal(preset);
-                }}
-                onPortfolioChanged={onPortfolioChanged}
-              />
-            </Suspense>
-          </div>
-        </div>
+        <ModalShell
+          open={managerOpen}
+          onClose={() => setManagerOpen(false)}
+          maxWidthClass="max-w-4xl"
+          zIndexClass="z-40"
+          title="Watchlist, AI Notes & Holdings Manager"
+          closeAriaLabel="Close Watchlist & Holdings Manager"
+          bodyClassName="max-h-[82vh] overflow-y-auto"
+        >
+          <Suspense
+            fallback={
+              <div className="flex min-h-[260px] items-center justify-center">
+                <LoadingSpinner label="Loading holdings manager..." />
+              </div>
+            }
+          >
+            <HoldingsOverrideSection
+              currency={currency}
+              fxRate={fx.rate || 34.5}
+              userTimezone={userTimezone}
+              isLoadingPortfolio={isLoadingPortfolio}
+              summary={summary}
+              holdings={holdings}
+              watchlist={watchlist}
+              recentTransactions={recentTransactions}
+              holdingsPage={holdingsPage}
+              onHoldingsPageChange={setHoldingsPage}
+              holdingsSearch={holdingsSearch}
+              onHoldingsSearchChange={setHoldingsSearch}
+              onOpenTransactionModal={(preset) => {
+                setManagerOpen(false);
+                onOpenTransactionModal(preset);
+              }}
+              onPortfolioChanged={onPortfolioChanged}
+            />
+          </Suspense>
+        </ModalShell>
       )}
     </div>
   );

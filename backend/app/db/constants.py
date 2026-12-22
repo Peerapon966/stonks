@@ -30,16 +30,6 @@ MODEL_BASELINE_RETURN_PCT: Dict[str, float] = {
 MODEL_BASELINE_INCOME_GROWTH_PCT = 5.0
 MODEL_BASELINE_INFLATION_PCT = 2.5
 
-VALID_WEALTH_ASSET_TYPES = (
-    "CASH",
-    "PVD",
-    "RMF",
-    "THAI_ESG",
-    "SSF",
-    "GOLD",
-    "CRYPTO",
-    "OTHER",
-)
 DEFAULT_BUCKET_ASSET_TYPE: Dict[str, str] = {
     "cash_emergency": "CASH",
     "thai_retirement": "PVD",
@@ -53,34 +43,19 @@ BUCKET_ALLOWED_ASSET_TYPES: Dict[str, tuple] = {
 VALID_WEALTH_TX_EVENTS = ("INIT", "BUY", "SELL", "YIELD", "VALUATION")
 
 DEFAULT_MONEY_PLAN_BUCKET_CONFIG: Dict[str, Dict[str, Any]] = {
-    "us_portfolio": {
-        "label": "US Portfolio",
-        "expected_return_pct": 10.0,
-        "monthly_dca_thb": 15000.0,
+    bid: {
+        "label": lbl,
+        "expected_return_pct": MODEL_BASELINE_RETURN_PCT[bid],
+        "monthly_dca_thb": dca,
         "target_allocation_pct": None,
-        "is_liquid": True,
-    },
-    "cash_emergency": {
-        "label": "Cash & Emergency Fund",
-        "expected_return_pct": 2.0,
-        "monthly_dca_thb": 3000.0,
-        "target_allocation_pct": None,
-        "is_liquid": True,
-    },
-    "thai_retirement": {
-        "label": "Thai Tax-Advantaged & Retirement",
-        "expected_return_pct": 6.0,
-        "monthly_dca_thb": 0.0,
-        "target_allocation_pct": None,
-        "is_liquid": False,
-    },
-    "gold_crypto": {
-        "label": "Gold & Crypto / Alternatives",
-        "expected_return_pct": 8.0,
-        "monthly_dca_thb": 2000.0,
-        "target_allocation_pct": None,
-        "is_liquid": True,
-    },
+        "is_liquid": liq,
+    }
+    for bid, lbl, dca, liq in (
+        ("us_portfolio", "US Portfolio", 15000.0, True),
+        ("cash_emergency", "Cash & Emergency Fund", 3000.0, True),
+        ("thai_retirement", "Thai Tax-Advantaged & Retirement", 0.0, False),
+        ("gold_crypto", "Gold & Crypto / Alternatives", 2000.0, True),
+    )
 }
 
 DEFAULT_MONEY_PLAN_PROFILE: Dict[str, Any] = {
@@ -221,3 +196,10 @@ def normalize_market_schedules(raw: Any) -> Dict[str, Dict[str, Any]]:
                 ),
             }
     return normalized
+
+
+def normalize_base_url(raw: Any) -> str:
+    val = str(raw or "").strip().rstrip("/")
+    if val.endswith("/chat/completions"):
+        val = val[: -len("/chat/completions")].rstrip("/")
+    return val

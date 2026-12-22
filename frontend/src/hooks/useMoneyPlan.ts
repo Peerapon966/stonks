@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   api,
-  Currency,
-  ManualWealthBucketId,
+  CreateWealthAccountPayload,
+  CreateWealthTransactionPayload,
   MoneyPlanDashboard,
   MoneyPlanProfile,
-  WealthAssetType,
-  WealthTxEventType,
+  MonthlyCheckInAccountInput,
+  UpdateWealthAccountPayload,
 } from '../api';
 
 export function useMoneyPlan(refreshVersion: number, isAuthenticated: boolean) {
@@ -80,76 +80,42 @@ export function useMoneyPlan(refreshVersion: number, isAuthenticated: boolean) {
       runMutation(() => api.updateMoneyPlanProfile(payload), (u) => u),
     [runMutation]
   );
-
   const createAccount = useCallback(
-    (payload: {
-      bucket: ManualWealthBucketId;
-      asset_type?: WealthAssetType;
-      name: string;
-      currency: Currency;
-      balance: number;
-      is_liquid?: boolean;
-      notes?: string;
-      initial_event_type?: 'INIT' | 'BUY';
-      tx_date?: string;
-    }) => runMutation(() => api.createWealthAccount(payload), (r) => r.money_plan),
+    (payload: CreateWealthAccountPayload) =>
+      runMutation(() => api.createWealthAccount(payload), (r) => r.money_plan),
     [runMutation]
   );
-
   const updateAccount = useCallback(
-    (
-      accountId: number,
-      payload: Partial<{
-        bucket: ManualWealthBucketId;
-        asset_type: WealthAssetType;
-        name: string;
-        currency: Currency;
-        balance: number;
-        is_liquid: boolean;
-        notes: string;
-      }>
-    ) => runMutation(() => api.updateWealthAccount(accountId, payload), (r) => r.money_plan),
+    (accountId: number, payload: UpdateWealthAccountPayload) =>
+      runMutation(() => api.updateWealthAccount(accountId, payload), (r) => r.money_plan),
     [runMutation]
   );
-
   const deleteAccount = useCallback(
-    (accountId: number) =>
-      runMutation(() => api.deleteWealthAccount(accountId), (r) => r.money_plan),
+    (accountId: number) => runMutation(() => api.deleteWealthAccount(accountId), (r) => r.money_plan),
     [runMutation]
   );
-
   const addWealthTransaction = useCallback(
-    (payload: {
-      account_id: number;
-      event_type: Exclude<WealthTxEventType, 'INIT'>;
-      amount: number;
-      remaining_balance?: number;
-      tx_date?: string;
-      notes?: string;
-    }) => runMutation(() => api.createWealthTransaction(payload), (r) => r.money_plan),
+    (payload: CreateWealthTransactionPayload) =>
+      runMutation(() => api.createWealthTransaction(payload), (r) => r.money_plan),
     [runMutation]
   );
-
   const undoLastWealthTransaction = useCallback(
     () => runMutation(() => api.undoLastWealthTransaction(), (r) => r.money_plan),
     [runMutation]
   );
-
   const submitCheckIn = useCallback(
-    (accounts: Array<{ account_id: number; balance: number; notes?: string }>, snapshotDate?: string) =>
+    (accounts: MonthlyCheckInAccountInput[], snapshotDate?: string) =>
       runMutation(
         () => api.submitMonthlyCheckIn({ accounts, snapshot_date: snapshotDate }),
         (r) => r.money_plan
       ),
     [runMutation]
   );
-
   const runCfoReview = useCallback(
     (sendLine = false) =>
       runMutation(() => api.runCfoReview(sendLine), (r) => r.money_plan, setIsRunningCfo),
     [runMutation]
   );
-
   const refresh = useCallback(() => loadMoneyPlan(true, false), [loadMoneyPlan]);
 
   return {

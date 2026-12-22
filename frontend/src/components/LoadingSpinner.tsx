@@ -46,7 +46,7 @@ export const LoadingSpinner: React.FC<LoadingSpinnerProps> = ({
         className={`rounded-full border-slate-700/80 border-t-emerald-400 border-r-emerald-400/50 animate-spin ${ringSizes[size]}`}
       />
       {label && <p className="text-xs font-medium text-slate-300">{label}</p>}
-      {sublabel && <p className="text-[11px] text-slate-500">{sublabel}</p>}
+      {sublabel && <p className="t11 text-slate-500">{sublabel}</p>}
     </div>
   );
 };

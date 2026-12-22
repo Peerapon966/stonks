@@ -1,10 +1,11 @@
 import React, { useState } from 'react';
-import { Bell, Link2, Loader2, Send } from 'lucide-react';
+import { Bell, Link2, Loader2, Send } from '../../components/icons';
 import {
   api,
   ApiValidationError,
   AppSettings,
   RegisteredChannelItem,
+  sanitizeSettingsPayload,
   SchedulerStatus,
   SupportedEventItem,
 } from '../../api';
@@ -70,14 +71,7 @@ export const ChannelsSection: React.FC<ChannelsSectionProps> = ({
       return next;
     });
     try {
-      const payloadToSave: Partial<AppSettings> = { ...formSettings };
-      if (!payloadToSave.ai_custom_api_key?.trim()) {
-        delete payloadToSave.ai_custom_api_key;
-      }
-      if (!payloadToSave.clear_ai_custom_api_key) {
-        delete payloadToSave.clear_ai_custom_api_key;
-      }
-      const saved = await api.updateSettings(payloadToSave);
+      const saved = await api.updateSettings(sanitizeSettingsPayload(formSettings));
       onSettingsChanged(
         saved.settings,
         saved.scheduler,
@@ -125,7 +119,7 @@ export const ChannelsSection: React.FC<ChannelsSectionProps> = ({
       className="rounded-2xl border border-slate-800 bg-slate-900/75 p-4 sm:p-6 shadow-xl space-y-5"
     >
       <div>
-        <h2 className="text-base sm:text-lg font-bold text-white flex items-center gap-2">
+        <h2 className="text-base sm:text-lg font-bold text-white row">
           <Bell className="h-5 w-5 text-emerald-400" />
           Notification &amp; Messaging Plugins
         </h2>
@@ -144,7 +138,7 @@ export const ChannelsSection: React.FC<ChannelsSectionProps> = ({
           return (
             <div
               key={plugin.id}
-              className="rounded-xl border border-slate-800 bg-slate-950/80 p-4 space-y-4"
+              className="box bg-slate-950/80 p-4 space-y-4"
             >
               <div className="space-y-2 border-b border-slate-800/80 pb-3">
                 <div className="flex items-center justify-between gap-3">
@@ -166,11 +160,11 @@ export const ChannelsSection: React.FC<ChannelsSectionProps> = ({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="whitespace-nowrap rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] uppercase text-slate-400">
+                  <span className="whitespace-nowrap rounded bg-slate-800 px-1.5 py-0.5 font-mono t10 uppercase text-slate-400">
                     plugin: {plugin.id}
                   </span>
                   {plugin.server_ready === false && (
-                    <span className="rounded bg-amber-500/15 border border-amber-500/30 px-2 py-0.5 text-[10px] font-bold text-amber-300">
+                    <span className="rounded bg-amber-500/15 border border-amber-500/30 px-2 py-0.5 t10 font-bold text-amber-300">
                       Bot Not Configured on Server
                     </span>
                   )}
@@ -200,7 +194,7 @@ export const ChannelsSection: React.FC<ChannelsSectionProps> = ({
                             type="button"
                             disabled={generatingLinkPluginId === plugin.id}
                             onClick={() => handleGeneratePluginLinkCode(plugin.id)}
-                            className="inline-flex items-center gap-1 text-[11px] text-emerald-400 hover:text-emerald-300"
+                            className="inline-flex items-center gap-1 t11 text-emerald-400 hover:text-emerald-300"
                           >
                             <Link2 className="h-3 w-3" />
                             Get 6-Digit Link Code
@@ -224,7 +218,7 @@ export const ChannelsSection: React.FC<ChannelsSectionProps> = ({
                         }`}
                       />
                       {validationErrors[field.key] && (
-                        <p className="mt-1 text-[11px] font-medium text-rose-400">
+                        <p className="mt-1 t11 font-medium text-rose-400">
                           {validationErrors[field.key]}
                         </p>
                       )}
@@ -248,7 +242,7 @@ export const ChannelsSection: React.FC<ChannelsSectionProps> = ({
                 </div>
               )}
 
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800/90 bg-slate-900/70 p-3">
+              <div className="row-bw rounded-xl border border-slate-800/90 bg-slate-900/70 p-3">
                 <div className="text-xs text-slate-400">
                   {plugin.commands_hint && plugin.commands_hint.length > 0 && (
                     <div>
@@ -266,12 +260,12 @@ export const ChannelsSection: React.FC<ChannelsSectionProps> = ({
                   type="button"
                   disabled={testingPluginId === plugin.id}
                   onClick={() => handleTestPlugin(plugin.id)}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-50 transition"
+                  className="iflex rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-50 transition"
                 >
                   {testingPluginId === plugin.id ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <Loader2 className="ico-sm animate-spin" />
                   ) : (
-                    <Send className="h-3.5 w-3.5" />
+                    <Send className="ico-sm" />
                   )}
                   Send Test Notification
                 </button>

@@ -10,7 +10,6 @@ from typing import Any, Dict, List, Optional
 from urllib.parse import urlencode
 
 from app.database import get_env_var, get_settings
-from app.plugins.base import NotificationPlugin
 from app.services.http_client import get_http_client
 
 logger = logging.getLogger(__name__)
@@ -69,7 +68,7 @@ def _chunk_text_for_line(text: str, max_len: int = 4500) -> List[str]:
     return chunks
 
 
-class LineNotificationPlugin(NotificationPlugin):
+class LineNotificationPlugin:
     plugin_id = "line"
     display_name = "LINE Messaging API"
     description = (
@@ -92,13 +91,9 @@ class LineNotificationPlugin(NotificationPlugin):
         if "line_enabled" not in incoming_payload and "line_user_id" not in incoming_payload:
             return {}
         errors: Dict[str, str] = {}
-        if "line_enabled" in incoming_payload and not isinstance(
-            incoming_payload["line_enabled"], bool
-        ):
+        if "line_enabled" in incoming_payload and not isinstance(incoming_payload["line_enabled"], bool):
             errors["line_enabled"] = "LINE enabled flag must be a boolean."
-        if "line_user_id" in incoming_payload and not isinstance(
-            incoming_payload["line_user_id"], str
-        ):
+        if "line_user_id" in incoming_payload and not isinstance(incoming_payload["line_user_id"], str):
             errors["line_user_id"] = "LINE User ID must be a string."
             return errors
 
@@ -110,41 +105,38 @@ class LineNotificationPlugin(NotificationPlugin):
                 "(use the 6-digit Link Code or disable LINE)."
             )
         elif uid and not LINE_USER_ID_RE.match(uid):
-            errors["line_user_id"] = (
-                "Invalid LINE User ID format (must start with 'U' followed by 32 hex characters)."
-            )
+            errors["line_user_id"] = "Invalid LINE User ID format (must start with 'U' followed by 32 hex characters)."
         return errors
 
     def is_configured_and_enabled(self) -> bool:
-        creds = self._get_credentials()
-        return bool(
-            creds["enabled"]
-            and creds["access_token"]
-            and creds["channel_secret"]
-            and creds["user_id"]
-        )
+        c = self._get_credentials()
+        return bool(c["enabled"] and c["access_token"] and c["channel_secret"] and c["user_id"])
 
     def get_plugin_manifest(self) -> Dict[str, Any]:
-        creds = self._get_credentials()
-        server_ready = bool(creds["access_token"] and creds["channel_secret"])
+        c = self._get_credentials()
         return {
             "id": self.plugin_id,
             "label": self.display_name,
             "description": self.description,
             "configured": self.is_configured_and_enabled(),
-            "server_ready": server_ready,
+            "server_ready": bool(c["access_token"] and c["channel_secret"]),
             "enabled_setting_key": "line_enabled",
             "commands_hint": ["!port", "!plan", "!advice", "!trade", "!run"],
             "supports_account_link_code": True,
             "link_command_prefix": "LINK",
-            "fields": [
-                {
-                    "key": "line_user_id",
-                    "label": "Your LINE User ID (U...)",
-                    "type": "text",
-                    "placeholder": "Uxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx (or use 6-Digit Link Code)",
-                },
-            ],
+            "fields": [{
+                "key": "line_user_id",
+                "label": "Your LINE User ID (U...)",
+                "type": "text",
+                "placeholder": "Uxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx (or use 6-Digit Link Code)",
+            }],
+        }
+
+    @staticmethod
+    def _auth_headers(access_token: str) -> Dict[str, str]:
+        return {
+            "Authorization": f"Bearer {access_token}",
+            "Content-Type": "application/json",
         }
 
     async def _push_message_objects(
@@ -152,14 +144,11 @@ class LineNotificationPlugin(NotificationPlugin):
     ) -> Dict[str, Any]:
         if not message_objects:
             return {"ok": False, "error": "Empty message payload"}
-        headers = {
-            "Authorization": f"Bearer {access_token}",
-            "Content-Type": "application/json",
-        }
-        payload = {"to": user_id, "messages": message_objects[:5]}
-        client = get_http_client()
-        resp = await client.post(
-            f"{LINE_API_BASE}/push", headers=headers, json=payload, timeout=15.0
+        resp = await get_http_client().post(
+            f"{LINE_API_BASE}/push",
+            headers=self._auth_headers(access_token),
+            json={"to": user_id, "messages": message_objects[:5]},
+            timeout=15.0,
         )
         if resp.status_code == 200:
             return {"ok": True}
@@ -175,6 +164,14 @@ class LineNotificationPlugin(NotificationPlugin):
         messages_payload = [{"type": "text", "text": t} for t in texts[:5] if t.strip()]
         return await self._push_message_objects(user_id, access_token, messages_payload)
 
+    async def _push_if_enabled(self, texts: List[str]) -> Dict[str, Any]:
+        creds = self._get_credentials()
+        if not creds["enabled"]:
+            return {"ok": False, "skipped": True, "reason": "LINE plugin disabled in settings"}
+        if not creds["access_token"] or not creds["user_id"]:
+            return {"ok": False, "skipped": True, "reason": "LINE access_token or user_id not configured"}
+        return await self._push_messages(creds["user_id"], creds["access_token"], texts[:5])
+
     async def send_message_objects(
         self,
         reply_token: Optional[str],
@@ -186,77 +183,44 @@ class LineNotificationPlugin(NotificationPlugin):
         if not access_token or not message_objects:
             return False
 
-        headers = {
-            "Authorization": f"Bearer {access_token}",
-            "Content-Type": "application/json",
-        }
-        client = get_http_client()
         if reply_token:
-            resp = await client.post(
+            resp = await get_http_client().post(
                 f"{LINE_API_BASE}/reply",
-                headers=headers,
-                json={
-                    "replyToken": reply_token,
-                    "messages": message_objects[:5],
-                },
+                headers=self._auth_headers(access_token),
+                json={"replyToken": reply_token, "messages": message_objects[:5]},
                 timeout=15.0,
             )
             if resp.status_code == 200:
                 return True
-            logger.warning(
-                "LINE replyToken failed (HTTP %s), falling back to push.",
-                resp.status_code,
-            )
+            logger.warning("LINE replyToken failed (HTTP %s), falling back to push.", resp.status_code)
 
         target_uid = user_id or creds["user_id"]
         if target_uid:
-            res = await self._push_message_objects(
-                target_uid, access_token, message_objects[:5]
-            )
+            res = await self._push_message_objects(target_uid, access_token, message_objects[:5])
             return bool(res.get("ok"))
         return False
 
     async def send_daily_digest(self, session_data: Dict[str, Any]) -> Dict[str, Any]:
-        creds = self._get_credentials()
-        if not creds["enabled"]:
-            return {"ok": False, "skipped": True, "reason": "LINE plugin disabled in settings"}
-        if not creds["access_token"] or not creds["user_id"]:
-            return {
-                "ok": False,
-                "skipped": True,
-                "reason": "LINE access_token or user_id not configured",
-            }
-
-        all_chunks = self.format_session_digest_chunks(session_data)
-        return await self._push_messages(
-            user_id=creds["user_id"],
-            access_token=creds["access_token"],
-            texts=all_chunks[:5],
-        )
+        return await self._push_if_enabled(self.format_session_digest_chunks(session_data))
 
     def format_session_digest_chunks(self, session_data: Dict[str, Any]) -> List[str]:
         """Format daily LINE push as a clean, advice-only strategist brief (no news dump)."""
         trading_date = session_data.get("trading_date", "")
         fx = float(session_data.get("usd_thb_rate_at_gen") or 34.5)
         port_items = session_data.get("portfolio_snapshot") or []
-        advice_md = session_data.get("overall_advice_markdown") or ""
-
         total_val_usd = sum(float(h.get("market_value_usd", 0)) for h in port_items)
         total_cost_usd = sum(float(h.get("net_cost_usd", 0)) for h in port_items)
         total_pnl_usd = total_val_usd - total_cost_usd
         total_pnl_pct = ((total_pnl_usd / total_cost_usd) * 100.0) if total_cost_usd > 0 else 0.0
-        total_val_thb = total_val_usd * fx
-
-        clean_advice = _clean_markdown_for_line(advice_md)
-        full_msg = (
+        clean_advice = _clean_markdown_for_line(session_data.get("overall_advice_markdown") or "")
+        return _chunk_text_for_line(
             f"🎯 STONKS DAILY GAME PLAN ({trading_date})\n"
-            f"💰 US Port: ${total_val_usd:,.2f} (฿{total_val_thb:,.0f}) | P&L: ${total_pnl_usd:+,.2f} ({total_pnl_pct:+.1f}%)\n"
+            f"💰 US Port: ${total_val_usd:,.2f} (฿{total_val_usd * fx:,.0f}) | P&L: ${total_pnl_usd:+,.2f} ({total_pnl_pct:+.1f}%)\n"
             f"💱 FX: ฿{fx:.2f}/$\n"
             f"────────────────────\n"
             f"{clean_advice}\n\n"
             f"💬 Reply to talk strategy, or send !plan <question> for your Money Plan co-pilot."
         )
-        return _chunk_text_for_line(full_msg)
 
     def format_cfo_digest_chunks(
         self,
@@ -266,21 +230,15 @@ class LineNotificationPlugin(NotificationPlugin):
         runway_months: float,
         digest_type: str = "weekly",
     ) -> List[str]:
-        header_title = (
-            "🧭 STONKS WEEKLY MONEY PLAN"
-            if digest_type == "weekly"
-            else "🧠 PERSONAL CFO PLAN REVIEW"
-        )
-        clean_body = _clean_markdown_for_line(markdown_content)
-        full_text = (
+        header_title = "🧭 STONKS WEEKLY MONEY PLAN" if digest_type == "weekly" else "🧠 PERSONAL CFO PLAN REVIEW"
+        return _chunk_text_for_line(
             f"{header_title}\n"
             f"💰 Net Worth: ฿{total_net_worth_thb:,.0f} ({goal_progress_pct:.1f}% of goal)\n"
             f"🛡️ Emergency Runway: {runway_months:.1f} mo\n"
             f"────────────────────\n"
-            f"{clean_body}\n\n"
+            f"{_clean_markdown_for_line(markdown_content)}\n\n"
             f"💬 Send !plan anytime for an updated CFO review, or reply to chat."
         )
-        return _chunk_text_for_line(full_text)
 
     async def send_cfo_digest(
         self,
@@ -290,62 +248,35 @@ class LineNotificationPlugin(NotificationPlugin):
         runway_months: float,
         digest_type: str = "weekly",
     ) -> Dict[str, Any]:
-        creds = self._get_credentials()
-        if not creds["enabled"]:
-            return {"ok": False, "skipped": True, "reason": "LINE plugin disabled in settings"}
-        if not creds["access_token"] or not creds["user_id"]:
-            return {
-                "ok": False,
-                "skipped": True,
-                "reason": "LINE access_token or user_id not configured",
-            }
-        chunks = self.format_cfo_digest_chunks(
-            markdown_content=markdown_content,
-            total_net_worth_thb=total_net_worth_thb,
-            goal_progress_pct=goal_progress_pct,
-            runway_months=runway_months,
-            digest_type=digest_type,
-        )
-        return await self._push_messages(
-            user_id=creds["user_id"],
-            access_token=creds["access_token"],
-            texts=chunks[:5],
+        return await self._push_if_enabled(
+            self.format_cfo_digest_chunks(
+                markdown_content=markdown_content,
+                total_net_worth_thb=total_net_worth_thb,
+                goal_progress_pct=goal_progress_pct,
+                runway_months=runway_months,
+                digest_type=digest_type,
+            )
         )
 
     async def send_test_message(self) -> Dict[str, Any]:
         creds = self._get_credentials()
         if not creds["access_token"]:
-            return {
-                "ok": False,
-                "error": "LINE messaging bot is not configured on the server yet.",
-            }
+            return {"ok": False, "error": "LINE messaging bot is not configured on the server yet."}
         if not creds["user_id"]:
-            return {
-                "ok": False,
-                "error": "Please link or enter your personal LINE User ID (U...) first.",
-            }
-        test_text = (
-            "✅ Stonks LINE Notification Connected!\n\n"
-            "• Daily pre-market briefings & calm weekly Money Plan pulses will be pushed here.\n"
-            "• Rich Menu / chat commands: !port, !plan, !advice, !trade, !run\n"
-            "• Any other message chats directly with your AI Advisor."
-        )
+            return {"ok": False, "error": "Please link or enter your personal LINE User ID (U...) first."}
         return await self._push_messages(
-            user_id=creds["user_id"],
-            access_token=creds["access_token"],
-            texts=[test_text],
+            creds["user_id"],
+            creds["access_token"],
+            [(
+                "✅ Stonks LINE Notification Connected!\n\n"
+                "• Daily pre-market briefings & calm weekly Money Plan pulses will be pushed here.\n"
+                "• Rich Menu / chat commands: !port, !plan, !advice, !trade, !run\n"
+                "• Any other message chats directly with your AI Advisor."
+            )],
         )
 
     async def send_event_alert(self, title: str, details: str) -> Dict[str, Any]:
-        creds = self._get_credentials()
-        if not creds["enabled"] or not creds["access_token"] or not creds["user_id"]:
-            return {"ok": False, "skipped": True}
-        text = f"🔔 STONKS SECURITY / SYSTEM ALERT\n▪ {title}\n{details}"
-        return await self._push_messages(
-            user_id=creds["user_id"],
-            access_token=creds["access_token"],
-            texts=[text],
-        )
+        return await self._push_if_enabled([f"🔔 STONKS SECURITY / SYSTEM ALERT\n▪ {title}\n{details}"])
 
     async def send_trade_form_card(
         self, reply_token: Optional[str], user_id: str, form_url: str
@@ -488,34 +419,17 @@ class LineNotificationPlugin(NotificationPlugin):
             if isinstance(delivery_ctx, dict) and delivery_ctx.get("isRedelivery") is True:
                 continue
             ev_type = ev.get("type")
-            user_id = (ev.get("source") or {}).get("userId", "")
-            reply_token = ev.get("replyToken")
-            event_id = str(ev.get("webhookEventId") or "").strip()
-
+            base = {
+                "event_id": str(ev.get("webhookEventId") or "").strip(),
+                "user_id": (ev.get("source") or {}).get("userId", ""),
+                "reply_token": ev.get("replyToken"),
+            }
             if ev_type == "message" and (ev.get("message") or {}).get("type") == "text":
-                text = ((ev.get("message") or {}).get("text") or "").strip()
-                if text:
-                    incoming.append(
-                        {
-                            "event_id": event_id,
-                            "event_type": "text",
-                            "user_id": user_id,
-                            "text": text,
-                            "reply_token": reply_token,
-                        }
-                    )
+                if text := ((ev.get("message") or {}).get("text") or "").strip():
+                    incoming.append({**base, "event_type": "text", "text": text})
             elif ev_type == "postback":
-                pb_data = ((ev.get("postback") or {}).get("data") or "").strip()
-                if pb_data:
-                    incoming.append(
-                        {
-                            "event_id": event_id,
-                            "event_type": "postback",
-                            "user_id": user_id,
-                            "postback_data": pb_data,
-                            "reply_token": reply_token,
-                        }
-                    )
+                if pb_data := ((ev.get("postback") or {}).get("data") or "").strip():
+                    incoming.append({**base, "event_type": "postback", "postback_data": pb_data})
         return incoming
 
     async def send_chat_reply(

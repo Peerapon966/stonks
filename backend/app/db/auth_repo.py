@@ -35,24 +35,23 @@ def create_auth_session(
     ts = now_dt.isoformat()
     exp = (now_dt + timedelta(days=ttl_days)).isoformat()
 
+    dev = device_name[:120]
+    ip = ip_address[:64]
     with get_db() as conn:
         cur = conn.execute(
-            """
-            INSERT INTO auth_sessions (
-                token_hash, device_name, ip_address, created_at, last_seen_at, expires_at
-            ) VALUES (?, ?, ?, ?, ?, ?)
-            """,
-            (thash, device_name[:120], ip_address[:64], ts, ts, exp),
+            "INSERT INTO auth_sessions (token_hash, device_name, ip_address, created_at, last_seen_at, expires_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (thash, dev, ip, ts, ts, exp),
         )
-        sid = cur.lastrowid
-        row = conn.execute(
-            "SELECT id, device_name, ip_address, created_at, last_seen_at, expires_at "
-            "FROM auth_sessions WHERE id = ?",
-            (sid,),
-        ).fetchone()
-        res = dict(row)
-        res["raw_token"] = raw_token
-        return res
+    return {
+        "id": cur.lastrowid,
+        "device_name": dev,
+        "ip_address": ip,
+        "created_at": ts,
+        "last_seen_at": ts,
+        "expires_at": exp,
+        "raw_token": raw_token,
+    }
 
 
 def verify_auth_token(

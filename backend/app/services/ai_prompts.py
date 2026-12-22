@@ -94,34 +94,34 @@ SCOUT_OPPORTUNITIES_DIRECTIVE = (
 )
 
 
+_SCOUT_FOCUS_DIRECTIVES: Dict[str, str] = {
+    "core": (
+        "LONG-TERM CORE COMPOUNDER SCOUT MODE:\n"
+        + _SCOUT_BASE
+        + "1. `### 🧭 Missing Pillars & Cash / Rotation Plan`.\n"
+        + "2. `### 🏛️ Top 3–4 Fresh Long-Term CORE Compounders` (underrepresented sectors, plain-English intro, moat/quality, Buy/DCA Zone & sizing).\n"
+        + "3. `### 🤝 Optional Core ETF Pairing` (1 unowned Core ETF from the dossier)."
+    ),
+    "etf": (
+        "VOO ALTERNATIVES & CORE ETF ARCHITECT MODE:\n"
+        + _SCOUT_BASE
+        + "1. `### ⚖️ Your Current VOO & Tech Overlap Check`.\n"
+        + "2. `### 🌐 Best 3–4 ETFs to Complement or Diversify Beyond VOO` (plain-English diff vs VOO, live trend, target weight & staging).\n"
+        + "3. `### ⏭️ ETFs That Would Only Duplicate Existing Exposure`."
+    ),
+    "trades": (
+        "SECTOR-DIVERSIFIED 1–3 MONTH TACTICAL SCOUT MODE:\n"
+        + _SCOUT_BASE
+        + "1. `### 🎯 Cash & Sector Balance Check`.\n"
+        + f"2. `### 🚀 Top 2–3 Tactical Setups (1–3 Month Horizon)` — enforce {_SWING_DISCIPLINE_COMPACT}\n"
+        + "3. `### ⏭️ Watchlist / Candidates to Skip or Wait On`."
+    ),
+}
+
+
 def build_scout_directive(focus: str = "all") -> str:
     """Return the tailored Scout system directive for 'all', 'core', 'etf', or 'trades'."""
-    clean = (focus or "all").strip().lower()
-    if clean == "core":
-        return (
-            "LONG-TERM CORE COMPOUNDER SCOUT MODE:\n"
-            + _SCOUT_BASE
-            + "1. `### 🧭 Missing Pillars & Cash / Rotation Plan`.\n"
-            + "2. `### 🏛️ Top 3–4 Fresh Long-Term CORE Compounders` (underrepresented sectors, plain-English intro, moat/quality, Buy/DCA Zone & sizing).\n"
-            + "3. `### 🤝 Optional Core ETF Pairing` (1 unowned Core ETF from the dossier)."
-        )
-    if clean == "etf":
-        return (
-            "VOO ALTERNATIVES & CORE ETF ARCHITECT MODE:\n"
-            + _SCOUT_BASE
-            + "1. `### ⚖️ Your Current VOO & Tech Overlap Check`.\n"
-            + "2. `### 🌐 Best 3–4 ETFs to Complement or Diversify Beyond VOO` (plain-English diff vs VOO, live trend, target weight & staging).\n"
-            + "3. `### ⏭️ ETFs That Would Only Duplicate Existing Exposure`."
-        )
-    if clean == "trades":
-        return (
-            "SECTOR-DIVERSIFIED 1–3 MONTH TACTICAL SCOUT MODE:\n"
-            + _SCOUT_BASE
-            + "1. `### 🎯 Cash & Sector Balance Check`.\n"
-            + f"2. `### 🚀 Top 2–3 Tactical Setups (1–3 Month Horizon)` — enforce {_SWING_DISCIPLINE_COMPACT}\n"
-            + "3. `### ⏭️ Watchlist / Candidates to Skip or Wait On`."
-        )
-    return SCOUT_OPPORTUNITIES_DIRECTIVE
+    return _SCOUT_FOCUS_DIRECTIVES.get((focus or "all").strip().lower(), SCOUT_OPPORTUNITIES_DIRECTIVE)
 
 
 def get_investor_level_directive(investor_level: str = "beginner") -> str:
@@ -212,6 +212,55 @@ def build_chat_runtime_directive(
     if extra:
         parts.append(f"USER ADDITIONAL INSTRUCTIONS:\n{extra}")
     return "\n\n".join(parts)
+
+
+def _format_fields(q: Dict[str, Any], specs: tuple) -> List[str]:
+    out: List[str] = []
+    for key, fmt in specs:
+        val = q.get(key)
+        if val is None or val == "":
+            continue
+        out.append(fmt(val) if callable(fmt) else fmt.format(val))
+    return out
+
+
+_HOLDING_TECH_SPECS = (
+    ("change_5d_pct", "5D: {:+.2f}%"),
+    ("change_1m_pct", "1M: {:+.2f}%"),
+    ("rsi_14", "RSI(14): {}"),
+    ("sma_50", "50d SMA: ${}"),
+    ("sma_200", "200d SMA: ${}"),
+    ("pct_from_52w_high", "Dist from 52W High: {:+.1f}%"),
+    ("rel_volume", "Rel Vol (vs 20d): {}x"),
+    ("beta", "Beta: {}"),
+    ("short_pct_float", "Short Float: {}%"),
+)
+_HOLDING_FUND_SPECS = (
+    ("sector", "Sector: {}"),
+    ("revenue_growth_pct", "Rev YoY: {:+.1f}%"),
+    ("earnings_growth_pct", "EPS YoY: {:+.1f}%"),
+    ("operating_margin_pct", "Op Margin: {:.1f}%"),
+    ("profit_margin_pct", "Net Margin: {:.1f}%"),
+    ("free_cashflow_usd", lambda v: f"FCF: {_format_compact_usd(float(v))}"),
+    ("debt_to_equity", "D/E: {:.1f}%"),
+    ("peg_ratio", "PEG: {}"),
+    ("price_to_sales", "P/S: {}"),
+)
+_SCOUT_TECH_SPECS = (
+    ("change_5d_pct", "5D: {:+.1f}%"),
+    ("change_1m_pct", "1M: {:+.1f}%"),
+    ("rsi_14", "RSI(14): {}"),
+    ("sma_50", "50d SMA: ${}"),
+    ("pct_from_52w_high", "From 52W High: {:+.1f}%"),
+    ("beta", "Beta: {}"),
+)
+_SCOUT_FUND_SPECS = (
+    ("sector", "Sector: {}"),
+    ("revenue_growth_pct", "Rev YoY: {:+.1f}%"),
+    ("operating_margin_pct", "Op Margin: {:.1f}%"),
+    ("forward_pe", lambda v: f"Fwd P/E: {v}" if v else ""),
+    ("peg_ratio", "PEG: {}"),
+)
 
 
 def _format_compact_usd(val: float) -> str:
@@ -308,47 +357,11 @@ def build_financial_context_prompt(
         if h.get("notes"):
             lines.append(f"- **User Strategy Note**: {h['notes']}")
 
-        tech_parts = []
-        if q.get("change_5d_pct") is not None:
-            tech_parts.append(f"5D: {q['change_5d_pct']:+.2f}%")
-        if q.get("change_1m_pct") is not None:
-            tech_parts.append(f"1M: {q['change_1m_pct']:+.2f}%")
-        if q.get("rsi_14") is not None:
-            tech_parts.append(f"RSI(14): {q['rsi_14']}")
-        if q.get("sma_50") is not None:
-            tech_parts.append(f"50d SMA: ${q['sma_50']}")
-        if q.get("sma_200") is not None:
-            tech_parts.append(f"200d SMA: ${q['sma_200']}")
-        if q.get("pct_from_52w_high") is not None:
-            tech_parts.append(f"Dist from 52W High: {q['pct_from_52w_high']:+.1f}%")
-        if q.get("rel_volume") is not None:
-            tech_parts.append(f"Rel Vol (vs 20d): {q['rel_volume']}x")
-        if q.get("beta") is not None:
-            tech_parts.append(f"Beta: {q['beta']}")
-        if q.get("short_pct_float") is not None:
-            tech_parts.append(f"Short Float: {q['short_pct_float']}%")
+        tech_parts = _format_fields(q, _HOLDING_TECH_SPECS)
         if tech_parts:
             lines.append("- **Technicals & Volatility**: " + " | ".join(tech_parts))
 
-        fund_parts = []
-        if q.get("sector"):
-            fund_parts.append(f"Sector: {q['sector']}")
-        if q.get("revenue_growth_pct") is not None:
-            fund_parts.append(f"Rev YoY: {q['revenue_growth_pct']:+.1f}%")
-        if q.get("earnings_growth_pct") is not None:
-            fund_parts.append(f"EPS YoY: {q['earnings_growth_pct']:+.1f}%")
-        if q.get("operating_margin_pct") is not None:
-            fund_parts.append(f"Op Margin: {q['operating_margin_pct']:.1f}%")
-        if q.get("profit_margin_pct") is not None:
-            fund_parts.append(f"Net Margin: {q['profit_margin_pct']:.1f}%")
-        if q.get("free_cashflow_usd") is not None:
-            fund_parts.append(f"FCF: {_format_compact_usd(float(q['free_cashflow_usd']))}")
-        if q.get("debt_to_equity") is not None:
-            fund_parts.append(f"D/E: {q['debt_to_equity']:.1f}%")
-        if q.get("peg_ratio") is not None:
-            fund_parts.append(f"PEG: {q['peg_ratio']}")
-        if q.get("price_to_sales") is not None:
-            fund_parts.append(f"P/S: {q['price_to_sales']}")
+        fund_parts = _format_fields(q, _HOLDING_FUND_SPECS)
         if fund_parts:
             lines.append("- **Fundamentals**: " + " | ".join(fund_parts))
 
@@ -475,33 +488,11 @@ def format_scout_candidate_block(
     if user_note:
         parts.append(f"- **User Watchlist Note**: {user_note}")
 
-    tech = []
-    if q.get("change_5d_pct") is not None:
-        tech.append(f"5D: {q['change_5d_pct']:+.1f}%")
-    if q.get("change_1m_pct") is not None:
-        tech.append(f"1M: {q['change_1m_pct']:+.1f}%")
-    if q.get("rsi_14") is not None:
-        tech.append(f"RSI(14): {q['rsi_14']}")
-    if q.get("sma_50") is not None:
-        tech.append(f"50d SMA: ${q['sma_50']}")
-    if q.get("pct_from_52w_high") is not None:
-        tech.append(f"From 52W High: {q['pct_from_52w_high']:+.1f}%")
-    if q.get("beta") is not None:
-        tech.append(f"Beta: {q['beta']}")
+    tech = _format_fields(q, _SCOUT_TECH_SPECS)
     if tech:
         parts.append("- **Technicals**: " + " | ".join(tech))
 
-    fund = []
-    if q.get("sector"):
-        fund.append(f"Sector: {q['sector']}")
-    if q.get("revenue_growth_pct") is not None:
-        fund.append(f"Rev YoY: {q['revenue_growth_pct']:+.1f}%")
-    if q.get("operating_margin_pct") is not None:
-        fund.append(f"Op Margin: {q['operating_margin_pct']:.1f}%")
-    if q.get("forward_pe"):
-        fund.append(f"Fwd P/E: {q['forward_pe']}")
-    if q.get("peg_ratio") is not None:
-        fund.append(f"PEG: {q['peg_ratio']}")
+    fund = [x for x in _format_fields(q, _SCOUT_FUND_SPECS) if x]
     if q.get("next_earnings_date"):
         fund.append(
             f"Next Earnings: {q['next_earnings_date']} ({q.get('days_until_earnings')}d away)"
@@ -579,24 +570,20 @@ YOUR ROLE ("I DO, HE ASSISTS"):
 {MOBILE_SAFE_FORMATTING_RULES}"""
 
 
+_CFO_SYSTEM_PROMPTS = {
+    "weekly": CORE_WEEKLY_DIGEST_SYSTEM_PROMPT,
+    "chat": CORE_CFO_CHAT_SYSTEM_PROMPT,
+}
+
+
 def build_cfo_system_prompt(
     digest_type: str = "on_demand",
     investor_level: str = "beginner",
     user_custom_prompt: str = "",
 ) -> str:
-    if digest_type == "weekly":
-        base = CORE_WEEKLY_DIGEST_SYSTEM_PROMPT
-    elif digest_type == "chat":
-        base = CORE_CFO_CHAT_SYSTEM_PROMPT
-    else:
-        base = CORE_CFO_REVIEW_SYSTEM_PROMPT
-    level_block = get_investor_level_directive(investor_level)
-    extra = (user_custom_prompt or "").strip()
-    parts = [base, f"=== {level_block}"]
-    if extra:
-        parts.append(
-            "=== USER ADDITIONAL INSTRUCTIONS ===\n"
-            "Follow the user's preferred language and tone below while keeping the mobile-safe structure above:\n"
-            f"{extra}"
-        )
-    return "\n\n".join(parts)
+    return _compose_system_prompt(
+        _CFO_SYSTEM_PROMPTS.get(digest_type, CORE_CFO_REVIEW_SYSTEM_PROMPT),
+        investor_level,
+        user_custom_prompt,
+        "Follow the user's preferred language and tone below while keeping the mobile-safe structure above:",
+    )

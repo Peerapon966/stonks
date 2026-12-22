@@ -56,48 +56,19 @@ def _observed_nyse_fixed_date(d: date, observe_saturday_on_friday: bool = True) 
 @lru_cache(maxsize=32)
 def get_nyse_holidays_for_year(year: int) -> Dict[date, str]:
     """Return a dict mapping observed NYSE full-day holiday dates -> holiday name for `year`."""
-    holidays: Dict[date, str] = {}
-
-    # 1. New Year's Day (Jan 1; per NYSE Rule 7.2, if Jan 1 is Sat, prior Dec 31 is NOT closed)
-    nyd = _observed_nyse_fixed_date(date(year, 1, 1), observe_saturday_on_friday=False)
-    if nyd:
-        holidays[nyd] = "New Year's Day"
-
-    # 2. Martin Luther King Jr. Day (3rd Monday in January)
-    holidays[_nth_weekday_of_month(year, 1, 0, 3)] = "Martin Luther King Jr. Day"
-
-    # 3. Washington's Birthday / Presidents' Day (3rd Monday in February)
-    holidays[_nth_weekday_of_month(year, 2, 0, 3)] = "Presidents' Day"
-
-    # 4. Good Friday (Friday before Easter Sunday)
-    good_friday = _easter_sunday(year) - timedelta(days=2)
-    holidays[good_friday] = "Good Friday"
-
-    # 5. Memorial Day (Last Monday in May)
-    holidays[_last_weekday_of_month(year, 5, 0)] = "Memorial Day"
-
-    # 6. Juneteenth National Independence Day (June 19)
-    juneteenth = _observed_nyse_fixed_date(date(year, 6, 19))
-    if juneteenth:
-        holidays[juneteenth] = "Juneteenth National Independence Day"
-
-    # 7. Independence Day (July 4)
-    july4 = _observed_nyse_fixed_date(date(year, 7, 4))
-    if july4:
-        holidays[july4] = "Independence Day"
-
-    # 8. Labor Day (1st Monday in September)
-    holidays[_nth_weekday_of_month(year, 9, 0, 1)] = "Labor Day"
-
-    # 9. Thanksgiving Day (4th Thursday in November)
-    holidays[_nth_weekday_of_month(year, 11, 3, 4)] = "Thanksgiving Day"
-
-    # 10. Christmas Day (December 25)
-    xmas = _observed_nyse_fixed_date(date(year, 12, 25))
-    if xmas:
-        holidays[xmas] = "Christmas Day"
-
-    return holidays
+    candidates: tuple[tuple[Optional[date], str], ...] = (
+        (_observed_nyse_fixed_date(date(year, 1, 1), observe_saturday_on_friday=False), "New Year's Day"),
+        (_nth_weekday_of_month(year, 1, 0, 3), "Martin Luther King Jr. Day"),
+        (_nth_weekday_of_month(year, 2, 0, 3), "Presidents' Day"),
+        (_easter_sunday(year) - timedelta(days=2), "Good Friday"),
+        (_last_weekday_of_month(year, 5, 0), "Memorial Day"),
+        (_observed_nyse_fixed_date(date(year, 6, 19)), "Juneteenth National Independence Day"),
+        (_observed_nyse_fixed_date(date(year, 7, 4)), "Independence Day"),
+        (_nth_weekday_of_month(year, 9, 0, 1), "Labor Day"),
+        (_nth_weekday_of_month(year, 11, 3, 4), "Thanksgiving Day"),
+        (_observed_nyse_fixed_date(date(year, 12, 25)), "Christmas Day"),
+    )
+    return {d: name for d, name in candidates if d is not None}
 
 
 def get_nyse_holiday_name(target_date: date) -> Optional[str]:
@@ -141,31 +112,18 @@ def get_us_market_status(now_utc: Optional[datetime] = None) -> Dict[str, Any]:
 
     closes_at_iso: Optional[str] = None
     if is_weekend:
-        state = "closed"
-        label = "Closed"
-        reason = "Weekend"
+        state, label, reason = "closed", "Closed", "Weekend"
     elif holiday_name:
-        state = "closed"
-        label = "Closed"
-        reason = holiday_name
+        state, label, reason = "closed", "Closed", holiday_name
     elif 9 * 60 + 30 <= minutes < 16 * 60:
-        state = "open"
-        label = "Open"
-        reason = "Regular Session"
-        close_dt = datetime.combine(today_ny, time(16, 0), tzinfo=NY_TZ)
-        closes_at_iso = close_dt.astimezone(UTC_TZ).isoformat()
+        state, label, reason = "open", "Open", "Regular Session"
+        closes_at_iso = datetime.combine(today_ny, time(16, 0), tzinfo=NY_TZ).astimezone(UTC_TZ).isoformat()
     elif 4 * 60 <= minutes < 9 * 60 + 30:
-        state = "pre_market"
-        label = "Pre-Market"
-        reason = "Pre-Market"
+        state, label, reason = "pre_market", "Pre-Market", "Pre-Market"
     elif 16 * 60 <= minutes < 20 * 60:
-        state = "after_hours"
-        label = "After-Hours"
-        reason = "After-Hours"
+        state, label, reason = "after_hours", "After-Hours", "After-Hours"
     else:
-        state = "closed"
-        label = "Closed"
-        reason = "Overnight"
+        state, label, reason = "closed", "Closed", "Overnight"
 
     next_open_dt = _next_nyse_open_dt(now_ny)
 

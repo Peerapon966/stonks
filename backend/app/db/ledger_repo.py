@@ -4,7 +4,7 @@ import re
 import sqlite3
 from typing import Any, Dict, List, Optional
 
-from app.db.connection import get_db, now_iso
+from app.db.connection import get_db, now_iso, upsert_row, upsert_setting
 from app.db.constants import (
     VALID_STRATEGY_TAGS,
     normalize_strategy_tag,
@@ -25,12 +25,43 @@ def _read_setting_float(conn: sqlite3.Connection, key: str, default: float = 0.0
         return default
 
 
-def _write_setting_json(conn: sqlite3.Connection, key: str, val: Any) -> None:
-    conn.execute(
-        "INSERT INTO settings (key, value_json) VALUES (?, ?) "
-        "ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
-        (key, json.dumps(val)),
+def _upsert_holding(
+    conn: sqlite3.Connection,
+    ticker: str,
+    shares: float,
+    avg_cost_usd: float,
+    strategy_tag: str,
+    notes: str,
+    updated_at: str,
+) -> None:
+    upsert_row(
+        conn,
+        "portfolio_holdings",
+        "ticker",
+        {
+            "ticker": ticker,
+            "shares": shares,
+            "avg_cost_usd": avg_cost_usd,
+            "strategy_tag": strategy_tag,
+            "notes": notes,
+            "updated_at": updated_at,
+        },
     )
+
+
+def _resolve_required_tag(incoming: Optional[str], existing: str, err_msg: str) -> str:
+    if incoming is not None and incoming.strip():
+        return normalize_strategy_tag(incoming, required=True)
+    if existing in VALID_STRATEGY_TAGS:
+        return existing
+    raise ValueError(err_msg)
+
+
+def _format_holding(row: Any) -> Dict[str, Any]:
+    d = dict(row)
+    d["strategy_tag"] = (d.get("strategy_tag") or "").strip().lower()
+    d["net_cost_usd"] = round(d["shares"] * d["avg_cost_usd"], 4)
+    return d
 
 
 def ensure_ledger_baseline_seeded() -> None:
@@ -51,9 +82,9 @@ def ensure_ledger_baseline_seeded() -> None:
         ).fetchone()
         holdings_cost = round(float(h_row["total_cost"] or 0.0), 4)
 
-        _write_setting_json(conn, "_baseline_cash_usd", curr_cash)
-        _write_setting_json(conn, "_baseline_holdings_cost_usd", holdings_cost)
-        _write_setting_json(conn, "_ledger_baseline_seeded", True)
+        upsert_setting(conn, "_baseline_cash_usd", curr_cash)
+        upsert_setting(conn, "_baseline_holdings_cost_usd", holdings_cost)
+        upsert_setting(conn, "_ledger_baseline_seeded", True)
 
         tx_cnt = conn.execute(
             "SELECT COUNT(*) AS c FROM portfolio_transactions"
@@ -76,30 +107,54 @@ def list_holdings() -> List[Dict[str, Any]]:
             "SELECT id, ticker, shares, avg_cost_usd, strategy_tag, notes, updated_at "
             "FROM portfolio_holdings ORDER BY ticker ASC"
         ).fetchall()
-        holdings = []
-        for r in rows:
-            d = dict(r)
-            d["strategy_tag"] = (d.get("strategy_tag") or "").strip().lower()
-            d["net_cost_usd"] = round(d["shares"] * d["avg_cost_usd"], 4)
-            holdings.append(d)
-        return holdings
+        return [_format_holding(r) for r in rows]
 
 
 def list_transactions(limit: int = 40) -> List[Dict[str, Any]]:
     with get_db() as conn:
         rows = conn.execute(
-            """
-            SELECT id, event_type, ticker, side, shares, price_usd, amount_usd,
-                   fee_usd, cash_delta_usd, resulting_cash_usd, resulting_shares,
-                   resulting_avg_cost_usd, avg_cost_at_sale_usd, realized_pnl_usd,
-                   strategy_tag, notes, created_at
-            FROM portfolio_transactions
-            ORDER BY id DESC
-            LIMIT ?
-            """,
+            "SELECT id, event_type, ticker, side, shares, price_usd, amount_usd, fee_usd, "
+            "cash_delta_usd, resulting_cash_usd, resulting_shares, resulting_avg_cost_usd, "
+            "avg_cost_at_sale_usd, realized_pnl_usd, strategy_tag, notes, created_at "
+            "FROM portfolio_transactions ORDER BY id DESC LIMIT ?",
             (limit,),
         ).fetchall()
         return [dict(r) for r in rows]
+
+
+def _preview_result(
+    event_clean: str,
+    ticker_clean: str,
+    old_cash: float,
+    cash_delta: float,
+    **overrides: Any,
+) -> Dict[str, Any]:
+    new_cash = round(old_cash + cash_delta, 4)
+    return {
+        "event_type": event_clean,
+        "side": event_clean,
+        "ticker": ticker_clean,
+        "transaction_shares": 0.0,
+        "transaction_price_usd": 0.0,
+        "amount_usd": 0.0,
+        "fee_usd": 0.0,
+        "cash_delta_usd": cash_delta,
+        "old_cash_usd": old_cash,
+        "new_cash_usd": new_cash,
+        "is_cash_negative": new_cash < -0.005,
+        "old_shares": 0.0,
+        "old_avg_cost_usd": 0.0,
+        "old_net_cost_usd": 0.0,
+        "new_shares": 0.0,
+        "new_avg_cost_usd": 0.0,
+        "new_net_cost_usd": 0.0,
+        "avg_cost_at_sale_usd": 0.0,
+        "realized_pnl_usd": 0.0,
+        "existing_strategy_tag": "",
+        "strategy_tag": "",
+        "is_new_holding": False,
+        **overrides,
+    }
 
 
 def preview_transaction(
@@ -139,31 +194,7 @@ def preview_transaction(
                 ticker_clean = "CASH"
 
             cash_delta = -amt if event_clean == "WITHDRAW" else amt
-            new_cash = round(old_cash + cash_delta, 4)
-            return {
-                "event_type": event_clean,
-                "side": event_clean,
-                "ticker": ticker_clean,
-                "transaction_shares": 0.0,
-                "transaction_price_usd": 0.0,
-                "amount_usd": amt,
-                "fee_usd": 0.0,
-                "cash_delta_usd": cash_delta,
-                "old_cash_usd": old_cash,
-                "new_cash_usd": new_cash,
-                "is_cash_negative": new_cash < -0.005,
-                "old_shares": 0.0,
-                "old_avg_cost_usd": 0.0,
-                "old_net_cost_usd": 0.0,
-                "new_shares": 0.0,
-                "new_avg_cost_usd": 0.0,
-                "new_net_cost_usd": 0.0,
-                "avg_cost_at_sale_usd": 0.0,
-                "realized_pnl_usd": 0.0,
-                "existing_strategy_tag": "",
-                "strategy_tag": "",
-                "is_new_holding": False,
-            }
+            return _preview_result(event_clean, ticker_clean, old_cash, cash_delta, amount_usd=amt)
 
         # Stock BUY or SELL
         ticker_clean = (ticker or "").strip().upper()
@@ -212,32 +243,27 @@ def preview_transaction(
         if strategy_tag is not None and strategy_tag.strip()
         else existing_tag
     )
-    new_cash = round(old_cash + cash_delta, 4)
-
-    return {
-        "event_type": event_clean,
-        "side": event_clean,
-        "ticker": ticker_clean,
-        "transaction_shares": shares,
-        "transaction_price_usd": price_usd,
-        "amount_usd": gross_usd,
-        "fee_usd": fee,
-        "cash_delta_usd": cash_delta,
-        "old_cash_usd": old_cash,
-        "new_cash_usd": new_cash,
-        "is_cash_negative": new_cash < -0.005,
-        "old_shares": old_shares,
-        "old_avg_cost_usd": old_avg,
-        "old_net_cost_usd": round(old_shares * old_avg, 4),
-        "new_shares": new_shares,
-        "new_avg_cost_usd": new_avg,
-        "new_net_cost_usd": round(new_shares * new_avg, 4),
-        "avg_cost_at_sale_usd": round(avg_cost_at_sale, 6),
-        "realized_pnl_usd": realized_pnl,
-        "existing_strategy_tag": existing_tag,
-        "strategy_tag": resolved_tag,
-        "is_new_holding": existing is None,
-    }
+    return _preview_result(
+        event_clean,
+        ticker_clean,
+        old_cash,
+        cash_delta,
+        transaction_shares=shares,
+        transaction_price_usd=price_usd,
+        amount_usd=gross_usd,
+        fee_usd=fee,
+        old_shares=old_shares,
+        old_avg_cost_usd=old_avg,
+        old_net_cost_usd=round(old_shares * old_avg, 4),
+        new_shares=new_shares,
+        new_avg_cost_usd=new_avg,
+        new_net_cost_usd=round(new_shares * new_avg, 4),
+        avg_cost_at_sale_usd=round(avg_cost_at_sale, 6),
+        realized_pnl_usd=realized_pnl,
+        existing_strategy_tag=existing_tag,
+        strategy_tag=resolved_tag,
+        is_new_holding=existing is None,
+    )
 
 
 def apply_transaction(
@@ -298,69 +324,44 @@ def apply_transaction(
 
             if new_shares <= 1e-8:
                 final_tag = prev_tag
-                conn.execute(
-                    "DELETE FROM portfolio_holdings WHERE ticker = ?",
-                    (ticker_clean,),
-                )
+                conn.execute("DELETE FROM portfolio_holdings WHERE ticker = ?", (ticker_clean,))
             else:
-                if strategy_tag is not None and strategy_tag.strip():
-                    final_tag = normalize_strategy_tag(strategy_tag, required=True)
-                elif prev_tag in VALID_STRATEGY_TAGS:
-                    final_tag = prev_tag
-                else:
-                    raise ValueError(
-                        "Strategy tag is required before investing (choose 'core', 'satellite', or 'trade')."
-                    )
-
-                conn.execute(
-                    """
-                    INSERT INTO portfolio_holdings (ticker, shares, avg_cost_usd, strategy_tag, notes, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(ticker) DO UPDATE SET
-                        shares = excluded.shares,
-                        avg_cost_usd = excluded.avg_cost_usd,
-                        strategy_tag = excluded.strategy_tag,
-                        notes = excluded.notes,
-                        updated_at = excluded.updated_at
-                    """,
-                    (ticker_clean, new_shares, new_avg, final_tag, holding_notes, ts),
+                final_tag = _resolve_required_tag(
+                    strategy_tag,
+                    prev_tag,
+                    "Strategy tag is required before investing (choose 'core', 'satellite', or 'trade').",
                 )
+                _upsert_holding(conn, ticker_clean, new_shares, new_avg, final_tag, holding_notes, ts)
 
-        _write_setting_json(conn, "available_cash_usd", new_cash)
+        upsert_setting(conn, "available_cash_usd", new_cash)
 
+        tx_data = {
+            "event_type": event_clean,
+            "ticker": ticker_clean,
+            "side": event_clean,
+            "shares": shares if event_clean in ("BUY", "SELL") else 0.0,
+            "price_usd": price_usd if event_clean in ("BUY", "SELL") else 0.0,
+            "amount_usd": calc["amount_usd"],
+            "fee_usd": calc["fee_usd"],
+            "cash_delta_usd": calc["cash_delta_usd"],
+            "resulting_cash_usd": new_cash,
+            "resulting_shares": new_shares,
+            "resulting_avg_cost_usd": new_avg,
+            "avg_cost_at_sale_usd": calc["avg_cost_at_sale_usd"],
+            "realized_pnl_usd": calc["realized_pnl_usd"],
+            "strategy_tag": final_tag,
+            "notes": tx_note,
+            "had_holding_before": had_before,
+            "prev_shares": prev_shares,
+            "prev_avg_cost_usd": prev_avg,
+            "prev_strategy_tag": prev_tag,
+            "prev_notes": prev_notes,
+            "created_at": ts,
+        }
+        cols = list(tx_data.keys())
         cur = conn.execute(
-            """
-            INSERT INTO portfolio_transactions (
-                event_type, ticker, side, shares, price_usd, amount_usd, fee_usd,
-                cash_delta_usd, resulting_cash_usd, resulting_shares, resulting_avg_cost_usd,
-                avg_cost_at_sale_usd, realized_pnl_usd, strategy_tag, notes,
-                had_holding_before, prev_shares, prev_avg_cost_usd, prev_strategy_tag, prev_notes,
-                created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                event_clean,
-                ticker_clean,
-                event_clean,
-                shares if event_clean in ("BUY", "SELL") else 0.0,
-                price_usd if event_clean in ("BUY", "SELL") else 0.0,
-                calc["amount_usd"],
-                calc["fee_usd"],
-                calc["cash_delta_usd"],
-                new_cash,
-                new_shares,
-                new_avg,
-                calc["avg_cost_at_sale_usd"],
-                calc["realized_pnl_usd"],
-                final_tag,
-                tx_note,
-                had_before,
-                prev_shares,
-                prev_avg,
-                prev_tag,
-                prev_notes,
-                ts,
-            ),
+            f"INSERT INTO portfolio_transactions ({', '.join(cols)}) VALUES ({', '.join('?' for _ in cols)})",
+            tuple(tx_data.values()),
         )
         tx_id = cur.lastrowid
 
@@ -397,25 +398,14 @@ def undo_last_transaction() -> Dict[str, Any]:
                 )
 
             if tx_dict["had_holding_before"]:
-                conn.execute(
-                    """
-                    INSERT INTO portfolio_holdings (ticker, shares, avg_cost_usd, strategy_tag, notes, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(ticker) DO UPDATE SET
-                        shares = excluded.shares,
-                        avg_cost_usd = excluded.avg_cost_usd,
-                        strategy_tag = excluded.strategy_tag,
-                        notes = excluded.notes,
-                        updated_at = excluded.updated_at
-                    """,
-                    (
-                        sym,
-                        tx_dict["prev_shares"],
-                        tx_dict["prev_avg_cost_usd"],
-                        tx_dict["prev_strategy_tag"],
-                        tx_dict["prev_notes"],
-                        ts,
-                    ),
+                _upsert_holding(
+                    conn,
+                    sym,
+                    tx_dict["prev_shares"],
+                    tx_dict["prev_avg_cost_usd"],
+                    tx_dict["prev_strategy_tag"],
+                    tx_dict["prev_notes"],
+                    ts,
                 )
             else:
                 conn.execute(
@@ -424,7 +414,7 @@ def undo_last_transaction() -> Dict[str, Any]:
 
         curr_cash = round(_read_setting_float(conn, "available_cash_usd", 0.0), 4)
         restored_cash = round(curr_cash - float(tx_dict["cash_delta_usd"]), 4)
-        _write_setting_json(conn, "available_cash_usd", restored_cash)
+        upsert_setting(conn, "available_cash_usd", restored_cash)
 
         conn.execute("DELETE FROM portfolio_transactions WHERE id = ?", (tx_dict["id"],))
 
@@ -487,11 +477,9 @@ def override_holding(
 
         if strategy_tag is not None:
             final_tag = normalize_strategy_tag(strategy_tag, required=True)
-        elif existing_tag in VALID_STRATEGY_TAGS:
-            final_tag = existing_tag
         else:
-            raise ValueError(
-                "Strategy tag is required (choose 'core', 'satellite', or 'trade')."
+            final_tag = _resolve_required_tag(
+                None, existing_tag, "Strategy tag is required (choose 'core', 'satellite', or 'trade')."
             )
         final_notes = (
             notes if notes is not None else (existing["notes"] if existing else "")
@@ -501,34 +489,14 @@ def override_holding(
         clean_avg = round(final_avg, 6)
         new_cost = clean_shares * clean_avg
         base_cost = _read_setting_float(conn, "_baseline_holdings_cost_usd", 0.0)
-        _write_setting_json(
-            conn,
-            "_baseline_holdings_cost_usd",
-            round(base_cost + (new_cost - old_cost), 4),
-        )
-
-        conn.execute(
-            """
-            INSERT INTO portfolio_holdings (ticker, shares, avg_cost_usd, strategy_tag, notes, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?)
-            ON CONFLICT(ticker) DO UPDATE SET
-                shares = excluded.shares,
-                avg_cost_usd = excluded.avg_cost_usd,
-                strategy_tag = excluded.strategy_tag,
-                notes = excluded.notes,
-                updated_at = excluded.updated_at
-            """,
-            (ticker_clean, clean_shares, clean_avg, final_tag, final_notes, ts),
-        )
+        upsert_setting(conn, "_baseline_holdings_cost_usd", round(base_cost + (new_cost - old_cost), 4))
+        _upsert_holding(conn, ticker_clean, clean_shares, clean_avg, final_tag, final_notes, ts)
         row = conn.execute(
             "SELECT id, ticker, shares, avg_cost_usd, strategy_tag, notes, updated_at "
             "FROM portfolio_holdings WHERE ticker = ?",
             (ticker_clean,),
         ).fetchone()
-        d = dict(row)
-        d["strategy_tag"] = (d.get("strategy_tag") or "").strip().lower()
-        d["net_cost_usd"] = round(d["shares"] * d["avg_cost_usd"], 4)
-        return d
+        return _format_holding(row)
 
 
 def delete_holding(ticker: str) -> bool:
@@ -543,9 +511,7 @@ def delete_holding(ticker: str) -> bool:
             return False
         old_cost = float(existing["shares"]) * float(existing["avg_cost_usd"])
         base_cost = _read_setting_float(conn, "_baseline_holdings_cost_usd", 0.0)
-        _write_setting_json(
-            conn, "_baseline_holdings_cost_usd", round(base_cost - old_cost, 4)
-        )
+        upsert_setting(conn, "_baseline_holdings_cost_usd", round(base_cost - old_cost, 4))
         cur = conn.execute(
             "DELETE FROM portfolio_holdings WHERE ticker = ?", (ticker_clean,)
         )
@@ -619,6 +585,35 @@ def get_ledger_performance_stats() -> Dict[str, Any]:
     }
 
 
+def _equity_snapshot_row(
+    trading_date: str,
+    total_capital_usd: float,
+    market_value_usd: float,
+    cash_usd: float,
+    net_contributed_usd: float,
+    unrealized_pnl_usd: float,
+    realized_pnl_usd: float,
+    dividends_usd: float,
+    all_time_pnl_usd: float,
+    all_time_return_pct: float,
+    voo_price_usd: Optional[float] = None,
+) -> Dict[str, Any]:
+    return {
+        "trading_date": trading_date,
+        "total_capital_usd": round(total_capital_usd, 2),
+        "market_value_usd": round(market_value_usd, 2),
+        "cash_usd": round(cash_usd, 2),
+        "net_contributed_usd": round(net_contributed_usd, 2),
+        "unrealized_pnl_usd": round(unrealized_pnl_usd, 2),
+        "realized_pnl_usd": round(realized_pnl_usd, 2),
+        "dividends_usd": round(dividends_usd, 2),
+        "all_time_pnl_usd": round(all_time_pnl_usd, 2),
+        "all_time_return_pct": round(all_time_return_pct, 2),
+        "voo_price_usd": round(voo_price_usd, 4) if voo_price_usd and voo_price_usd > 0 else None,
+        "updated_at": now_iso(),
+    }
+
+
 def record_equity_snapshot(
     trading_date: str,
     total_capital_usd: float,
@@ -634,43 +629,13 @@ def record_equity_snapshot(
 ) -> None:
     if not trading_date:
         return
+    row = _equity_snapshot_row(
+        trading_date, total_capital_usd, market_value_usd, cash_usd, net_contributed_usd,
+        unrealized_pnl_usd, realized_pnl_usd, dividends_usd, all_time_pnl_usd,
+        all_time_return_pct, voo_price_usd,
+    )
     with get_db() as conn:
-        conn.execute(
-            """
-            INSERT INTO portfolio_equity_snapshots (
-                trading_date, total_capital_usd, market_value_usd, cash_usd,
-                net_contributed_usd, unrealized_pnl_usd, realized_pnl_usd,
-                dividends_usd, all_time_pnl_usd, all_time_return_pct,
-                voo_price_usd, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(trading_date) DO UPDATE SET
-                total_capital_usd = excluded.total_capital_usd,
-                market_value_usd = excluded.market_value_usd,
-                cash_usd = excluded.cash_usd,
-                net_contributed_usd = excluded.net_contributed_usd,
-                unrealized_pnl_usd = excluded.unrealized_pnl_usd,
-                realized_pnl_usd = excluded.realized_pnl_usd,
-                dividends_usd = excluded.dividends_usd,
-                all_time_pnl_usd = excluded.all_time_pnl_usd,
-                all_time_return_pct = excluded.all_time_return_pct,
-                voo_price_usd = COALESCE(excluded.voo_price_usd, portfolio_equity_snapshots.voo_price_usd),
-                updated_at = excluded.updated_at
-            """,
-            (
-                trading_date,
-                round(total_capital_usd, 2),
-                round(market_value_usd, 2),
-                round(cash_usd, 2),
-                round(net_contributed_usd, 2),
-                round(unrealized_pnl_usd, 2),
-                round(realized_pnl_usd, 2),
-                round(dividends_usd, 2),
-                round(all_time_pnl_usd, 2),
-                round(all_time_return_pct, 2),
-                round(voo_price_usd, 4) if voo_price_usd and voo_price_usd > 0 else None,
-                now_iso(),
-            ),
-        )
+        upsert_row(conn, "portfolio_equity_snapshots", "trading_date", row, coalesce_cols=("voo_price_usd",))
 
 
 def backfill_equity_snapshots_from_sessions() -> int:
@@ -717,29 +682,16 @@ def backfill_equity_snapshots_from_sessions() -> int:
 
             unreal = mkt_val - cost_val
             net_contrib = cost_val + base_cash
-            tot_cap = mkt_val + base_cash
             ret_pct = ((unreal / net_contrib) * 100.0) if net_contrib > 0 else 0.0
+            row = _equity_snapshot_row(
+                tdate, mkt_val + base_cash, mkt_val, base_cash, net_contrib,
+                unreal, 0.0, 0.0, unreal, ret_pct, voo_price,
+            )
+            cols = list(row.keys())
             conn.execute(
-                """
-                INSERT OR IGNORE INTO portfolio_equity_snapshots (
-                    trading_date, total_capital_usd, market_value_usd, cash_usd,
-                    net_contributed_usd, unrealized_pnl_usd, realized_pnl_usd,
-                    dividends_usd, all_time_pnl_usd, all_time_return_pct,
-                    voo_price_usd, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?)
-                """,
-                (
-                    tdate,
-                    round(tot_cap, 2),
-                    round(mkt_val, 2),
-                    round(base_cash, 2),
-                    round(net_contrib, 2),
-                    round(unreal, 2),
-                    round(unreal, 2),
-                    round(ret_pct, 2),
-                    round(voo_price, 4) if voo_price else None,
-                    now_iso(),
-                ),
+                f"INSERT OR IGNORE INTO portfolio_equity_snapshots ({', '.join(cols)}) "
+                f"VALUES ({', '.join('?' for _ in cols)})",
+                tuple(row.values()),
             )
             existing_dates.add(tdate)
             inserted += 1
@@ -749,20 +701,13 @@ def backfill_equity_snapshots_from_sessions() -> int:
 def list_equity_snapshots(limit: int = 365) -> List[Dict[str, Any]]:
     with get_db() as conn:
         rows = conn.execute(
-            """
-            SELECT trading_date, total_capital_usd, market_value_usd, cash_usd,
-                   net_contributed_usd, unrealized_pnl_usd, realized_pnl_usd,
-                   dividends_usd, all_time_pnl_usd, all_time_return_pct, voo_price_usd
-            FROM (
-                SELECT * FROM portfolio_equity_snapshots
-                ORDER BY trading_date DESC
-                LIMIT ?
-            )
-            ORDER BY trading_date ASC
-            """,
+            "SELECT trading_date, total_capital_usd, market_value_usd, cash_usd, "
+            "net_contributed_usd, unrealized_pnl_usd, realized_pnl_usd, dividends_usd, "
+            "all_time_pnl_usd, all_time_return_pct, voo_price_usd "
+            "FROM portfolio_equity_snapshots ORDER BY trading_date DESC LIMIT ?",
             (limit,),
         ).fetchall()
-        return [dict(r) for r in rows]
+        return [dict(r) for r in reversed(rows)]
 
 
 def list_watchlist() -> List[Dict[str, Any]]:
@@ -784,7 +729,7 @@ def upsert_watchlist_item(ticker: str, notes: str = "") -> Dict[str, Any]:
     ts = now_iso()
     with get_db() as conn:
         existing = conn.execute(
-            "SELECT ticker FROM watchlist_items WHERE ticker = ?", (sym,)
+            "SELECT created_at FROM watchlist_items WHERE ticker = ?", (sym,)
         ).fetchone()
         if not existing:
             cnt = conn.execute("SELECT COUNT(*) AS c FROM watchlist_items").fetchone()["c"]
@@ -793,18 +738,11 @@ def upsert_watchlist_item(ticker: str, notes: str = "") -> Dict[str, Any]:
                     f"Watchlist is limited to {MAX_WATCHLIST_ITEMS} tickers to keep scouting focused."
                 )
         conn.execute(
-            """
-            INSERT INTO watchlist_items (ticker, notes, created_at)
-            VALUES (?, ?, ?)
-            ON CONFLICT(ticker) DO UPDATE SET notes = excluded.notes
-            """,
+            "INSERT INTO watchlist_items (ticker, notes, created_at) VALUES (?, ?, ?) "
+            "ON CONFLICT(ticker) DO UPDATE SET notes = excluded.notes",
             (sym, clean_notes, ts),
         )
-        row = conn.execute(
-            "SELECT ticker, notes, created_at FROM watchlist_items WHERE ticker = ?",
-            (sym,),
-        ).fetchone()
-        return dict(row)
+        return {"ticker": sym, "notes": clean_notes, "created_at": existing["created_at"] if existing else ts}
 
 
 def delete_watchlist_item(ticker: str) -> bool:

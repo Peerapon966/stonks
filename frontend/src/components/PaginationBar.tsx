@@ -1,5 +1,5 @@
 import React from 'react';
-import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { ChevronLeft, ChevronRight } from './icons';
 
 interface PaginationBarProps {
   page: number;
@@ -24,7 +24,7 @@ export const PaginationBar: React.FC<PaginationBarProps> = ({
   const end = Math.min(totalItems, safePage * pageSize);
 
   return (
-    <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 pt-3 text-xs text-slate-400">
+    <div className="mt-3 row-bw border-t border-slate-800/80 pt-3 text-xs text-slate-400">
       <span>
         Showing <strong className="text-slate-200">{start}–{end}</strong> of{' '}
         <strong className="text-slate-200">{totalItems}</strong> {itemLabel}
@@ -35,11 +35,11 @@ export const PaginationBar: React.FC<PaginationBarProps> = ({
           disabled={safePage <= 1}
           onClick={() => onPageChange(safePage - 1)}
           aria-label="Previous page"
-          className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-700 bg-slate-900 text-slate-200 hover:border-emerald-500/50 hover:text-emerald-300 disabled:opacity-35 disabled:cursor-not-allowed transition"
+          className="inline-flex h-7 w-7 items-center justify-center btn-dark text-slate-200 hover:border-emerald-500/50 hover:text-emerald-300 disabled:opacity-35 disabled:cursor-not-allowed transition"
         >
-          <ChevronLeft className="h-3.5 w-3.5" />
+          <ChevronLeft className="ico-sm" />
         </button>
-        <span className="px-2 font-mono text-[11px] font-semibold text-slate-300">
+        <span className="px-2 font-mono t11 font-semibold text-slate-300">
           {safePage} / {totalPages}
         </span>
         <button
@@ -47,9 +47,9 @@ export const PaginationBar: React.FC<PaginationBarProps> = ({
           disabled={safePage >= totalPages}
           onClick={() => onPageChange(safePage + 1)}
           aria-label="Next page"
-          className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-700 bg-slate-900 text-slate-200 hover:border-emerald-500/50 hover:text-emerald-300 disabled:opacity-35 disabled:cursor-not-allowed transition"
+          className="inline-flex h-7 w-7 items-center justify-center btn-dark text-slate-200 hover:border-emerald-500/50 hover:text-emerald-300 disabled:opacity-35 disabled:cursor-not-allowed transition"
         >
-          <ChevronRight className="h-3.5 w-3.5" />
+          <ChevronRight className="ico-sm" />
         </button>
       </div>
     </div>

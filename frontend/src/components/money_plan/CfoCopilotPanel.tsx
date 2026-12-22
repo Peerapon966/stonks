@@ -1,14 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Bot,
-  CalendarClock,
-  ImagePlus,
-  Loader2,
-  MessageSquareText,
-  Send,
-  Sparkles,
-  Trash2,
-} from 'lucide-react';
+import { Bot, CalendarClock, Loader2, MessageSquareText, Sparkles, Trash2 } from '../icons';
 import {
   api,
   CfoChatMessage,
@@ -18,13 +9,10 @@ import {
   MoneyPlanDigest,
   MoneyPlanDigestScheduleStatus,
 } from '../../api';
-import {
-  appendCompressedImages,
-  extractClipboardImageFiles,
-  MAX_CHAT_IMAGES,
-} from '../../utils/chatImages';
-import { ChatAttachmentStrip, ChatMessageImages } from '../ChatImageTray';
+import { ChatComposer } from '../ChatComposer';
+import { ChatMessageImages } from '../ChatImageTray';
 import { MarkdownRenderer } from '../MarkdownRenderer';
+import { SegmentedControl } from '../ui';
 import { CfoDigestCard } from './CfoDigestCard';
 
 interface CfoCopilotPanelProps {
@@ -89,7 +77,6 @@ export const CfoCopilotPanel: React.FC<CfoCopilotPanelProps> = ({
   const [inputText, setInputText] = useState('');
   const [attachedImages, setAttachedImages] = useState<string[]>([]);
   const bottomRef = useRef<HTMLDivElement>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     let active = true;
@@ -98,9 +85,7 @@ export const CfoCopilotPanel: React.FC<CfoCopilotPanelProps> = ({
       .then((res) => {
         if (active) setMessages(res.messages || []);
       })
-      .catch(() => {
-        // ignore initial load error
-      })
+      .catch(() => {})
       .finally(() => {
         if (active) setIsLoadingChat(false);
       });
@@ -120,20 +105,6 @@ export const CfoCopilotPanel: React.FC<CfoCopilotPanelProps> = ({
       bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     }
   }, [messages.length, isSending, panelTab]);
-
-  const handleAttachFiles = async (files: FileList | File[] | null) => {
-    const { images, warning } = await appendCompressedImages(attachedImages, files);
-    setAttachedImages(images);
-    if (warning) onNotify('amber', warning);
-  };
-
-  const handlePaste = async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
-    const pasted = extractClipboardImageFiles(e.clipboardData);
-    if (pasted.length > 0) {
-      e.preventDefault();
-      await handleAttachFiles(pasted);
-    }
-  };
 
   const handleSend = async (rawText?: string) => {
     const text = (rawText ?? inputText).trim();
@@ -189,16 +160,15 @@ export const CfoCopilotPanel: React.FC<CfoCopilotPanelProps> = ({
 
   return (
     <div className="flex flex-col rounded-2xl border border-slate-800/90 bg-slate-900/80 shadow-xl overflow-hidden xl:sticky xl:top-[76px] xl:h-[calc(100dvh-96px)]">
-      {/* Header + Sub-Tab Switcher */}
       <div className="shrink-0 border-b border-slate-800/90 bg-slate-950/75 px-4 py-3.5">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5 min-w-0">
+        <div className="row-b">
+          <div className="row gap-2.5 min-w-0">
             <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 shrink-0">
               <Bot className="h-4 w-4" />
             </div>
             <div className="min-w-0">
               <h2 className="text-sm font-bold text-white truncate">Personal Strategy Co-Pilot</h2>
-              <p className="text-[11px] text-slate-400 truncate">
+              <p className="t11 text-slate-400 truncate">
                 Knows your Money Plan, US port, Thai tax &amp; live quotes
               </p>
             </div>
@@ -212,41 +182,25 @@ export const CfoCopilotPanel: React.FC<CfoCopilotPanelProps> = ({
               title="Clear conversation"
               className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-800 hover:text-rose-300 transition"
             >
-              <Trash2 className="h-3.5 w-3.5" />
+              <Trash2 className="ico-sm" />
             </button>
           )}
         </div>
 
-        {/* Sub-Tabs: Strategist Chat vs Weekly Pulses */}
-        <div className="mt-3 grid grid-cols-2 rounded-xl border border-slate-800 bg-slate-900 p-1 text-xs font-bold">
-          <button
-            type="button"
-            onClick={() => setPanelTab('chat')}
-            className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-1.5 transition ${
-              panelTab === 'chat'
-                ? 'bg-slate-800 text-white shadow'
-                : 'text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <MessageSquareText className="h-3.5 w-3.5 text-emerald-400" />
-            <span>Strategist Chat</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setPanelTab('pulses')}
-            className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-1.5 transition ${
-              panelTab === 'pulses'
-                ? 'bg-slate-800 text-white shadow'
-                : 'text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <CalendarClock className="h-3.5 w-3.5 text-sky-400" />
-            <span>Weekly Pulses{digests.length > 0 ? ` (${digests.length})` : ''}</span>
-          </button>
-        </div>
+        <SegmentedControl
+          options={[
+            { id: 'chat' as const, label: <><MessageSquareText className="ico-sm text-emerald-400" /><span>Strategist Chat</span></> },
+            { id: 'pulses' as const, label: <><CalendarClock className="ico-sm text-sky-400" /><span>Weekly Pulses{digests.length > 0 ? ` (${digests.length})` : ''}</span></> },
+          ]}
+          value={panelTab}
+          onChange={setPanelTab}
+          className="mt-3 grid grid-cols-2 box bg-slate-900 p-1 text-xs font-bold"
+          buttonClassName="inline-flex items-center justify-center gap-1.5 rounded-lg py-1.5 transition"
+          activeClassName="bg-slate-800 text-white shadow"
+          inactiveClassName="text-slate-400 hover:text-slate-200"
+        />
       </div>
 
-      {/* Tab 1: Always-Unlocked Interactive Strategist Chat */}
       {panelTab === 'chat' ? (
         <>
           <div className="flex-1 min-h-[320px] overflow-y-auto px-4 py-4 space-y-3.5">
@@ -256,8 +210,8 @@ export const CfoCopilotPanel: React.FC<CfoCopilotPanelProps> = ({
                 <span>Loading conversation...</span>
               </div>
             ) : messages.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-slate-800 bg-slate-950/60 p-4 space-y-3">
-                <div className="flex items-center gap-2 text-xs font-bold text-emerald-300">
+              <div className="box-dashed bg-slate-950/60 p-4 space-y-3">
+                <div className="row text-xs font-bold text-emerald-300">
                   <Sparkles className="h-4 w-4" />
                   <span>I do, he assists — talk strategy anytime</span>
                 </div>
@@ -298,7 +252,7 @@ export const CfoCopilotPanel: React.FC<CfoCopilotPanelProps> = ({
                       <p className="whitespace-pre-wrap">{m.content}</p>
                     )}
                   </div>
-                  <div className="mt-1 px-1 text-[10px] font-mono text-slate-500">
+                  <div className="mt-1 px-1 t10 font-mono text-slate-500">
                     {m.channel === 'line' ? 'LINE · ' : ''}
                     {formatTimeInTz(m.created_at, userTimezone)}
                   </div>
@@ -309,7 +263,7 @@ export const CfoCopilotPanel: React.FC<CfoCopilotPanelProps> = ({
             {isSending && (
               <div className="flex items-start">
                 <div className="inline-flex items-center gap-2 rounded-2xl border border-slate-800 bg-slate-950/90 px-3.5 py-2.5 text-xs text-emerald-300">
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  <Loader2 className="ico-sm animate-spin" />
                   <span>Checking your status, Thai tax &amp; live market prices...</span>
                 </div>
               </div>
@@ -317,95 +271,32 @@ export const CfoCopilotPanel: React.FC<CfoCopilotPanelProps> = ({
             <div ref={bottomRef} />
           </div>
 
-          {/* 1-Click Strategy Starters + Composer */}
-          <div className="shrink-0 border-t border-slate-800/90 bg-slate-950/85 p-3 space-y-2.5">
-            <div className="flex flex-wrap gap-1.5">
-              {strategyStarters.map((s) => (
-                <button
-                  key={s.label}
-                  type="button"
-                  disabled={isSending}
-                  onClick={() => handleSend(s.prompt)}
-                  className="rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-slate-300 hover:border-emerald-500/40 hover:text-emerald-300 disabled:opacity-45 transition"
-                >
-                  {s.label}
-                </button>
-              ))}
-            </div>
-
-            <ChatAttachmentStrip
-              images={attachedImages}
-              disabled={isSending}
-              onRemove={(idx) =>
-                setAttachedImages((prev) => prev.filter((_, i) => i !== idx))
-              }
-            />
-
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                void handleSend();
-              }}
-              className="rounded-xl border border-slate-700 bg-slate-900 focus-within:border-emerald-500 transition overflow-hidden"
-            >
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="image/png,image/jpeg,image/webp,image/gif"
-                multiple
-                className="hidden"
-                onChange={(e) => {
-                  void handleAttachFiles(e.target.files);
-                  e.target.value = '';
-                }}
-              />
-              <textarea
-                rows={2}
-                value={inputText}
-                onChange={(e) => setInputText(e.target.value)}
-                onPaste={(e) => void handlePaste(e)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey) {
-                    e.preventDefault();
-                    void handleSend();
-                  }
-                }}
-                placeholder={`Ask how to reach ${goalLabel}, compare swings, or paste a chart screenshot...`}
-                className="block w-full resize-none bg-transparent px-3 pt-2.5 pb-1.5 text-xs sm:text-[13px] text-white placeholder-slate-500 focus:outline-none"
-              />
-              <div className="flex items-center justify-between gap-2 border-t border-slate-800/80 px-2.5 py-1.5">
-                <button
-                  type="button"
-                  disabled={isSending || attachedImages.length >= MAX_CHAT_IMAGES}
-                  onClick={() => fileInputRef.current?.click()}
-                  title="Attach chart screenshot or image (or paste with Ctrl+V)"
-                  className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold text-slate-300 hover:bg-slate-800 hover:text-emerald-300 disabled:opacity-40 transition"
-                >
-                  <ImagePlus className="h-3.5 w-3.5 shrink-0" />
-                  <span>
-                    {attachedImages.length > 0
-                      ? `Image (${attachedImages.length}/${MAX_CHAT_IMAGES})`
-                      : 'Image'}
-                  </span>
-                </button>
-                <button
-                  type="submit"
-                  disabled={isSending || (!inputText.trim() && attachedImages.length === 0)}
-                  aria-label="Send message"
-                  className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 text-xs font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-40 transition"
-                >
-                  {isSending ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <>
-                      <span>Send</span>
-                      <Send className="h-3.5 w-3.5" />
-                    </>
-                  )}
-                </button>
+          <ChatComposer
+            value={inputText}
+            onChange={setInputText}
+            images={attachedImages}
+            onImagesChange={setAttachedImages}
+            onSend={() => void handleSend()}
+            isSending={isSending}
+            placeholder={`Ask how to reach ${goalLabel}, compare swings, or paste a chart screenshot...`}
+            formClassName="shrink-0 border-t border-slate-800/90 bg-slate-950/85 p-3 space-y-2.5"
+            onImageWarning={(w) => onNotify('amber', w)}
+            topSlot={
+              <div className="flex flex-wrap gap-1.5">
+                {strategyStarters.map((s) => (
+                  <button
+                    key={s.label}
+                    type="button"
+                    disabled={isSending}
+                    onClick={() => handleSend(s.prompt)}
+                    className="box-sm bg-slate-900 px-2.5 py-1 t11 font-semibold text-slate-300 hover:border-emerald-500/40 hover:text-emerald-300 disabled:opacity-45 transition"
+                  >
+                    {s.label}
+                  </button>
+                ))}
               </div>
-            </form>
-          </div>
+            }
+          />
         </>
       ) : (
         <div className="flex-1 overflow-y-auto p-3.5">

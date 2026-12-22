@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react';
-import { X, ZoomIn } from 'lucide-react';
+import React, { useState } from 'react';
+import { useDismiss } from '../hooks/useCommon';
+import { X, ZoomIn } from './icons';
 import { MAX_CHAT_IMAGES } from '../utils/chatImages';
 
 interface ChatAttachmentStripProps {
@@ -16,11 +17,11 @@ export const ChatAttachmentStrip: React.FC<ChatAttachmentStripProps> = ({
   if (images.length === 0) return null;
 
   return (
-    <div className="flex items-center gap-2 overflow-x-auto pb-1">
+    <div className="row overflow-x-auto pb-1">
       {images.map((src, idx) => (
         <div
           key={`${idx}-${src.slice(-18)}`}
-          className="relative h-14 w-14 shrink-0 overflow-hidden rounded-lg border border-slate-700 bg-slate-900"
+          className="relative h-14 w-14 shrink-0 overflow-hidden btn-dark"
         >
           <img
             src={src}
@@ -40,7 +41,7 @@ export const ChatAttachmentStrip: React.FC<ChatAttachmentStripProps> = ({
           )}
         </div>
       ))}
-      <span className="shrink-0 text-[10px] font-mono text-slate-500 pl-1">
+      <span className="shrink-0 t10 font-mono text-slate-500 pl-1">
         {images.length}/{MAX_CHAT_IMAGES}
       </span>
     </div>
@@ -54,14 +55,7 @@ interface ChatMessageImagesProps {
 export const ChatMessageImages: React.FC<ChatMessageImagesProps> = ({ images }) => {
   const [previewSrc, setPreviewSrc] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (!previewSrc) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setPreviewSrc(null);
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [previewSrc]);
+  useDismiss(Boolean(previewSrc), () => setPreviewSrc(null), undefined, { escape: true, outside: false });
 
   if (!images || images.length === 0) return null;
 

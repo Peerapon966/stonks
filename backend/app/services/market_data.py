@@ -16,13 +16,13 @@ from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote_plus
 import xml.etree.ElementTree as ET
 
+from app.database import now_iso
 from app.services.http_client import get_http_client
 from app.services.security import is_safe_http_url, redact_url_secrets
 
 logger = logging.getLogger(__name__)
 
 CACHE_TTL_SECONDS = 120  # 2 minutes (quotes, FX, macro)
-FUNDAMENTAL_TTL_SECONDS = 6 * 3600  # 6 hours (slow fundamentals & catalysts)
 DEEP_CATALYST_TTL_SECONDS = 6 * 3600
 SEARCH_CACHE_TTL_SECONDS = 300  # 5 minutes
 MAX_CACHE_SYMBOLS = 256
@@ -56,69 +56,38 @@ _inflight_fx: Optional[asyncio.Task[Dict[str, Any]]] = None
 _inflight_quotes: Dict[str, asyncio.Task[Dict[str, Any]]] = {}
 
 _YF_TO_TV_EXCHANGE: Dict[str, str] = {
-    "NMS": "NASDAQ",
-    "NGM": "NASDAQ",
-    "NCM": "NASDAQ",
-    "NAS": "NASDAQ",
-    "NASDAQ": "NASDAQ",
-    "NYQ": "NYSE",
-    "NYS": "NYSE",
-    "NYSE": "NYSE",
-    "PCX": "AMEX",
-    "ASE": "AMEX",
-    "BTS": "AMEX",
-    "ARCX": "AMEX",
-    "BATS": "AMEX",
-    "AMEX": "AMEX",
-    "OQB": "OTC",
-    "OQX": "OTC",
-    "PNK": "OTC",
-    "OTC": "OTC",
+    code: tv
+    for tv, codes in (
+        ("NASDAQ", ("NMS", "NGM", "NCM", "NAS", "NASDAQ")),
+        ("NYSE", ("NYQ", "NYS", "NYSE")),
+        ("AMEX", ("PCX", "ASE", "BTS", "ARCX", "BATS", "AMEX")),
+        ("OTC", ("OQB", "OQX", "PNK", "OTC")),
+    )
+    for code in codes
 }
 
 _POPULAR_US_TUPLES: List[Tuple[str, str, str]] = [
-    ("AAPL", "Apple Inc.", "NASDAQ"),
-    ("MSFT", "Microsoft Corporation", "NASDAQ"),
-    ("NVDA", "NVIDIA Corporation", "NASDAQ"),
-    ("GOOGL", "Alphabet Inc. Class A", "NASDAQ"),
-    ("GOOG", "Alphabet Inc. Class C", "NASDAQ"),
-    ("AMZN", "Amazon.com Inc.", "NASDAQ"),
-    ("META", "Meta Platforms Inc.", "NASDAQ"),
-    ("TSLA", "Tesla Inc.", "NASDAQ"),
-    ("AVGO", "Broadcom Inc.", "NASDAQ"),
-    ("TSM", "Taiwan Semiconductor Manufacturing", "NYSE"),
-    ("ASML", "ASML Holding N.V.", "NASDAQ"),
-    ("AMD", "Advanced Micro Devices Inc.", "NASDAQ"),
-    ("NFLX", "Netflix Inc.", "NASDAQ"),
-    ("MELI", "MercadoLibre Inc.", "NASDAQ"),
-    ("PLTR", "Palantir Technologies Inc.", "NASDAQ"),
-    ("CRWD", "CrowdStrike Holdings Inc.", "NASDAQ"),
-    ("ORCL", "Oracle Corporation", "NYSE"),
-    ("CRM", "Salesforce Inc.", "NYSE"),
-    ("NOW", "ServiceNow Inc.", "NYSE"),
-    ("COST", "Costco Wholesale Corporation", "NASDAQ"),
-    ("WMT", "Walmart Inc.", "NYSE"),
-    ("V", "Visa Inc.", "NYSE"),
-    ("MA", "Mastercard Incorporated", "NYSE"),
-    ("JPM", "JPMorgan Chase & Co.", "NYSE"),
-    ("BRK-B", "Berkshire Hathaway Inc. Class B", "NYSE"),
-    ("LLY", "Eli Lilly and Company", "NYSE"),
-    ("UNH", "UnitedHealth Group Incorporated", "NYSE"),
-    ("VOO", "Vanguard S&P 500 ETF", "NYSE ARCA"),
-    ("SPY", "SPDR S&P 500 ETF Trust", "NYSE ARCA"),
-    ("QQQ", "Invesco QQQ Trust (Nasdaq-100)", "NASDAQ"),
-    ("QQQM", "Invesco NASDAQ 100 ETF", "NASDAQ"),
-    ("VTI", "Vanguard Total Stock Market ETF", "NYSE ARCA"),
-    ("SCHD", "Schwab U.S. Dividend Equity ETF", "NYSE ARCA"),
-    ("SMH", "VanEck Semiconductor ETF", "NASDAQ"),
-    ("SOXX", "iShares Semiconductor ETF", "NASDAQ"),
-    ("VXUS", "Vanguard Total International Stock ETF", "NASDAQ"),
-    ("GLD", "SPDR Gold Shares ETF", "NYSE ARCA"),
-    ("IBIT", "iShares Bitcoin Trust ETF", "NASDAQ"),
-    ("COIN", "Coinbase Global Inc.", "NASDAQ"),
-    ("HOOD", "Robinhood Markets Inc.", "NASDAQ"),
-    ("UBER", "Uber Technologies Inc.", "NYSE"),
-    ("ARM", "Arm Holdings plc", "NASDAQ"),
+    ("AAPL", "Apple Inc.", "NASDAQ"), ("MSFT", "Microsoft Corporation", "NASDAQ"),
+    ("NVDA", "NVIDIA Corporation", "NASDAQ"), ("GOOGL", "Alphabet Inc. Class A", "NASDAQ"),
+    ("GOOG", "Alphabet Inc. Class C", "NASDAQ"), ("AMZN", "Amazon.com Inc.", "NASDAQ"),
+    ("META", "Meta Platforms Inc.", "NASDAQ"), ("TSLA", "Tesla Inc.", "NASDAQ"),
+    ("AVGO", "Broadcom Inc.", "NASDAQ"), ("TSM", "Taiwan Semiconductor Manufacturing", "NYSE"),
+    ("ASML", "ASML Holding N.V.", "NASDAQ"), ("AMD", "Advanced Micro Devices Inc.", "NASDAQ"),
+    ("NFLX", "Netflix Inc.", "NASDAQ"), ("MELI", "MercadoLibre Inc.", "NASDAQ"),
+    ("PLTR", "Palantir Technologies Inc.", "NASDAQ"), ("CRWD", "CrowdStrike Holdings Inc.", "NASDAQ"),
+    ("ORCL", "Oracle Corporation", "NYSE"), ("CRM", "Salesforce Inc.", "NYSE"),
+    ("NOW", "ServiceNow Inc.", "NYSE"), ("COST", "Costco Wholesale Corporation", "NASDAQ"),
+    ("WMT", "Walmart Inc.", "NYSE"), ("V", "Visa Inc.", "NYSE"),
+    ("MA", "Mastercard Incorporated", "NYSE"), ("JPM", "JPMorgan Chase & Co.", "NYSE"),
+    ("BRK-B", "Berkshire Hathaway Inc. Class B", "NYSE"), ("LLY", "Eli Lilly and Company", "NYSE"),
+    ("UNH", "UnitedHealth Group Incorporated", "NYSE"), ("VOO", "Vanguard S&P 500 ETF", "NYSE ARCA"),
+    ("SPY", "SPDR S&P 500 ETF Trust", "NYSE ARCA"), ("QQQ", "Invesco QQQ Trust (Nasdaq-100)", "NASDAQ"),
+    ("QQQM", "Invesco NASDAQ 100 ETF", "NASDAQ"), ("VTI", "Vanguard Total Stock Market ETF", "NYSE ARCA"),
+    ("SCHD", "Schwab U.S. Dividend Equity ETF", "NYSE ARCA"), ("SMH", "VanEck Semiconductor ETF", "NASDAQ"),
+    ("SOXX", "iShares Semiconductor ETF", "NASDAQ"), ("VXUS", "Vanguard Total International Stock ETF", "NASDAQ"),
+    ("GLD", "SPDR Gold Shares ETF", "NYSE ARCA"), ("IBIT", "iShares Bitcoin Trust ETF", "NASDAQ"),
+    ("COIN", "Coinbase Global Inc.", "NASDAQ"), ("HOOD", "Robinhood Markets Inc.", "NASDAQ"),
+    ("UBER", "Uber Technologies Inc.", "NYSE"), ("ARM", "Arm Holdings plc", "NASDAQ"),
     ("SPOT", "Spotify Technology S.A.", "NYSE"),
 ]
 
@@ -135,6 +104,25 @@ def _lru_set(cache: OrderedDict, key: str, value: Any, max_size: int = MAX_CACHE
         cache.popitem(last=False)
 
 
+def _lru_split(
+    cache: OrderedDict,
+    keys: List[str],
+    ttl: float,
+    force_refresh: bool = False,
+) -> Tuple[Dict[str, Any], List[str]]:
+    now_ts = time.time()
+    hits: Dict[str, Any] = {}
+    misses: List[str] = []
+    for k in keys:
+        entry = cache.get(k)
+        if not force_refresh and entry is not None and (now_ts - entry[0]) < ttl:
+            cache.move_to_end(k)
+            hits[k] = entry[1]
+        else:
+            misses.append(k)
+    return hits, misses
+
+
 def _safe_float(val: Any) -> Optional[float]:
     if val is None or isinstance(val, bool):
         return None
@@ -145,10 +133,6 @@ def _safe_float(val: Any) -> Optional[float]:
         return f if math.isfinite(f) else None
     except Exception:
         return None
-
-
-def _now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
 
 
 def _valid_symbol(raw: str) -> Optional[str]:
@@ -184,42 +168,25 @@ def _compute_rsi(prices: List[float], period: int = 14) -> Optional[float]:
     return round(100.0 - (100.0 / (1.0 + avg_gain / avg_loss)), 1)
 
 
+_EMPTY_QUOTE_NULL_KEYS = (
+    "tv_exchange", "change_5d_pct", "change_1m_pct", "high_52w", "low_52w",
+    "pct_from_52w_high", "sma_50", "sma_200", "rsi_14", "rel_volume",
+    "next_earnings_date", "days_until_earnings", "forward_pe", "target_mean_price",
+    "target_low_price", "target_high_price", "recommendation_key", "quote_type",
+    "sector", "revenue_growth_pct", "earnings_growth_pct", "operating_margin_pct",
+    "profit_margin_pct", "free_cashflow_usd", "debt_to_equity", "peg_ratio",
+    "price_to_sales", "beta", "short_pct_float",
+)
+
+
 def _empty_quote(symbol: str) -> Dict[str, Any]:
     return {
         "ticker": symbol,
-        "tv_exchange": None,
         "price": 0.0,
         "prev_close": 0.0,
         "change_1d_usd": 0.0,
         "change_1d_pct": 0.0,
-        "change_5d_pct": None,
-        "change_1m_pct": None,
-        "high_52w": None,
-        "low_52w": None,
-        "pct_from_52w_high": None,
-        "sma_50": None,
-        "sma_200": None,
-        "rsi_14": None,
-        "rel_volume": None,
-        "next_earnings_date": None,
-        "days_until_earnings": None,
-        "forward_pe": None,
-        "target_mean_price": None,
-        "target_low_price": None,
-        "target_high_price": None,
-        "recommendation_key": None,
-        "quote_type": None,
-        "sector": None,
-        "revenue_growth_pct": None,
-        "earnings_growth_pct": None,
-        "operating_margin_pct": None,
-        "profit_margin_pct": None,
-        "free_cashflow_usd": None,
-        "debt_to_equity": None,
-        "peg_ratio": None,
-        "price_to_sales": None,
-        "beta": None,
-        "short_pct_float": None,
+        **dict.fromkeys(_EMPTY_QUOTE_NULL_KEYS),
     }
 
 
@@ -261,16 +228,10 @@ async def fetch_yahoo_chart(
     quote_list = ((r0.get("indicators") or {}).get("quote") or [{}])
     q0 = quote_list[0] if quote_list and isinstance(quote_list[0], dict) else {}
 
-    raw_closes = q0.get("close") or []
-    raw_highs = q0.get("high") or []
-    raw_lows = q0.get("low") or []
-    raw_vols = q0.get("volume") or []
+    def _floats(key: str) -> List[float]:
+        return [float(x) for x in (q0.get(key) or []) if x is not None and math.isfinite(float(x))]
 
-    closes = [float(x) for x in raw_closes if x is not None and math.isfinite(float(x))]
-    highs = [float(x) for x in raw_highs if x is not None and math.isfinite(float(x))]
-    lows = [float(x) for x in raw_lows if x is not None and math.isfinite(float(x))]
-    vols = [float(x) for x in raw_vols if x is not None and math.isfinite(float(x))]
-    return meta, closes, highs, lows, vols
+    return meta, _floats("close"), _floats("high"), _floats("low"), _floats("volume")
 
 
 def compute_bar_technicals(
@@ -346,14 +307,14 @@ async def _fetch_fx_live() -> Dict[str, Any]:
     if rate is not None:
         _fx_cache = {
             "rate": rate,
-            "updated_at": _now_iso(),
+            "updated_at": now_iso(),
             "timestamp": now_ts,
             "source": source,
             "ttl_seconds": CACHE_TTL_SECONDS,
         }
     elif _fx_cache["updated_at"] is None:
         # Do NOT stamp fresh timestamp on failure so next request retries promptly
-        _fx_cache["updated_at"] = _now_iso()
+        _fx_cache["updated_at"] = now_iso()
     return _fx_cache
 
 
@@ -447,18 +408,7 @@ async def get_quotes_for_tickers(
     if not clean_tickers:
         return {}
 
-    now_ts = time.time()
-    output: Dict[str, Dict[str, Any]] = {}
-    to_fetch: List[str] = []
-
-    for sym in clean_tickers:
-        entry = _quote_cache.get(sym)
-        if not force_refresh and entry is not None and (now_ts - entry[0]) < CACHE_TTL_SECONDS:
-            _quote_cache.move_to_end(sym)
-            output[sym] = entry[1]
-        else:
-            to_fetch.append(sym)
-
+    output, to_fetch = _lru_split(_quote_cache, clean_tickers, CACHE_TTL_SECONDS, force_refresh)
     if not to_fetch:
         return output
 
@@ -503,21 +453,12 @@ async def get_deep_catalysts_for_tickers(
     if not clean_syms:
         return {}
 
-    now_ts = time.time()
-    out: Dict[str, Dict[str, Any]] = {}
-    to_fetch: List[str] = []
-
-    for sym in clean_syms:
-        qt_raw = (quote_types or {}).get(sym) or ((quotes_map or {}).get(sym) or {}).get("quote_type")
-        if str(qt_raw or "").upper() in ("ETF", "INDEX", "MUTUALFUND"):
-            continue
-        cached = _deep_catalyst_cache.get(sym)
-        if not force_refresh and cached is not None and (now_ts - cached[0]) < DEEP_CATALYST_TTL_SECONDS:
-            _deep_catalyst_cache.move_to_end(sym)
-            out[sym] = cached[1]
-        else:
-            to_fetch.append(sym)
-
+    eligible = [
+        sym for sym in clean_syms
+        if str((quote_types or {}).get(sym) or ((quotes_map or {}).get(sym) or {}).get("quote_type") or "").upper()
+        not in ("ETF", "INDEX", "MUTUALFUND")
+    ]
+    out, to_fetch = _lru_split(_deep_catalyst_cache, eligible, DEEP_CATALYST_TTL_SECONDS, force_refresh)
     if not to_fetch:
         return out
 
@@ -536,49 +477,36 @@ async def get_deep_catalysts_for_tickers(
             if not results or not isinstance(results[0], dict):
                 return sym, None
             r0 = results[0]
-            earnings_beats: List[Dict[str, Any]] = []
-            for item in ((r0.get("earningsHistory") or {}).get("history") or [])[-4:]:
-                if not isinstance(item, dict):
-                    continue
-                surp = _safe_float(item.get("surprisePercent"))
-                eps_a = _safe_float(item.get("epsActual"))
-                eps_e = _safe_float(item.get("epsEstimate"))
-                q_dt = (item.get("quarter") or {}).get("fmt") if isinstance(item.get("quarter"), dict) else None
-                if surp is not None or eps_a is not None:
-                    earnings_beats.append(
-                        {
-                            "quarter": str(q_dt or "")[:10],
-                            "eps_actual": round(eps_a, 2) if eps_a is not None else None,
-                            "eps_est": round(eps_e, 2) if eps_e is not None else None,
-                            "surprise_pct": round(surp * 100.0, 1) if surp is not None else None,
-                        }
-                    )
+            earnings_beats = [
+                {
+                    "quarter": str((it.get("quarter") or {}).get("fmt") if isinstance(it.get("quarter"), dict) else "")[:10],
+                    "eps_actual": round(eps_a, 2) if eps_a is not None else None,
+                    "eps_est": round(eps_e, 2) if (eps_e := _safe_float(it.get("epsEstimate"))) is not None else None,
+                    "surprise_pct": round(surp * 100.0, 1) if surp is not None else None,
+                }
+                for it in ((r0.get("earningsHistory") or {}).get("history") or [])[-4:]
+                if isinstance(it, dict) and (
+                    (surp := _safe_float(it.get("surprisePercent"))) is not None
+                    or (eps_a := _safe_float(it.get("epsActual"))) is not None
+                )
+            ]
 
             cutoff_ts = (datetime.now(timezone.utc) - timedelta(days=30)).timestamp()
-            revisions: List[Dict[str, Any]] = []
-            for item in ((r0.get("upgradeDowngradeHistory") or {}).get("history") or [])[:15]:
-                if not isinstance(item, dict):
-                    continue
-                epoch = _safe_float(item.get("epochGradeDate"))
-                if epoch is None or epoch < cutoff_ts:
-                    continue
-                revisions.append(
-                    {
-                        "date": datetime.fromtimestamp(epoch, tz=timezone.utc).strftime("%Y-%m-%d"),
-                        "firm": str(item.get("firm") or "").strip(),
-                        "action": str(item.get("action") or "").strip().lower(),
-                        "to_grade": str(item.get("toGrade") or "").strip(),
-                        "from_grade": str(item.get("fromGrade") or "").strip(),
-                    }
-                )
-                if len(revisions) >= 5:
-                    break
+            revisions = [
+                {
+                    "date": datetime.fromtimestamp(epoch, tz=timezone.utc).strftime("%Y-%m-%d"),
+                    "firm": str(it.get("firm") or "").strip(),
+                    "action": str(it.get("action") or "").strip().lower(),
+                    "to_grade": str(it.get("toGrade") or "").strip(),
+                    "from_grade": str(it.get("fromGrade") or "").strip(),
+                }
+                for it in ((r0.get("upgradeDowngradeHistory") or {}).get("history") or [])[:15]
+                if isinstance(it, dict) and (epoch := _safe_float(it.get("epochGradeDate"))) is not None and epoch >= cutoff_ts
+            ][:5]
 
             return sym, {
                 "earnings_surprises": earnings_beats,
                 "recent_analyst_actions": revisions,
-                "earnings_history": earnings_beats,
-                "recent_revisions": revisions,
             }
 
     fetched = await asyncio.gather(*(_fetch_cat(s) for s in to_fetch))
@@ -652,6 +580,10 @@ def _parse_google_rss_xml(xml_bytes: bytes, max_items: int = 8) -> List[Dict[str
     return items
 
 
+def _epoch_to_iso(ts: Any) -> str:
+    return datetime.fromtimestamp(int(ts), tz=timezone.utc).isoformat() if isinstance(ts, (int, float)) else ""
+
+
 async def fetch_news_for_ticker(
     symbol: str, finnhub_api_key: str = "", max_articles: int = 8
 ) -> List[Dict[str, Any]]:
@@ -662,8 +594,7 @@ async def fetch_news_for_ticker(
 
     client = get_http_client()
     today = datetime.now(timezone.utc).date()
-    from_date = (today - timedelta(days=3)).isoformat()
-    to_date = today.isoformat()
+    from_date, to_date = (today - timedelta(days=3)).isoformat(), today.isoformat()
 
     async def _fetch_finnhub() -> List[Dict[str, str]]:
         if not finnhub_api_key:
@@ -677,24 +608,16 @@ async def fetch_news_for_ticker(
             )
             if resp.status_code != 200:
                 return []
-            out = []
-            for item in (resp.json() or [])[:12]:
-                ts = item.get("datetime")
-                pub = (
-                    datetime.fromtimestamp(int(ts), tz=timezone.utc).isoformat()
-                    if isinstance(ts, (int, float))
-                    else ""
-                )
-                out.append(
-                    {
-                        "title": item.get("headline", ""),
-                        "url": item.get("url", ""),
-                        "source": item.get("source", "Finnhub"),
-                        "published_at": pub,
-                        "summary": item.get("summary", ""),
-                    }
-                )
-            return out
+            return [
+                {
+                    "title": it.get("headline", ""),
+                    "url": it.get("url", ""),
+                    "source": it.get("source", "Finnhub"),
+                    "published_at": _epoch_to_iso(it.get("datetime")),
+                    "summary": it.get("summary", ""),
+                }
+                for it in (resp.json() or [])[:12]
+            ]
         except Exception as exc:
             logger.warning("Finnhub news error for %s: %s", symbol, redact_url_secrets(exc))
             return []
@@ -707,26 +630,17 @@ async def fetch_news_for_ticker(
         )
         if not data:
             return []
-        out = []
-        for item in (data.get("news") or [])[:8]:
-            if not isinstance(item, dict):
-                continue
-            ts = item.get("providerPublishTime")
-            pub = (
-                datetime.fromtimestamp(int(ts), tz=timezone.utc).isoformat()
-                if isinstance(ts, (int, float))
-                else ""
-            )
-            out.append(
-                {
-                    "title": item.get("title") or "",
-                    "url": item.get("link") or "",
-                    "source": item.get("publisher") or "Yahoo Finance",
-                    "published_at": pub,
-                    "summary": "",
-                }
-            )
-        return out
+        return [
+            {
+                "title": it.get("title") or "",
+                "url": it.get("link") or "",
+                "source": it.get("publisher") or "Yahoo Finance",
+                "published_at": _epoch_to_iso(it.get("providerPublishTime")),
+                "summary": "",
+            }
+            for it in (data.get("news") or [])[:8]
+            if isinstance(it, dict)
+        ]
 
     async def _fetch_google_rss() -> List[Dict[str, str]]:
         rss_url = (

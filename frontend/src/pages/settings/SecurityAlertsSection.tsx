@@ -7,7 +7,7 @@ import {
   ShieldCheck,
   Smartphone,
   Trash2,
-} from 'lucide-react';
+} from '../../components/icons';
 import {
   api,
   AppSettings,
@@ -63,20 +63,10 @@ export const SecurityAlertsSection: React.FC<SecurityAlertsSectionProps> = ({
     loadDeviceSessions();
   }, [authSessionsVersion, loadDeviceSessions]);
 
-  const toggleEventSubscription = (eventId: string) => {
-    const current = formSettings.subscribed_events || [];
-    const next = current.includes(eventId)
-      ? current.filter((x) => x !== eventId)
-      : [...current, eventId];
-    onChangeSettings({ ...formSettings, subscribed_events: next });
-  };
-
-  const toggleEventChannel = (channelId: string) => {
-    const current = formSettings.event_channels || [];
-    const next = current.includes(channelId)
-      ? current.filter((x) => x !== channelId)
-      : [...current, channelId];
-    onChangeSettings({ ...formSettings, event_channels: next });
+  const toggleListField = (field: 'subscribed_events' | 'event_channels', id: string) => {
+    const current = formSettings[field] || [];
+    const next = current.includes(id) ? current.filter((x) => x !== id) : [...current, id];
+    onChangeSettings({ ...formSettings, [field]: next });
   };
 
   const handleRevokeSession = async (sessionId: number, isCurrent?: boolean) => {
@@ -112,9 +102,9 @@ export const SecurityAlertsSection: React.FC<SecurityAlertsSectionProps> = ({
         onSubmit={onSubmit}
         className="rounded-2xl border border-slate-800 bg-slate-900/75 p-4 sm:p-6 shadow-xl space-y-4"
       >
-        <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="row-bw">
           <div>
-            <h2 className="text-base sm:text-lg font-bold text-white flex items-center gap-2">
+            <h2 className="text-base sm:text-lg font-bold text-white row">
               <ShieldAlert className="h-5 w-5 text-emerald-400" />
               Security &amp; System Event Notification Subscriptions
             </h2>
@@ -165,8 +155,8 @@ export const SecurityAlertsSection: React.FC<SecurityAlertsSectionProps> = ({
                   <input
                     type="checkbox"
                     checked={selected}
-                    onChange={() => toggleEventChannel(ch.id)}
-                    className="h-3.5 w-3.5 accent-emerald-500"
+                    onChange={() => toggleListField('event_channels', ch.id)}
+                    className="ico-sm accent-emerald-500"
                   />
                   <span>{ch.label}</span>
                 </label>
@@ -194,12 +184,12 @@ export const SecurityAlertsSection: React.FC<SecurityAlertsSectionProps> = ({
                 <input
                   type="checkbox"
                   checked={checked}
-                  onChange={() => toggleEventSubscription(ev.id)}
+                  onChange={() => toggleListField('subscribed_events', ev.id)}
                   className="mt-0.5 h-4 w-4 accent-emerald-500 shrink-0"
                 />
                 <div>
                   <div className="font-bold text-white">{ev.label}</div>
-                  <div className="mt-0.5 text-[11px] text-slate-400 leading-snug">
+                  <div className="mt-0.5 t11 text-slate-400 leading-snug">
                     {ev.description}
                   </div>
                 </div>
@@ -211,9 +201,9 @@ export const SecurityAlertsSection: React.FC<SecurityAlertsSectionProps> = ({
 
       {/* Sub-card B: Active Device Sessions & Revocation */}
       <div className="rounded-2xl border border-slate-800 bg-slate-900/75 p-4 sm:p-6 shadow-xl space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="row-bw">
           <div>
-            <h2 className="text-base font-bold text-white flex items-center gap-2">
+            <h2 className="text-base font-bold text-white row">
               <ShieldCheck className="h-5 w-5 text-emerald-400" />
               Active Device Sessions &amp; Token Revocation
             </h2>
@@ -226,16 +216,16 @@ export const SecurityAlertsSection: React.FC<SecurityAlertsSectionProps> = ({
             <button
               type="button"
               onClick={handleLogoutAllDevices}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-rose-500/20 border border-rose-500/40 px-3.5 py-2 text-xs font-bold text-rose-300 hover:bg-rose-500/30 transition"
+              className="iflex rounded-xl bg-rose-500/20 border border-rose-500/40 px-3.5 py-2 text-xs font-bold text-rose-300 hover:bg-rose-500/30 transition"
             >
-              <LogOut className="h-3.5 w-3.5" />
+              <LogOut className="ico-sm" />
               Logout All Devices ({authSessions.length})
             </button>
           )}
         </div>
 
         {!authEnabled ? (
-          <div className="rounded-xl border border-dashed border-slate-800 bg-slate-950/60 p-4 text-xs text-slate-400 flex items-center gap-2.5">
+          <div className="box-dashed bg-slate-950/60 p-4 text-xs text-slate-400 row gap-2.5">
             <KeyRound className="h-4 w-4 text-amber-400 shrink-0" />
             <span>
               <strong>Password Protection Not Enabled:</strong> Once password sign-in is enabled on the server, active device sessions and remote sign-out controls will appear here.
@@ -248,24 +238,24 @@ export const SecurityAlertsSection: React.FC<SecurityAlertsSectionProps> = ({
             className="py-6"
           />
         ) : (
-          <div className="divide-y divide-slate-800/70 rounded-xl border border-slate-800 bg-slate-950/80">
+          <div className="divide-y divide-slate-800/70 box bg-slate-950/80">
             {authSessions.map((sess) => (
               <div
                 key={sess.id}
-                className="flex flex-wrap items-center justify-between gap-2 p-3 text-xs"
+                className="row-bw p-3 text-xs"
               >
-                <div className="flex items-center gap-2.5">
+                <div className="row gap-2.5">
                   <Smartphone className="h-4 w-4 text-emerald-400 shrink-0" />
                   <div>
-                    <div className="font-bold text-white flex items-center gap-2">
+                    <div className="font-bold text-white row">
                       <span>{sess.device_name}</span>
                       {sess.is_current && (
-                        <span className="rounded bg-emerald-500/20 border border-emerald-500/30 px-1.5 py-0.2 text-[10px] font-bold text-emerald-300">
+                        <span className="rounded bg-emerald-500/20 border border-emerald-500/30 px-1.5 py-0.2 t10 font-bold text-emerald-300">
                           Current Device
                         </span>
                       )}
                     </div>
-                    <div className="select-text text-[11px] text-slate-400 font-mono">
+                    <div className="select-text t11 text-slate-400 font-mono">
                       IP: {sess.ip_address} • Last Active:{' '}
                       {formatDateTimeInTz(sess.last_seen_at, activeTz)} • Expires:{' '}
                       {formatDateTimeInTz(sess.expires_at, activeTz)}

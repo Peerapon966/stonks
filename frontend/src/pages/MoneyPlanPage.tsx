@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useMemo, useState } from 'react';
+import React, { Suspense, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Calculator,
@@ -7,7 +7,7 @@ import {
   Layers,
   ReceiptText,
   RotateCcw,
-} from 'lucide-react';
+} from '../components/icons';
 import {
   ApiHttpError,
   CfoChatMessage,
@@ -15,6 +15,7 @@ import {
   formatCompactThbMoney,
   formatNativeCurrency,
   formatThbMoney,
+  lazyNamed,
   MoneyPlanDigestScheduleStatus,
 } from '../api';
 import { LoadingSpinner } from '../components/LoadingSpinner';
@@ -23,40 +24,47 @@ import { NorthStarHeroCard } from '../components/money_plan/NorthStarHeroCard';
 import { WealthBucketsCard } from '../components/money_plan/WealthBucketsCard';
 import type { WealthTxModalPreset } from '../components/money_plan/WealthTransactionModal';
 import { useMoneyPlan } from '../hooks/useMoneyPlan';
+import { SegmentedControl } from '../components/ui';
 
-const LifePhasesCard = lazy(() =>
-  import('../components/money_plan/LifePhasesCard').then((m) => ({ default: m.LifePhasesCard }))
-);
-const TrajectorySimulatorCard = lazy(() =>
-  import('../components/money_plan/TrajectorySimulatorCard').then((m) => ({
-    default: m.TrajectorySimulatorCard,
-  }))
-);
-const AllocationDcaCard = lazy(() =>
-  import('../components/money_plan/AllocationDcaCard').then((m) => ({
-    default: m.AllocationDcaCard,
-  }))
-);
-const ThaiTaxPvdCard = lazy(() =>
-  import('../components/money_plan/ThaiTaxPvdCard').then((m) => ({ default: m.ThaiTaxPvdCard }))
-);
-const WealthTransactionModal = lazy(() =>
-  import('../components/money_plan/WealthTransactionModal').then((m) => ({
-    default: m.WealthTransactionModal,
-  }))
-);
-const MonthlyCheckInModal = lazy(() =>
-  import('../components/money_plan/MonthlyCheckInModal').then((m) => ({
-    default: m.MonthlyCheckInModal,
-  }))
-);
-const MoneyPlanSetupDrawer = lazy(() =>
-  import('../components/money_plan/MoneyPlanSetupDrawer').then((m) => ({
-    default: m.MoneyPlanSetupDrawer,
-  }))
-);
+const LifePhasesCard = lazyNamed(() => import('../components/money_plan/LifePhasesCard'), 'LifePhasesCard');
+const TrajectorySimulatorCard = lazyNamed(() => import('../components/money_plan/TrajectorySimulatorCard'), 'TrajectorySimulatorCard');
+const AllocationDcaCard = lazyNamed(() => import('../components/money_plan/AllocationDcaCard'), 'AllocationDcaCard');
+const ThaiTaxPvdCard = lazyNamed(() => import('../components/money_plan/ThaiTaxPvdCard'), 'ThaiTaxPvdCard');
+const WealthTransactionModal = lazyNamed(() => import('../components/money_plan/WealthTransactionModal'), 'WealthTransactionModal');
+const MonthlyCheckInModal = lazyNamed(() => import('../components/money_plan/MonthlyCheckInModal'), 'MonthlyCheckInModal');
+const MoneyPlanSetupDrawer = lazyNamed(() => import('../components/money_plan/MoneyPlanSetupDrawer'), 'MoneyPlanSetupDrawer');
 
 type StatusSubTab = 'buckets' | 'roadmap' | 'tax_dca';
+
+const STATUS_TABS: Array<{
+  id: StatusSubTab;
+  label: string;
+  Icon: React.ComponentType<{ className?: string }>;
+  iconCls: string;
+}> = [
+  { id: 'buckets', label: 'Buckets & Ledger', Icon: Layers, iconCls: 'text-emerald-400' },
+  { id: 'roadmap', label: 'Roadmap & Curve', Icon: Compass, iconCls: 'text-sky-400' },
+  { id: 'tax_dca', label: 'Pace & Thai Tax', Icon: Calculator, iconCls: 'text-amber-400' },
+];
+
+const WEALTH_EVENT_BADGES: Record<string, string> = {
+  BUY: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
+  SELL: 'bg-rose-500/15 text-rose-300 border-rose-500/30',
+  VALUATION: 'bg-sky-500/15 text-sky-300 border-sky-500/30',
+  YIELD: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
+};
+
+const TabSuspense: React.FC<{ label: string; children: React.ReactNode }> = ({ label, children }) => (
+  <Suspense
+    fallback={
+      <div className="flex min-h-[240px] items-center justify-center rounded-2xl border border-slate-800/90 bg-slate-900/75">
+        <LoadingSpinner label={label} />
+      </div>
+    }
+  >
+    <div className="space-y-5">{children}</div>
+  </Suspense>
+);
 
 interface MoneyPlanPageProps {
   currency: Currency;
@@ -148,7 +156,6 @@ export const MoneyPlanPage: React.FC<MoneyPlanPageProps> = ({
 
   return (
     <div className="grid grid-cols-1 gap-5 xl:grid-cols-12 items-start">
-      {/* LEFT COLUMN (xl:col-span-7): My Current Status & Tabbed Planning Tools */}
       <div className="xl:col-span-7 space-y-5 min-w-0">
         <NorthStarHeroCard
           data={data}
@@ -159,47 +166,19 @@ export const MoneyPlanPage: React.FC<MoneyPlanPageProps> = ({
           onOpenSetup={() => setSetupOpen(true)}
         />
 
-        {/* 3 Clean Status Sub-Tabs */}
-        <div className="grid grid-cols-3 rounded-2xl border border-slate-800/90 bg-slate-900/90 p-1.5 text-xs font-bold">
-          <button
-            type="button"
-            onClick={() => setStatusTab('buckets')}
-            className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2 px-2 transition ${
-              statusTab === 'buckets'
-                ? 'bg-slate-800 text-white shadow'
-                : 'text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <Layers className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
-            <span className="truncate">Buckets &amp; Ledger</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setStatusTab('roadmap')}
-            className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2 px-2 transition ${
-              statusTab === 'roadmap'
-                ? 'bg-slate-800 text-white shadow'
-                : 'text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <Compass className="h-3.5 w-3.5 text-sky-400 shrink-0" />
-            <span className="truncate">Roadmap &amp; Curve</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setStatusTab('tax_dca')}
-            className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2 px-2 transition ${
-              statusTab === 'tax_dca'
-                ? 'bg-slate-800 text-white shadow'
-                : 'text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <Calculator className="h-3.5 w-3.5 text-amber-400 shrink-0" />
-            <span className="truncate">Pace &amp; Thai Tax</span>
-          </button>
-        </div>
+        <SegmentedControl
+          options={STATUS_TABS.map(({ id, label, Icon, iconCls }) => ({
+            id,
+            label: <><Icon className={`ico-sm shrink-0 ${iconCls}`} /><span className="truncate">{label}</span></>,
+          }))}
+          value={statusTab}
+          onChange={setStatusTab}
+          className="grid grid-cols-3 rounded-2xl border border-slate-800/90 bg-slate-900/90 p-1.5 text-xs font-bold"
+          buttonClassName="inline-flex items-center justify-center gap-1.5 rounded-xl py-2 px-2 transition"
+          activeClassName="bg-slate-800 text-white shadow"
+          inactiveClassName="text-slate-400 hover:text-slate-200"
+        />
 
-        {/* Sub-Tab 1: 4 Auditable Wealth Buckets + Wealth Ledger Log + Snapshot History */}
         {statusTab === 'buckets' && (
           <div className="space-y-5">
             <WealthBucketsCard
@@ -218,11 +197,10 @@ export const MoneyPlanPage: React.FC<MoneyPlanPageProps> = ({
               }}
             />
 
-            {/* Auditable Non-US Wealth Transaction Log */}
             {wealthTxs.length > 0 && (
-              <section className="rounded-2xl border border-slate-800/90 bg-slate-900/75 p-5 shadow-lg">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
+              <section className="card p-5">
+                <div className="row-bw">
+                  <div className="row">
                     <ReceiptText className="h-4 w-4 text-emerald-400" />
                     <h2 className="text-sm font-bold text-white">
                       Auditable Wealth Ledger ({wealthTxs.length})
@@ -246,7 +224,7 @@ export const MoneyPlanPage: React.FC<MoneyPlanPageProps> = ({
                           );
                         }
                       }}
-                      className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-[11px] font-bold text-slate-200 hover:bg-slate-700 disabled:opacity-50 transition"
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 t11 font-bold text-slate-200 hover:bg-slate-700 disabled:opacity-50 transition"
                     >
                       <RotateCcw className="h-3 w-3" />
                       <span>Undo Last</span>
@@ -256,7 +234,7 @@ export const MoneyPlanPage: React.FC<MoneyPlanPageProps> = ({
 
                 <div className="mt-3 overflow-x-auto">
                   <table className="w-full text-left text-xs">
-                    <thead className="border-b border-slate-800 text-[10px] uppercase text-slate-500">
+                    <thead className="border-b border-slate-800 t10 uppercase text-slate-500">
                       <tr>
                         <th className="py-2 pr-3">Date</th>
                         <th className="py-2 px-2">Account</th>
@@ -266,81 +244,58 @@ export const MoneyPlanPage: React.FC<MoneyPlanPageProps> = ({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-800/60 font-mono">
-                      {wealthTxs.slice(0, 15).map((tx) => {
-                        const evBadge =
-                          tx.event_type === 'BUY'
-                            ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
-                            : tx.event_type === 'SELL'
-                            ? 'bg-rose-500/15 text-rose-300 border-rose-500/30'
-                            : tx.event_type === 'VALUATION'
-                            ? 'bg-sky-500/15 text-sky-300 border-sky-500/30'
-                            : tx.event_type === 'YIELD'
-                            ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
-                            : 'bg-slate-800 text-slate-400 border-slate-700';
-
-                        return (
-                          <tr key={tx.id}>
-                            <td className="py-2 pr-3 text-slate-400 whitespace-nowrap">
-                              {tx.tx_date}
-                            </td>
-                            <td className="py-2 px-2 font-sans">
-                              <div className="font-semibold text-slate-100">
-                                {tx.account_name}{' '}
-                                <span className="rounded bg-slate-800 px-1 py-0.5 font-mono text-[10px] text-slate-400">
-                                  {tx.asset_type}
-                                </span>
-                              </div>
-                              {tx.notes && (
-                                <div className="text-[11px] text-slate-500 truncate max-w-[200px]">
-                                  {tx.notes}
-                                </div>
-                              )}
-                            </td>
-                            <td className="py-2 px-2 whitespace-nowrap">
-                              <span
-                                className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${evBadge}`}
-                              >
-                                {tx.event_type === 'VALUATION' ? 'MARK' : tx.event_type}
+                      {wealthTxs.slice(0, 15).map((tx) => (
+                        <tr key={tx.id}>
+                          <td className="py-2 pr-3 text-slate-400 whitespace-nowrap">{tx.tx_date}</td>
+                          <td className="py-2 px-2 font-sans">
+                            <div className="font-semibold text-slate-100">
+                              {tx.account_name}{' '}
+                              <span className="rounded bg-slate-800 px-1 py-0.5 font-mono t10 text-slate-400">
+                                {tx.asset_type}
                               </span>
-                            </td>
-                            <td className="py-2 px-2 text-right text-white whitespace-nowrap">
-                              {formatNativeCurrency(tx.amount, tx.currency)}
-                            </td>
-                            <td className="py-2 pl-2 text-right whitespace-nowrap">
-                              {tx.event_type === 'SELL' ? (
-                                <span
-                                  className={
-                                    tx.realized_pnl >= 0
-                                      ? 'text-emerald-400 font-bold'
-                                      : 'text-rose-400 font-bold'
-                                  }
-                                >
-                                  {tx.realized_pnl >= 0 ? '+' : ''}
-                                  {formatNativeCurrency(tx.realized_pnl, tx.currency)}
-                                </span>
-                              ) : tx.event_type === 'VALUATION' ? (
-                                <span
-                                  className={
-                                    tx.valuation_delta >= 0 ? 'text-sky-300' : 'text-rose-400'
-                                  }
-                                >
-                                  {tx.valuation_delta >= 0 ? '+' : ''}
-                                  {formatNativeCurrency(tx.valuation_delta, tx.currency)}
-                                </span>
-                              ) : tx.event_type === 'BUY' &&
-                                (tx.asset_type === 'RMF' || tx.asset_type === 'THAI_ESG') ? (
-                                <span className="text-[10px] font-sans font-bold text-emerald-300">
-                                  Tax Deductible
-                                </span>
-                              ) : (
-                                <span className="text-slate-500">
-                                  Bal {formatNativeCurrency(tx.resulting_balance, tx.currency)}
-                                </span>
-                              )}
-                            </td>
-                          </tr>
-                        );
-                      })}
+                            </div>
+                            {tx.notes && (
+                              <div className="t11 text-slate-500 truncate max-w-[200px]">
+                                {tx.notes}
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-2 px-2 whitespace-nowrap">
+                            <span
+                              className={`rounded border px-1.5 py-0.5 t10 font-bold ${
+                                WEALTH_EVENT_BADGES[tx.event_type] ||
+                                'bg-slate-800 text-slate-400 border-slate-700'
+                              }`}
+                            >
+                              {tx.event_type === 'VALUATION' ? 'MARK' : tx.event_type}
+                            </span>
+                          </td>
+                          <td className="py-2 px-2 text-right text-white whitespace-nowrap">
+                            {formatNativeCurrency(tx.amount, tx.currency)}
+                          </td>
+                          <td className="py-2 pl-2 text-right whitespace-nowrap">
+                            {tx.event_type === 'SELL' ? (
+                              <span className={tx.realized_pnl >= 0 ? 'text-emerald-400 font-bold' : 'text-rose-400 font-bold'}>
+                                {tx.realized_pnl >= 0 ? '+' : ''}
+                                {formatNativeCurrency(tx.realized_pnl, tx.currency)}
+                              </span>
+                            ) : tx.event_type === 'VALUATION' ? (
+                              <span className={tx.valuation_delta >= 0 ? 'text-sky-300' : 'text-rose-400'}>
+                                {tx.valuation_delta >= 0 ? '+' : ''}
+                                {formatNativeCurrency(tx.valuation_delta, tx.currency)}
+                              </span>
+                            ) : tx.event_type === 'BUY' && (tx.asset_type === 'RMF' || tx.asset_type === 'THAI_ESG') ? (
+                              <span className="t10 font-sans font-bold text-emerald-300">
+                                Tax Deductible
+                              </span>
+                            ) : (
+                              <span className="text-slate-500">
+                                Bal {formatNativeCurrency(tx.resulting_balance, tx.currency)}
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
                     </tbody>
                   </table>
                 </div>
@@ -348,9 +303,9 @@ export const MoneyPlanPage: React.FC<MoneyPlanPageProps> = ({
             )}
 
             {data.snapshots.length > 0 && (
-              <section className="rounded-2xl border border-slate-800/90 bg-slate-900/75 p-5 shadow-lg">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
+              <section className="card p-5">
+                <div className="row-b">
+                  <div className="row">
                     <History className="h-4 w-4 text-slate-400" />
                     <h2 className="text-sm font-bold text-white">Net Worth Check-In Snapshots</h2>
                   </div>
@@ -360,7 +315,7 @@ export const MoneyPlanPage: React.FC<MoneyPlanPageProps> = ({
                 </div>
                 <div className="mt-3 overflow-x-auto">
                   <table className="w-full text-left text-xs">
-                    <thead className="border-b border-slate-800 text-[10px] uppercase text-slate-500">
+                    <thead className="border-b border-slate-800 t10 uppercase text-slate-500">
                       <tr>
                         <th className="py-2 pr-3">Date</th>
                         <th className="py-2 px-3 text-right">Total Net Worth</th>
@@ -395,62 +350,35 @@ export const MoneyPlanPage: React.FC<MoneyPlanPageProps> = ({
           </div>
         )}
 
-        {/* Sub-Tab 2: Milestone Staircase + Multi-Stage Life Phases + Trajectory Simulator */}
         {statusTab === 'roadmap' && (
-          <Suspense
-            fallback={
-              <div className="flex min-h-[240px] items-center justify-center rounded-2xl border border-slate-800/90 bg-slate-900/75">
-                <LoadingSpinner label="Loading Roadmap & Simulator..." />
-              </div>
-            }
-          >
-            <div className="space-y-5">
-              <LifePhasesCard
-                data={data}
-                currency={currency}
-                isSaving={isSaving}
-                onSaveProfile={async (payload) => {
-                  await saveProfile(payload);
-                  onNotify('emerald', 'Life Phases roadmap saved & trajectory recalculated.');
-                }}
-              />
-              <TrajectorySimulatorCard data={data} currency={currency} />
-            </div>
-          </Suspense>
+          <TabSuspense label="Loading Roadmap & Simulator...">
+            <LifePhasesCard
+              data={data}
+              currency={currency}
+              isSaving={isSaving}
+              onSaveProfile={async (payload) => {
+                await saveProfile(payload);
+                onNotify('emerald', 'Life Phases roadmap saved & trajectory recalculated.');
+              }}
+            />
+            <TrajectorySimulatorCard data={data} currency={currency} />
+          </TabSuspense>
         )}
 
-        {/* Sub-Tab 3: Actual vs Expected Pace + Thai Income Tax & PVD Optimizer */}
         {statusTab === 'tax_dca' && (
-          <Suspense
-            fallback={
-              <div className="flex min-h-[240px] items-center justify-center rounded-2xl border border-slate-800/90 bg-slate-900/75">
-                <LoadingSpinner label="Loading Tax & DCA Optimizer..." />
-              </div>
-            }
-          >
-            <div className="space-y-5">
-              <AllocationDcaCard
-                data={data}
-                currency={currency}
-                onOpenSetup={() => setSetupOpen(true)}
-              />
-              <ThaiTaxPvdCard
-                data={data}
-                currency={currency}
-                onLogTaxBuy={(assetType) =>
-                  openWealthTxModal({
-                    bucket: 'thai_retirement',
-                    assetType,
-                    eventType: 'BUY',
-                  })
-                }
-              />
-            </div>
-          </Suspense>
+          <TabSuspense label="Loading Tax & DCA Optimizer...">
+            <AllocationDcaCard data={data} currency={currency} onOpenSetup={() => setSetupOpen(true)} />
+            <ThaiTaxPvdCard
+              data={data}
+              currency={currency}
+              onLogTaxBuy={(assetType) =>
+                openWealthTxModal({ bucket: 'thai_retirement', assetType, eventType: 'BUY' })
+              }
+            />
+          </TabSuspense>
         )}
       </div>
 
-      {/* RIGHT COLUMN (xl:col-span-5): Sticky Interactive Personal Strategy Co-Pilot + Weekly Pulses */}
       <div className="xl:col-span-5 min-w-0">
         <CfoCopilotPanel
           digests={data.digests || []}
@@ -472,19 +400,15 @@ export const MoneyPlanPage: React.FC<MoneyPlanPageProps> = ({
               if (err instanceof ApiHttpError && err.status === 409) {
                 onNotify('amber', 'A CFO Plan Review is already running — syncing live here.');
               } else {
-                onNotify(
-                  'rose',
-                  err instanceof Error ? err.message : 'Failed to run CFO Plan Review.'
-                );
+                onNotify('rose', err instanceof Error ? err.message : 'Failed to run CFO Plan Review.');
               }
             }
           }}
         />
       </div>
 
-      {/* Modals — mounted only when open to avoid idle hooks & background-sync state clobber */}
-      {wealthTxOpen && (
-        <Suspense fallback={null}>
+      <Suspense fallback={null}>
+        {wealthTxOpen && (
           <WealthTransactionModal
             open={wealthTxOpen}
             accounts={data.accounts}
@@ -497,17 +421,11 @@ export const MoneyPlanPage: React.FC<MoneyPlanPageProps> = ({
             }}
             onSubmitTransaction={async (payload) => {
               const res = await addWealthTransaction(payload);
-              onNotify(
-                'emerald',
-                `Logged ${res.transaction.event_type} on "${res.transaction.account_name}".`
-              );
+              onNotify('emerald', `Logged ${res.transaction.event_type} on "${res.transaction.account_name}".`);
             }}
           />
-        </Suspense>
-      )}
-
-      {checkInOpen && (
-        <Suspense fallback={null}>
+        )}
+        {checkInOpen && (
           <MonthlyCheckInModal
             open={checkInOpen}
             data={data}
@@ -519,11 +437,8 @@ export const MoneyPlanPage: React.FC<MoneyPlanPageProps> = ({
               onNotify('emerald', 'Monthly Check-In saved & valuation audit recorded.');
             }}
           />
-        </Suspense>
-      )}
-
-      {setupOpen && (
-        <Suspense fallback={null}>
+        )}
+        {setupOpen && (
           <MoneyPlanSetupDrawer
             open={setupOpen}
             profile={data.profile}
@@ -534,8 +449,8 @@ export const MoneyPlanPage: React.FC<MoneyPlanPageProps> = ({
               onNotify('emerald', 'Money Plan settings updated.');
             }}
           />
-        </Suspense>
-      )}
+        )}
+      </Suspense>
     </div>
   );
 };

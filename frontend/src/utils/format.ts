@@ -1,4 +1,19 @@
-import { Currency, DailySession } from '../types';
+import { lazy, type ComponentType, type LazyExoticComponent } from 'react';
+import { AppSettings, Currency, DailySession } from '../types';
+
+export function lazyNamed<
+  T extends Record<K, ComponentType<any>>,
+  K extends keyof T,
+>(loader: () => Promise<T>, name: K): LazyExoticComponent<T[K]> {
+  return lazy(() => loader().then((m) => ({ default: m[name] })));
+}
+
+export function sanitizeSettingsPayload(formSettings: AppSettings): Partial<AppSettings> {
+  const payload: Partial<AppSettings> = { ...formSettings };
+  if (!payload.ai_custom_api_key?.trim()) delete payload.ai_custom_api_key;
+  if (!payload.clear_ai_custom_api_key) delete payload.clear_ai_custom_api_key;
+  return payload;
+}
 
 const _numFmtCache = new Map<number, Intl.NumberFormat>();
 const _timeFmtCache = new Map<string, Intl.DateTimeFormat>();
@@ -25,6 +40,14 @@ export function isSafeHttpUrl(raw: string | null | undefined): boolean {
   if (!raw) return false;
   const clean = raw.trim();
   return /^https?:\/\/[^\s<>"'\\]+$/i.test(clean);
+}
+
+export function formatSignedPct(val: number, decimals: number = 2): string {
+  return `${val >= 0 ? '+' : ''}${val.toFixed(decimals)}%`;
+}
+
+export function pnlTextClass(val: number, pos = 'text-emerald-400', neg = 'text-rose-400'): string {
+  return val >= 0 ? pos : neg;
 }
 
 export function formatMoney(amountUsd: number, currency: Currency, fxRate: number): string {

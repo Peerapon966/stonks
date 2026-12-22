@@ -1,5 +1,5 @@
 import React from 'react';
-import { KeyRound, Loader2, Lock } from 'lucide-react';
+import { KeyRound, Loader2, Lock } from './icons';
 
 interface AuthGateViewProps {
   password: string;
@@ -34,7 +34,7 @@ export const AuthGateView: React.FC<AuthGateViewProps> = ({
         <form onSubmit={onSubmit} className="mt-6 space-y-4">
           <div>
             <label className="block text-xs font-semibold text-slate-300 mb-1.5 flex items-center gap-1.5">
-              <KeyRound className="h-3.5 w-3.5 text-emerald-400" />
+              <KeyRound className="ico-sm text-emerald-400" />
               Password
             </label>
             <input

@@ -190,6 +190,26 @@ def get_ticker_blurb(symbol: str) -> str:
     return ""
 
 
+_EXTRA_SYMBOL_PILLARS: Dict[str, str] = {
+    sym: pillar
+    for pillar, syms in (
+        ("Technology & Semiconductors", ("ASML", "ORCL", "CRM", "INTC", "QCOM", "TXN", "AMAT", "LRCX", "KLAC")),
+        ("Consumer Cyclical & E-Commerce", ("MELI", "ABNB", "BABA")),
+        ("Financials & Market Infrastructure", ("AXP", "BAC", "WFC", "C", "MS", "SCHW", "COF")),
+    )
+    for sym in syms
+}
+_SECTOR_KEYWORD_PILLARS: Tuple[Tuple[Tuple[str, ...], str], ...] = (
+    (("health",), "Healthcare & MedTech"),
+    (("financ",), "Financials & Market Infrastructure"),
+    (("industr", "basic material"), "Industrials, Waste & Infrastructure"),
+    (("defensive", "staple"), "Consumer Staples & Everyday Retail"),
+    (("energy", "utilit"), "Energy, Power & Utilities"),
+    (("tech", "communicat"), "Technology & Semiconductors"),
+    (("cyclical", "discretion"), "Consumer Cyclical & E-Commerce"),
+)
+
+
 def infer_holding_pillar(symbol: str, raw_sector: Any = None) -> str:
     sym = (symbol or "").strip().upper()
     if sym in CORE_ETF_CATALOG:
@@ -200,28 +220,13 @@ def infer_holding_pillar(symbol: str, raw_sector: Any = None) -> str:
         return "Broad US Index (Cap-Weighted)"
     if sym in BROAD_EQUITY_CATALOG:
         return BROAD_EQUITY_CATALOG[sym]["pillar"]
-    if sym in ("ASML", "ORCL", "CRM", "INTC", "QCOM", "TXN", "AMAT", "LRCX", "KLAC"):
-        return "Technology & Semiconductors"
-    if sym in ("MELI", "ABNB", "BABA"):
-        return "Consumer Cyclical & E-Commerce"
-    if sym in ("AXP", "BAC", "WFC", "C", "MS", "SCHW", "COF"):
-        return "Financials & Market Infrastructure"
+    if sym in _EXTRA_SYMBOL_PILLARS:
+        return _EXTRA_SYMBOL_PILLARS[sym]
 
     sec = str(raw_sector or "").strip().lower()
-    if "health" in sec:
-        return "Healthcare & MedTech"
-    if "financ" in sec:
-        return "Financials & Market Infrastructure"
-    if "industr" in sec or "basic material" in sec:
-        return "Industrials, Waste & Infrastructure"
-    if "defensive" in sec or "staple" in sec:
-        return "Consumer Staples & Everyday Retail"
-    if "energy" in sec or "utilit" in sec:
-        return "Energy, Power & Utilities"
-    if "tech" in sec or "communicat" in sec:
-        return "Technology & Semiconductors"
-    if "cyclical" in sec or "discretion" in sec:
-        return "Consumer Cyclical & E-Commerce"
+    for keywords, pillar in _SECTOR_KEYWORD_PILLARS:
+        if any(kw in sec for kw in keywords):
+            return pillar
     return str(raw_sector).strip() if raw_sector and str(raw_sector).strip() else "Other / Unclassified"
 
 

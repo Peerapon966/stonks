@@ -2,14 +2,21 @@
   "TCP": {
     "443": {
       "HTTPS": true
+    },
+    "8443": {
+      "HTTP": true
     }
   },
   "Web": {
     "${TS_CERT_DOMAIN}:443": {
       "Handlers": {
         "/": {
-          "Proxy": "http://127.0.0.1:8000"
-        },
+          "Proxy": "http://stonks:8000"
+        }
+      }
+    },
+    "${TS_CERT_DOMAIN}:8443": {
+      "Handlers": {
         "/cadvisor": {
           "Proxy": "http://cadvisor:8080"
         },
@@ -20,6 +27,7 @@
     }
   },
   "AllowFunnel": {
-    "${TS_CERT_DOMAIN}:443": true
+    "${TS_CERT_DOMAIN}:443": true,
+    "${TS_CERT_DOMAIN}:8443": false
   }
 }
