@@ -1,45 +1,14 @@
 import type { ComponentChildren } from 'preact';
 import { useState } from 'preact/hooks';
+import { ArrowUpRight, Coins, Edit3, Landmark, Layers, Plus, Shield, Trash2, TrendingUp, X } from '../icons';
 import {
-  ArrowUpRight,
-  Coins,
-  Edit3,
-  Landmark,
-  Layers,
-  Plus,
-  Shield,
-  Trash2,
-  TrendingUp,
-  X,
-} from '../icons';
-import {
-  Currency,
-  formatCompactThbMoney,
-  formatNativeCurrency,
-  formatSignedPct,
-  formatSignedThbMoney,
-  formatThbMoney,
-  ManualWealthBucketId,
-  MoneyPlanDashboard,
-  pnlTextClass,
-  UpdateWealthAccountPayload,
-  WealthAccount,
-  WealthAssetType,
-  WealthBucketId,
+  Currency, DEFAULT_FX_RATE, formatCompactThbMoney, formatNativeCurrency, formatSignedPct,
+  formatSignedThbMoney, formatThbMoney, ManualWealthBucketId, MoneyPlanDashboard,
+  pnlTextClass, UpdateWealthAccountPayload, WealthAccount, WealthAssetType, WealthBucketId,
 } from '../../api';
 import { StyledSelect } from '../StyledSelect';
 import { PaceBadge, WEALTH_BUCKET_ASSET_OPTIONS } from '../ui';
 import { WealthTxModalPreset } from './WealthTransactionModal';
-
-interface WealthBucketsCardProps {
-  data: MoneyPlanDashboard;
-  currency: Currency;
-  isSaving: boolean;
-  onGoToUsPortfolio: () => void;
-  onOpenWealthTxModal: (preset?: WealthTxModalPreset) => void;
-  onUpdateAccount: (accountId: number, payload: UpdateWealthAccountPayload) => Promise<unknown>;
-  onDeleteAccount: (accountId: number) => Promise<unknown>;
-}
 
 const BUCKET_ACCENT: Record<WealthBucketId, { icon: ComponentChildren; ring: string; bar: string }> = {
   us_portfolio: { icon: <TrendingUp className="h-4 w-4 text-sky-400" />, ring: 'border-sky-500/25', bar: 'bg-sky-400' },
@@ -49,131 +18,70 @@ const BUCKET_ACCENT: Record<WealthBucketId, { icon: ComponentChildren; ring: str
 };
 
 export const WealthBucketsCard = ({
-  data,
-  currency,
-  isSaving,
-  onGoToUsPortfolio,
-  onOpenWealthTxModal,
-  onUpdateAccount,
-  onDeleteAccount,
-}: WealthBucketsCardProps) => {
-  const fxRate = data.fx.rate || 34.5;
-  const [editingAccount, setEditingAccount] = useState<WealthAccount | null>(null);
-  const [editDraft, setEditDraft] = useState({
-    name: '',
-    assetType: 'CASH' as WealthAssetType,
-    currency: 'THB' as Currency,
-    notes: '',
-  });
+  data, currency, isSaving, onGoToUsPortfolio, onOpenWealthTxModal, onUpdateAccount, onDeleteAccount,
+}: {
+  data: MoneyPlanDashboard; currency: Currency; isSaving: boolean;
+  onGoToUsPortfolio: () => void; onOpenWealthTxModal: (preset?: WealthTxModalPreset) => void;
+  onUpdateAccount: (id: number, p: UpdateWealthAccountPayload) => Promise<unknown>;
+  onDeleteAccount: (id: number) => Promise<unknown>;
+}) => {
+  const fxRate = data.fx.rate || DEFAULT_FX_RATE;
+  const [editing, setEditing] = useState<WealthAccount | null>(null);
+  const [draft, setDraft] = useState({ name: '', assetType: 'CASH' as WealthAssetType, currency: 'THB' as Currency, notes: '' });
   const [formError, setFormError] = useState<string | null>(null);
 
-  const openEditForm = (acc: WealthAccount) => {
-    setEditingAccount(acc);
-    setEditDraft({ name: acc.name, assetType: acc.asset_type || 'CASH', currency: acc.currency, notes: acc.notes || '' });
-    setFormError(null);
-  };
+  const openEdit = (a: WealthAccount) => { setEditing(a); setDraft({ name: a.name, assetType: a.asset_type || 'CASH', currency: a.currency, notes: a.notes || '' }); setFormError(null); };
+  const closeEdit = () => { setEditing(null); setFormError(null); };
 
-  const closeForm = () => {
-    setEditingAccount(null);
-    setFormError(null);
-  };
-
-  const handleSubmitEdit = async (e: Event) => {
+  const submitEdit = async (e: Event) => {
     e.preventDefault();
-    if (!editingAccount) return;
-    const cleanName = editDraft.name.trim();
-    if (!cleanName) return setFormError('Please enter an account name.');
-    try {
-      await onUpdateAccount(editingAccount.id, {
-        name: cleanName,
-        asset_type: editDraft.assetType,
-        currency: editDraft.currency,
-        notes: editDraft.notes.trim(),
-      });
-      closeForm();
-    } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'Failed to update account');
-    }
+    if (!editing) return;
+    if (!draft.name.trim()) return setFormError('Please enter an account name.');
+    try { await onUpdateAccount(editing.id, { name: draft.name.trim(), asset_type: draft.assetType, currency: draft.currency, notes: draft.notes.trim() }); closeEdit(); }
+    catch (err) { setFormError(err instanceof Error ? err.message : 'Failed to update account'); }
   };
 
   return (
     <section className="card p-5">
       <div className="row-bw gap-2.5">
         <div>
-          <div className="row">
-            <Layers className="h-4 w-4 text-emerald-400" />
-            <h2 className="text-sm font-bold text-white">4 Auditable Wealth Buckets</h2>
-          </div>
-          <p className="mt-0.5 text-xs text-slate-400">
-            Every buy, sell, interest &amp; value update is logged for P&amp;L and Thai tax
-          </p>
+          <div className="row"><Layers className="h-4 w-4 text-emerald-400" /><h2 className="text-sm font-bold text-white">4 Auditable Wealth Buckets</h2></div>
+          <p className="mt-0.5 text-xs text-slate-400">Every buy, sell, interest &amp; value update is logged for P&amp;L and Thai tax</p>
         </div>
-        <button
-          type="button"
-          onClick={() => onOpenWealthTxModal({ eventType: 'BUY' })}
-          className="iflex rounded-xl bg-emerald-500 px-3 py-1.5 text-xs font-bold text-slate-950 shadow hover:bg-emerald-400 transition"
-        >
-          <Plus className="ico-sm stroke-[2.5]" />
-          <span>Log Wealth Move</span>
+        <button type="button" onClick={() => onOpenWealthTxModal({ eventType: 'BUY' })} className="btn-pri rounded-xl px-3 py-1.5 shadow">
+          <Plus className="ico-sm stroke-[2.5]" /><span>Log Wealth Move</span>
         </button>
       </div>
 
       <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
         {data.buckets.map((bucket) => {
-          const accent = BUCKET_ACCENT[bucket.id];
-          const perf = bucket.performance;
-          const isEditOpenHere = Boolean(editingAccount && editingAccount.bucket === bucket.id);
-
+          const accent = BUCKET_ACCENT[bucket.id], perf = bucket.performance;
           return (
-            <div
-              key={bucket.id}
-              className={`flex flex-col justify-between rounded-xl border bg-slate-950/70 p-4 ${accent.ring}`}
-            >
+            <div key={bucket.id} className={`flex flex-col justify-between rounded-xl border bg-slate-950/70 p-4 ${accent.ring}`}>
               <div>
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
-                    <div className="row">
-                      {accent.icon}
-                      <h3 className="text-sm font-bold text-white truncate">{bucket.label}</h3>
-                    </div>
+                    <div className="row">{accent.icon}<h3 className="text-sm font-bold text-white truncate">{bucket.label}</h3></div>
                     <p className="mt-0.5 t11 text-slate-400">{bucket.description}</p>
                   </div>
                   <div className="text-right shrink-0">
-                    <div className="text-base font-extrabold text-white tabular-nums">
-                      {formatThbMoney(bucket.value_thb, currency, fxRate)}
-                    </div>
+                    <div className="text-base font-extrabold text-white tabular-nums">{formatThbMoney(bucket.value_thb, currency, fxRate)}</div>
                     <div className="mt-0.5 flex items-center justify-end gap-1.5 t11 font-mono text-slate-400">
-                      <span>{bucket.weight_pct.toFixed(1)}%</span>
-                      <span>·</span>
-                      <span title="Internal historical baseline used for plan projections">
-                        {bucket.expected_return_pct}%/yr model
-                      </span>
+                      <span>{bucket.weight_pct.toFixed(1)}%</span><span>·</span>
+                      <span title="Internal historical baseline used for plan projections">{bucket.expected_return_pct}%/yr model</span>
                     </div>
                   </div>
                 </div>
-
                 <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
-                  <div
-                    className={`h-full rounded-full ${accent.bar}`}
-                    style={{ width: `${Math.min(100, Math.max(bucket.value_thb > 0 ? 2 : 0, bucket.weight_pct))}%` }}
-                  />
+                  <div className={`h-full rounded-full ${accent.bar}`} style={{ width: `${Math.min(100, Math.max(bucket.value_thb > 0 ? 2 : 0, bucket.weight_pct))}%` }} />
                 </div>
 
                 {perf && (perf.value_thb > 0 || perf.principal_invested_thb > 0) && (
                   <div className="mt-2.5 row-bw rounded-lg border border-slate-800 bg-slate-900/50 px-2.5 py-1.5 t11">
                     {bucket.id === 'cash_emergency' ? (
-                      <span className="text-slate-300">
-                        Runway:{' '}
-                        <strong className="font-mono text-emerald-300">{data.summary.runway_months.toFixed(1)} mo</strong> /{' '}
-                        {data.summary.target_runway_months} mo target
-                      </span>
+                      <span className="text-slate-300">Runway: <strong className="font-mono text-emerald-300">{data.summary.runway_months.toFixed(1)} mo</strong> / {data.summary.target_runway_months} mo target</span>
                     ) : (
-                      <span className="font-mono text-slate-300">
-                        P&amp;L:{' '}
-                        <strong className={pnlTextClass(perf.total_pnl_thb)}>
-                          {formatSignedThbMoney(perf.total_pnl_thb, currency, fxRate)} ({formatSignedPct(perf.actual_return_pct, 1)})
-                        </strong>
-                      </span>
+                      <span className="font-mono text-slate-300">P&amp;L: <strong className={pnlTextClass(perf.total_pnl_thb)}>{formatSignedThbMoney(perf.total_pnl_thb, currency, fxRate)} ({formatSignedPct(perf.actual_return_pct, 1)})</strong></span>
                     )}
                     <PaceBadge status={perf.status} hideEmpty />
                   </div>
@@ -181,157 +89,59 @@ export const WealthBucketsCard = ({
 
                 {bucket.is_auto ? (
                   <div className="mt-3 flex items-center justify-between rounded-lg border border-slate-800 bg-slate-900/75 px-3 py-2.5 text-xs">
-                    <div className="text-slate-300">
-                      <span className="font-semibold text-white">{bucket.account_count}</span> US holdings + cash ·{' '}
-                      <span className="font-mono text-sky-300">{formatNativeCurrency(bucket.value_usd, 'USD')}</span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={onGoToUsPortfolio}
-                      className="iflex-sm font-bold text-sky-400 hover:text-sky-300 transition shrink-0"
-                    >
-                      <span>Open US Ledger</span>
-                      <ArrowUpRight className="ico-sm" />
-                    </button>
+                    <div className="text-slate-300"><span className="font-semibold text-white">{bucket.account_count}</span> US holdings + cash · <span className="font-mono text-sky-300">{formatNativeCurrency(bucket.value_usd, 'USD')}</span></div>
+                    <button type="button" onClick={onGoToUsPortfolio} className="iflex-sm font-bold text-sky-400 hover:text-sky-300 transition shrink-0"><span>Open US Ledger</span><ArrowUpRight className="ico-sm" /></button>
                   </div>
                 ) : (
                   <div className="mt-3 space-y-2">
                     {bucket.accounts.length === 0 && (
-                      <div className="rounded-lg border border-dashed border-slate-800 px-3 py-2.5 text-xs text-slate-500">
-                        No accounts yet. Click <strong>+ Add Account / Buy</strong> below.
-                      </div>
+                      <div className="rounded-lg border border-dashed border-slate-800 px-3 py-2.5 text-xs text-slate-500">No accounts yet. Click <strong>+ Add Account / Buy</strong> below.</div>
                     )}
-
                     {bucket.accounts.map((acc) => {
-                      const accPnl = acc.total_pnl ?? 0;
-                      const accPct = acc.return_pct ?? 0;
+                      const pnl = acc.total_pnl ?? 0, pct = acc.return_pct ?? 0;
                       return (
-                        <div
-                          key={acc.id}
-                          className="row-b rounded-lg border border-slate-800 bg-slate-900/75 px-3 py-2 text-xs"
-                        >
+                        <div key={acc.id} className="row-b rounded-lg border border-slate-800 bg-slate-900/75 px-3 py-2 text-xs">
                           <div className="min-w-0">
                             <div className="flex flex-wrap items-center gap-1.5">
                               <span className="font-semibold text-slate-100 truncate">{acc.name}</span>
-                              <span className="rounded border border-slate-700 bg-slate-800 px-1.5 py-0.5 font-mono t10 font-bold text-slate-300">
-                                {acc.asset_type}
-                              </span>
-                              {acc.is_stale && (
-                                <span className="rounded bg-amber-500/15 px-1.5 py-0.5 t10 font-bold text-amber-300">
-                                  {acc.days_since_checkin}d old
-                                </span>
-                              )}
+                              <span className="rounded border border-slate-700 bg-slate-800 px-1.5 py-0.5 font-mono t10 font-bold text-slate-300">{acc.asset_type}</span>
+                              {acc.is_stale && <span className="rounded bg-amber-500/15 px-1.5 py-0.5 t10 font-bold text-amber-300">{acc.days_since_checkin}d old</span>}
                             </div>
                             <div className="mt-0.5 flex flex-wrap items-center gap-1.5 t11 font-mono text-slate-500">
                               <span>Cost {formatNativeCurrency(acc.cost_basis ?? acc.balance, acc.currency)}</span>
-                              {Math.abs(accPnl) >= 0.5 && (
-                                <span className={`font-semibold ${pnlTextClass(accPnl)}`}>
-                                  · {accPnl >= 0 ? '+' : ''}
-                                  {formatNativeCurrency(accPnl, acc.currency)} ({formatSignedPct(accPct, 1)})
-                                </span>
-                              )}
+                              {Math.abs(pnl) >= 0.5 && <span className={`font-semibold ${pnlTextClass(pnl)}`}>· {pnl >= 0 ? '+' : ''}{formatNativeCurrency(pnl, acc.currency)} ({formatSignedPct(pct, 1)})</span>}
                             </div>
                           </div>
-
                           <div className="row-sm shrink-0">
                             <div className="text-right mr-1">
-                              <div className="font-mono font-bold text-white">
-                                {formatNativeCurrency(acc.balance, acc.currency)}
-                              </div>
-                              {acc.currency !== currency && (
-                                <div className="font-mono t10 text-slate-400">
-                                  ≈ {formatCompactThbMoney(acc.balance_thb, currency, fxRate)}
-                                </div>
-                              )}
+                              <div className="font-mono font-bold text-white">{formatNativeCurrency(acc.balance, acc.currency)}</div>
+                              {acc.currency !== currency && <div className="font-mono t10 text-slate-400">≈ {formatCompactThbMoney(acc.balance_thb, currency, fxRate)}</div>}
                             </div>
-                            <button
-                              type="button"
-                              onClick={() => onOpenWealthTxModal({ accountId: acc.id, eventType: 'BUY' })}
-                              title={`Log transaction for ${acc.name}`}
-                              className="rounded-md border border-emerald-500/35 bg-emerald-500/10 px-2 py-1 t10 font-bold text-emerald-300 hover:bg-emerald-500/20 transition"
-                            >
-                              + Log
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => openEditForm(acc)}
-                              title="Edit account name / type"
-                              className="rounded-md p-1 text-slate-400 hover:bg-slate-800 hover:text-white transition"
-                            >
-                              <Edit3 className="ico-sm" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => onDeleteAccount(acc.id)}
-                              disabled={isSaving}
-                              title="Delete account"
-                              className="rounded-md p-1 text-slate-500 hover:bg-rose-500/15 hover:text-rose-300 transition"
-                            >
-                              <Trash2 className="ico-sm" />
-                            </button>
+                            <button type="button" onClick={() => onOpenWealthTxModal({ accountId: acc.id, eventType: 'BUY' })} title={`Log transaction for ${acc.name}`} className="rounded-md border border-emerald-500/35 bg-emerald-500/10 px-2 py-1 t10 font-bold text-emerald-300 hover:bg-emerald-500/20 transition">+ Log</button>
+                            <button type="button" onClick={() => openEdit(acc)} title="Edit account name / type" className="rounded-md p-1 text-slate-400 hover:bg-slate-800 hover:text-white transition"><Edit3 className="ico-sm" /></button>
+                            <button type="button" onClick={() => onDeleteAccount(acc.id)} disabled={isSaving} title="Delete account" className="rounded-md p-1 text-slate-500 hover:bg-rose-500/15 hover:text-rose-300 transition"><Trash2 className="ico-sm" /></button>
                           </div>
                         </div>
                       );
                     })}
 
-                    {isEditOpenHere && editingAccount && (
-                      <form
-                        onSubmit={handleSubmitEdit}
-                        className="btn-dark p-3 space-y-2.5 text-xs"
-                      >
-                        <div className="flex items-center justify-between">
-                          <span className="font-bold text-slate-200">Edit {editingAccount.name} Details</span>
-                          <button type="button" onClick={closeForm} className="text-slate-400 hover:text-white">
-                            <X className="ico-sm" />
-                          </button>
-                        </div>
-
+                    {editing && editing.bucket === bucket.id && (
+                      <form onSubmit={submitEdit} className="btn-dark p-3 space-y-2.5 text-xs">
+                        <div className="flex items-center justify-between"><span className="font-bold text-slate-200">Edit {editing.name} Details</span><button type="button" onClick={closeEdit} className="text-slate-400 hover:text-white"><X className="ico-sm" /></button></div>
                         <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                          <input
-                            type="text"
-                            placeholder="Account name"
-                            value={editDraft.name}
-                            onInput={(e) => setEditDraft((p) => ({ ...p, name: e.currentTarget.value }))}
-                            className="h-8 inp-base px-2.5 text-white"
-                          />
-                          <StyledSelect
-                            chevronClassName="right-2 ico-sm text-slate-400"
-                            value={editDraft.assetType}
-                            onChange={(e) => setEditDraft((p) => ({ ...p, assetType: e.currentTarget.value as WealthAssetType }))}
-                            className="h-8 w-full inp-base pl-2.5 pr-7 text-white"
-                          >
-                            {WEALTH_BUCKET_ASSET_OPTIONS[editingAccount.bucket].map((opt) => (
-                              <option key={opt.value} value={opt.value}>{opt.value}</option>
-                            ))}
+                          <input type="text" placeholder="Account name" value={draft.name} onInput={(e) => setDraft((p) => ({ ...p, name: e.currentTarget.value }))} className="h-8 inp-base px-2.5 text-white" />
+                          <StyledSelect chevronClassName="right-2 ico-sm text-slate-400" value={draft.assetType} onChange={(e) => setDraft((p) => ({ ...p, assetType: e.currentTarget.value as WealthAssetType }))} className="h-8 w-full inp-base pl-2.5 pr-7 text-white">
+                            {WEALTH_BUCKET_ASSET_OPTIONS[editing.bucket].map((o) => <option key={o.value} value={o.value}>{o.value}</option>)}
                           </StyledSelect>
-                          <StyledSelect
-                            chevronClassName="right-2 ico-sm text-slate-400"
-                            value={editDraft.currency}
-                            onChange={(e) => setEditDraft((p) => ({ ...p, currency: e.currentTarget.value as Currency }))}
-                            className="h-8 w-full inp-base pl-2.5 pr-7 text-white"
-                          >
-                            <option value="THB">THB (฿)</option>
-                            <option value="USD">USD ($)</option>
+                          <StyledSelect chevronClassName="right-2 ico-sm text-slate-400" value={draft.currency} onChange={(e) => setDraft((p) => ({ ...p, currency: e.currentTarget.value as Currency }))} className="h-8 w-full inp-base pl-2.5 pr-7 text-white">
+                            <option value="THB">THB (฿)</option><option value="USD">USD ($)</option>
                           </StyledSelect>
                         </div>
-
-                        <input
-                          type="text"
-                          placeholder="Optional note"
-                          value={editDraft.notes}
-                          onInput={(e) => setEditDraft((p) => ({ ...p, notes: e.currentTarget.value }))}
-                          className="h-8 w-full inp-base px-2.5 text-white placeholder-slate-500"
-                        />
-
+                        <input type="text" placeholder="Optional note" value={draft.notes} onInput={(e) => setDraft((p) => ({ ...p, notes: e.currentTarget.value }))} className="h-8 w-full inp-base px-2.5 text-white placeholder-slate-500" />
                         {formError && <p className="text-rose-400">{formError}</p>}
-
                         <div className="flex justify-end gap-2">
-                          <button type="button" onClick={closeForm} className="rounded-lg border border-slate-700 px-3 py-1 font-semibold text-slate-300 hover:bg-slate-800">
-                            Cancel
-                          </button>
-                          <button type="submit" disabled={isSaving} className="rounded-lg bg-emerald-500 px-3 py-1 font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-50">
-                            Save Details
-                          </button>
+                          <button type="button" onClick={closeEdit} className="rounded-lg border border-slate-700 px-3 py-1 font-semibold text-slate-300 hover:bg-slate-800">Cancel</button>
+                          <button type="submit" disabled={isSaving} className="btn-pri px-3 py-1">Save Details</button>
                         </div>
                       </form>
                     )}
@@ -341,16 +151,9 @@ export const WealthBucketsCard = ({
 
               {!bucket.is_auto && (
                 <div className="mt-3 pt-2 border-t border-slate-800 flex items-center justify-between">
-                  <span className="t11 text-slate-500">
-                    Planned DCA: {formatThbMoney(bucket.monthly_dca_thb, currency, fxRate)}/mo
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => onOpenWealthTxModal({ bucket: bucket.id as ManualWealthBucketId, createNew: true })}
-                    className="iflex-sm box-sm bg-slate-900 px-2.5 py-1 t11 font-bold text-slate-300 hover:border-slate-700 hover:text-white transition"
-                  >
-                    <Plus className="h-3 w-3" />
-                    <span>Add Account / Buy</span>
+                  <span className="t11 text-slate-500">Planned DCA: {formatThbMoney(bucket.monthly_dca_thb, currency, fxRate)}/mo</span>
+                  <button type="button" onClick={() => onOpenWealthTxModal({ bucket: bucket.id as ManualWealthBucketId, createNew: true })} className="iflex-sm box-sm bg-slate-900 px-2.5 py-1 t11 font-bold text-slate-300 hover:border-slate-700 hover:text-white transition">
+                    <Plus className="h-3 w-3" /><span>Add Account / Buy</span>
                   </button>
                 </div>
               )}

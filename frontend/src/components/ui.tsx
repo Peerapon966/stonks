@@ -1,8 +1,74 @@
 import type { ComponentChildren } from 'preact';
 import { useEffect, useState, type Dispatch, type StateUpdater } from 'preact/hooks';
-import { ChevronDown } from './icons';
-import type { ManualWealthBucketId, WealthAssetType } from '../types';
+import { AlertTriangle, ChevronDown } from './icons';
+import {
+  STRATEGY_TAG_LIST,
+  STRATEGY_TAG_META,
+  type ManualWealthBucketId,
+  type StrategyTag,
+  type WealthAssetType,
+} from '../types';
 import { readStoredBool, writeStoredBool } from '../utils/format';
+
+const ALERT_TONES = {
+  rose: 'border-rose-500/35 bg-rose-500/10 text-rose-200',
+  amber: 'border-amber-500/35 bg-amber-500/10 text-amber-200',
+  emerald: 'border-emerald-500/35 bg-emerald-500/10 text-emerald-200',
+  sky: 'border-sky-500/35 bg-sky-500/10 text-sky-200',
+};
+
+export const AlertBanner = ({
+  tone = 'rose',
+  children,
+  className = '',
+  icon = true,
+}: {
+  tone?: keyof typeof ALERT_TONES;
+  children: ComponentChildren;
+  className?: string;
+  icon?: boolean;
+}) => (
+  <div className={`row items-start rounded-xl border px-3 py-2 text-xs ${ALERT_TONES[tone]} ${className}`}>
+    {icon && <AlertTriangle className="ico-sm shrink-0 mt-0.5" />}
+    <div className="min-w-0 flex-1">{children}</div>
+  </div>
+);
+
+export const StrategyTagButtons = ({
+  value,
+  onChange,
+  showHorizon = true,
+  className = 'grid grid-cols-3 gap-2',
+}: {
+  value: StrategyTag | '';
+  onChange: (tag: StrategyTag) => void;
+  showHorizon?: boolean;
+  className?: string;
+}) => (
+  <div className={className}>
+    {STRATEGY_TAG_LIST.map((tagId) => {
+      const m = STRATEGY_TAG_META[tagId];
+      return (
+        <button
+          key={tagId}
+          type="button"
+          onClick={() => onChange(tagId)}
+          className={`rounded-lg border px-2.5 py-2 text-left transition ${
+            value === tagId
+              ? m.activeClass
+              : 'border-slate-800 bg-slate-950/80 text-slate-400 hover:border-slate-700 hover:text-slate-200'
+          }`}
+        >
+          <div className="row-sm text-xs font-bold">
+            <span className={`h-2 w-2 rounded-full ${m.dotClass}`} />
+            <span>{m.label}</span>
+          </div>
+          {showHorizon && <div className="mt-0.5 t10 opacity-75">{m.horizon}</div>}
+        </button>
+      );
+    })}
+  </div>
+);
 
 export function useStoredBool(key: string, fallback: boolean): [boolean, Dispatch<StateUpdater<boolean>>] {
   const [val, setVal] = useState(() => readStoredBool(key, fallback));

@@ -1,12 +1,12 @@
 import type {
-  AppSettings, AuthSessionItem, CfoChatMessage, ChatMessage, Currency, DailySession,
+  AiKeyHealth, AiProviderId, AppSettings, AuthSessionItem, CfoChatMessage, ChatMessage, Currency, DailySession,
   EquitySnapshotPoint, FxInfo, HoldingItem, LedgerEventType, LiveServerEvent,
   ManualWealthBucketId, MoneyPlanDashboard, MoneyPlanDigest, MoneyPlanProfile,
   NetWorthSnapshot, NewsFeedResponse, OpenRouterModel, PortfolioSummary,
   RegisteredChannelItem, SchedulerStatus, ScoutFocus, SearchResultItem,
   SessionListItem, StrategyTag, SupportedEventItem, TaxWhatIfResult,
-  TickerSearchResult, TransactionPreview, TransactionRecord, WatchlistItem,
-  WealthAccount, WealthAssetType, WealthTransaction, WealthTxEventType,
+  TickerSearchResult, TrajectoryPoint, TransactionPreview, TransactionRecord, WatchlistItem,
+  WealthAccount, WealthAssetType, WealthBucketId, WealthTransaction, WealthTxEventType,
 } from './types';
 
 export * from './types';
@@ -148,11 +148,28 @@ export const api = {
   submitMonthlyCheckIn: (payload: { accounts: MonthlyCheckInAccountInput[]; snapshot_date?: string }) => postJson<{ snapshot: NetWorthSnapshot; money_plan: MoneyPlanDashboard }>('/api/money-plan/checkin', payload),
   simulateTaxWhatIf: (payload: { candidate_pvd_employee_pct: number; candidate_pvd_employer_pct?: number; candidate_annual_rmf_thb?: number; candidate_annual_thai_esg_thb?: number; redirect_return_pct?: number; pvd_return_pct?: number }) =>
     postJson<TaxWhatIfResult>('/api/money-plan/tax-whatif', payload),
+  simulateTrajectoryWhatIf: (payload: { start_balances: Record<WealthBucketId, number>; dca_by_bucket: Record<WealthBucketId, number>; auto_retirement_monthly_thb: number; annual_bonus_net_thb: number; extra_monthly_dca_thb: number; extra_annual_bonus_thb: number }) =>
+    postJson<{ points: Omit<TrajectoryPoint, 'checkpoint_target_thb'>[] }>('/api/money-plan/trajectory-whatif', payload),
   runCfoReview: (sendLine = false) => postJson<{ digest: MoneyPlanDigest; line_notification: { ok: boolean; skipped?: boolean; error?: string }; money_plan: MoneyPlanDashboard }>(`/api/money-plan/cfo-review?send_line=${sendLine}`),
   getCfoChat: (limit = 60) => requestJson<{ messages: CfoChatMessage[] }>(`/api/money-plan/chat?limit=${limit}`),
   sendCfoChat: (message: string, images?: string[]) => postJson<{ user_message: CfoChatMessage; assistant_message: CfoChatMessage; messages: CfoChatMessage[] }>('/api/money-plan/chat', { message, images: images?.length ? images : undefined }),
   clearCfoChat: () => delJson<{ deleted: number; messages: CfoChatMessage[] }>('/api/money-plan/chat'),
 };
+
+export async function probeAiProviderKey(
+  provider: AiProviderId,
+  payload: { ai_custom_base_url?: string; ai_custom_api_key?: string; ai_flagship_model?: string; clear_ai_custom_api_key?: boolean }
+): Promise<AiKeyHealth> {
+  try {
+    const res = await api.testAiProvider({ ai_provider: provider, ...payload });
+    return {
+      ok: Boolean(res.ok),
+      text: res.ok ? res.message || 'API key verified.' : res.error || 'API key verification failed.',
+    };
+  } catch (err) {
+    return { ok: false, text: err instanceof Error ? err.message : 'Failed to test API key.' };
+  }
+}
 
 export function connectLiveEvents(onEvent: (evt: LiveServerEvent, isReconnect: boolean) => void): () => void {
   let stopped = false, hasConnectedOnce = false, reconnectAttempt = 0;
