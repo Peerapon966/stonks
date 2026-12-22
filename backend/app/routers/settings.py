@@ -100,14 +100,14 @@ async def validate_settings_payload(payload: Dict[str, Any]) -> Dict[str, str]:
     new_key = isinstance(payload.get("ai_custom_api_key"), str) and bool(payload["ai_custom_api_key"].strip()) and not clear_key
     prov_chg = "ai_provider" in payload and eff_p != str(current.get("ai_provider") or "openrouter").strip().lower()
     url_chg = eff_p == "custom" and "ai_custom_base_url" in payload and str(merged.get("ai_custom_base_url") or "").strip().rstrip("/") != str(current.get("ai_custom_base_url") or "").strip().rstrip("/")
-    if (new_key or clear_key or prov_chg or url_chg) and not any(k in errors for k in ("ai_provider", "ai_custom_base_url", "ai_custom_api_key")):
+    if not clear_key and (new_key or prov_chg or url_chg) and not any(k in errors for k in ("ai_provider", "ai_custom_base_url", "ai_custom_api_key")):
         raw_s = get_settings(include_raw_secrets=True)
-        pcfg = _resolve_candidate_provider_cfg(raw_s, eff_p, str(merged.get("ai_custom_base_url") or ""), payload.get("ai_custom_api_key") if new_key else None, clear_api_key=clear_key)
+        pcfg = _resolve_candidate_provider_cfg(raw_s, eff_p, str(merged.get("ai_custom_base_url") or ""), payload.get("ai_custom_api_key") if new_key else None)
         if pcfg["api_key"]:
             ver = await verify_ai_provider_connection(eff_p, pcfg["base_url"], pcfg["api_key"], str(merged.get("ai_flagship_model") or "").strip())
             if not ver.get("ok"):
                 field, emsg = str(ver.get("field") or "ai_custom_api_key"), str(ver.get("error") or "API key verification failed.")
-                if not new_key and (clear_key or not str((raw_s.get("ai_provider_keys") or {}).get(eff_p) or "").strip()) and field == "ai_custom_api_key":
+                if not new_key and not str((raw_s.get("ai_provider_keys") or {}).get(eff_p) or "").strip() and field == "ai_custom_api_key":
                     emsg = f"Server .env API key failed verification — {emsg}"
                 errors[field] = emsg
 
