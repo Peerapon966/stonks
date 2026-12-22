@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import { useMemo, useState } from 'preact/hooks';
 import { AlertTriangle, Plus, RefreshCw, Wallet } from '../icons';
 import {
   Currency,
@@ -48,7 +48,7 @@ interface PortfolioOverviewCardProps {
   onShowNotice?: (tone: 'amber' | 'rose' | 'emerald', message: string) => void;
 }
 
-export const PortfolioOverviewCard: React.FC<PortfolioOverviewCardProps> = ({
+export const PortfolioOverviewCard = ({
   currency,
   userTimezone,
   fx,
@@ -63,7 +63,7 @@ export const PortfolioOverviewCard: React.FC<PortfolioOverviewCardProps> = ({
   onOpenPortfolioManager,
   onPortfolioChanged,
   onShowNotice,
-}) => {
+}: PortfolioOverviewCardProps) => {
   const [portfolioExpanded, setPortfolioExpanded] = useStoredBool(STORAGE_KEY_PORTFOLIO_EXPANDED, true);
   const [portfolioTickerSearch, setPortfolioTickerSearch] = useState('');
   const [portfolioTagFilter, setPortfolioTagFilter] = useState<'all' | StrategyTag>('all');
@@ -128,7 +128,7 @@ export const PortfolioOverviewCard: React.FC<PortfolioOverviewCardProps> = ({
         </div>
       )}
 
-      <div className="rounded-2xl border border-slate-800/90 bg-slate-900/70 p-4 sm:p-5 shadow-lg">
+      <div className="card p-4 sm:p-5 shadow-lg">
         <CollapsibleCardHeader
           expanded={portfolioExpanded}
           onToggle={() => setPortfolioExpanded((prev) => !prev)}
@@ -137,14 +137,14 @@ export const PortfolioOverviewCard: React.FC<PortfolioOverviewCardProps> = ({
           className={portfolioExpanded ? 'mb-4' : ''}
           collapsedBadge={
             summary && !isLoadingPortfolio ? (
-              <span className="ml-1 iflex rounded-md border border-slate-800 bg-slate-950/90 px-2 py-0.5 font-mono t11 font-semibold text-slate-200">
+              <span className="ml-1 iflex rounded-md border border-slate-800 bg-slate-950/80 px-2 py-0.5 font-mono t11 font-semibold text-slate-200">
                 <span>{formatMoney(totalCapitalUsd, currency, fxRate)}</span>
                 <span className={pnlTextClass(allTimePnlUsd)}>{formatSignedPct(allTimePct)}</span>
               </span>
             ) : undefined
           }
           expandedSubtitle={
-            <div className="mt-0.5 pl-6 flex items-center gap-1.5 text-xs text-slate-400">
+            <div className="mt-0.5 pl-6 row-sm text-xs text-slate-400">
               <span>US Market (NYSE/NASDAQ) • 1 USD = {fxRate.toFixed(2)} THB</span>
               <button
                 type="button"
@@ -257,7 +257,7 @@ export const PortfolioOverviewCard: React.FC<PortfolioOverviewCardProps> = ({
               )}
 
               {closedStats && closedStats.closed_count > 0 && (
-                <div className="mt-3 row-w rounded-xl border border-slate-800/90 bg-slate-950/60 px-3 py-2 text-xs">
+                <div className="mt-3 row-w subcard px-3 py-2 text-xs">
                   <span className="t11 font-semibold kicker">
                     Closed Trades:
                   </span>
@@ -278,7 +278,7 @@ export const PortfolioOverviewCard: React.FC<PortfolioOverviewCardProps> = ({
                 </div>
               )}
 
-              <div className="mt-3.5 row-w border-t border-slate-800/80 pt-3">
+              <div className="mt-3.5 row-w border-t border-slate-800 pt-3">
                 <span className="t11 font-semibold kicker mr-0.5">
                   Watchlist:
                 </span>
@@ -336,7 +336,7 @@ export const PortfolioOverviewCard: React.FC<PortfolioOverviewCardProps> = ({
               </div>
 
               {holdings.length === 0 ? (
-                <div className="mt-5 rounded-xl border border-dashed border-slate-700 bg-slate-950/40 p-6 text-center">
+                <div className="mt-5 rounded-xl border border-dashed border-slate-700 bg-slate-950/70 p-6 text-center">
                   <p className="text-sm text-slate-300 font-medium">
                     Your portfolio has no open stock holdings.
                   </p>
@@ -382,14 +382,14 @@ export const PortfolioOverviewCard: React.FC<PortfolioOverviewCardProps> = ({
                     onChange={setPortfolioTickerSearch}
                     placeholder="Search holding by ticker (e.g. MELI, ORCL)..."
                     className="mt-2.5 relative"
-                    inputClassName="w-full rounded-lg border border-slate-800 bg-slate-950/90 pl-8 pr-8 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:border-emerald-500/60 focus:outline-none"
+                    inputClassName="w-full rounded-lg border border-slate-800 bg-slate-950/80 pl-8 pr-8 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:border-emerald-500/60 focus:outline-none"
                   />
 
                   {filteredHoldings.length === 0 ? (
                     <EmptyFilterState
                       message="No holdings matched your filter."
                       resetLabel="Reset filters"
-                      className="mt-3 box-dashed bg-slate-950/40 p-5 text-center text-xs text-slate-400"
+                      className="mt-3 box-dashed bg-slate-950/70 p-5 text-center text-xs text-slate-400"
                       onReset={() => {
                         setPortfolioTickerSearch('');
                         setPortfolioTagFilter('all');

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'preact/hooks';
 import { Bot, CalendarClock, Loader2, Sparkles } from '../icons';
 import {
   Currency,
@@ -28,7 +28,7 @@ const DIGEST_BADGES: Record<string, { label: string; cls: string }> = {
 const DEFAULT_BADGE = { label: 'CFO Plan Review', cls: 'border-violet-500/35 bg-violet-500/15 text-violet-300' };
 const getDigestBadge = (type: string) => DIGEST_BADGES[type] || DEFAULT_BADGE;
 
-export const CfoDigestCard: React.FC<CfoDigestCardProps> = ({
+export const CfoDigestCard = ({
   digests,
   currency,
   fxRate,
@@ -37,7 +37,7 @@ export const CfoDigestCard: React.FC<CfoDigestCardProps> = ({
   isRunning,
   onRunReview,
   onOpenScheduleSettings,
-}) => {
+}: CfoDigestCardProps) => {
   const newestId = digests[0]?.id ?? null;
   const [selectedId, setSelectedId] = useState<number | null>(newestId);
 
@@ -60,7 +60,7 @@ export const CfoDigestCard: React.FC<CfoDigestCardProps> = ({
                 type="button"
                 onClick={onOpenScheduleSettings}
                 title="Configure Weekly Money Plan Digest schedule"
-                className="inline-flex items-center gap-1 rounded-full border border-slate-700/80 bg-slate-950/80 px-2.5 py-0.5 t11 font-medium text-slate-300 hover:border-emerald-500/40 hover:text-emerald-300 transition"
+                className="iflex-sm rounded-full border border-slate-700 bg-slate-950/80 px-2.5 py-0.5 t11 font-medium text-slate-300 hover:border-emerald-500/40 hover:text-emerald-300 transition"
               >
                 <CalendarClock className="h-3 w-3 text-emerald-400" />
                 <span>
@@ -102,15 +102,15 @@ export const CfoDigestCard: React.FC<CfoDigestCardProps> = ({
       )}
 
       {!activeDigest && !isRunning ? (
-        <div className="mt-4 box-dashed bg-slate-950/50 px-4 py-6 text-center text-xs text-slate-400">
+        <div className="mt-4 box-dashed bg-slate-950/70 px-4 py-6 text-center text-xs text-slate-400">
           No CFO digest generated yet. Your calm weekly pulse arrives automatically on schedule, or
           click <strong className="text-slate-200">Run CFO Plan Review</strong> anytime for an
           on-demand wealth &amp; Thai tax/PVD audit.
         </div>
       ) : (
         activeDigest && (
-          <div className="mt-4 rounded-xl border border-slate-800/90 bg-slate-950/70 p-4">
-            <div className="row-bw border-b border-slate-800/80 pb-3 mb-3">
+          <div className="mt-4 subcard p-4">
+            <div className="row-bw border-b border-slate-800 pb-3 mb-3">
               <div className="row-w text-xs">
                 <span className={`rounded-full border px-2.5 py-0.5 t11 font-bold ${activeBadge.cls}`}>
                   {activeBadge.label}
@@ -135,7 +135,7 @@ export const CfoDigestCard: React.FC<CfoDigestCardProps> = ({
                   aria-label="Select past CFO digest"
                   chevronClassName="right-2 h-3 w-3 text-slate-400"
                   value={activeDigest.id}
-                  onChange={(e) => setSelectedId(Number(e.target.value))}
+                  onChange={(e) => setSelectedId(Number(e.currentTarget.value))}
                   className="cursor-pointer btn-dark pl-2.5 pr-7 py-1 t11 font-mono text-slate-200 focus:border-emerald-500 focus:outline-none"
                 >
                   {digests.map((d) => (
@@ -152,7 +152,7 @@ export const CfoDigestCard: React.FC<CfoDigestCardProps> = ({
               className="text-xs sm:text-sm text-slate-200 leading-relaxed"
             />
 
-            <div className="mt-3 pt-2 border-t border-slate-800/60 flex items-center justify-between t11 text-slate-500">
+            <div className="mt-3 pt-2 border-t border-slate-800 flex items-center justify-between t11 text-slate-500">
               <span>Model: {activeDigest.model_used}</span>
               <span>Decision-support insight — verify tax rules before filing</span>
             </div>

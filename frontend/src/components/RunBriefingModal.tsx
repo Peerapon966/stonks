@@ -1,4 +1,3 @@
-import React from 'react';
 import { AlertTriangle, Zap } from './icons';
 import { ModalActions, ModalShell } from './ModalShell';
 
@@ -12,7 +11,7 @@ interface RunBriefingModalProps {
   onConfirm: () => void;
 }
 
-export const RunBriefingModal: React.FC<RunBriefingModalProps> = ({
+export const RunBriefingModal = ({
   isOpen,
   currentTradingDate,
   hasExistingTodaySession,
@@ -20,7 +19,7 @@ export const RunBriefingModal: React.FC<RunBriefingModalProps> = ({
   onToggleRefreshNews,
   onClose,
   onConfirm,
-}) => (
+}: RunBriefingModalProps) => (
   <ModalShell
     open={isOpen}
     onClose={onClose}
@@ -56,11 +55,11 @@ export const RunBriefingModal: React.FC<RunBriefingModalProps> = ({
       </p>
     )}
 
-    <label className="flex items-start gap-3 box bg-slate-950/75 p-3.5 cursor-pointer hover:border-slate-700 transition">
+    <label className="flex items-start gap-3 box bg-slate-950/70 p-3.5 cursor-pointer hover:border-slate-700 transition">
       <input
         type="checkbox"
         checked={alsoRefreshNews}
-        onChange={(e) => onToggleRefreshNews(e.target.checked)}
+        onChange={(e) => onToggleRefreshNews(e.currentTarget.checked)}
         className="mt-0.5 h-4 w-4 accent-emerald-500 shrink-0"
       />
       <div>

@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import type { ComponentType } from 'preact';
+import { useEffect, useMemo, useState } from 'preact/hooks';
 import { ArrowDownLeft, ArrowUpRight, Coins, Plus, RefreshCw, Sparkles } from '../icons';
 import {
   CreateWealthAccountPayload,
@@ -39,7 +40,7 @@ type EventKind = Exclude<WealthTxEventType, 'INIT'>;
 const EVENT_PILLS: Array<{
   id: EventKind;
   label: string;
-  Icon: React.ComponentType<{ className?: string }>;
+  Icon: ComponentType<{ className?: string }>;
   activeCls: string;
 }> = [
   { id: 'BUY', label: 'Buy / Add', Icon: ArrowDownLeft, activeCls: 'border-emerald-500/60 bg-emerald-500/15 text-emerald-300' },
@@ -77,7 +78,7 @@ function getInitialSelection(accounts: WealthAccount[], preset?: WealthTxModalPr
   };
 }
 
-export const WealthTransactionModal: React.FC<WealthTransactionModalProps> = ({
+export const WealthTransactionModal = ({
   open,
   accounts,
   preset,
@@ -85,7 +86,7 @@ export const WealthTransactionModal: React.FC<WealthTransactionModalProps> = ({
   onClose,
   onCreateAccount,
   onSubmitTransaction,
-}) => {
+}: WealthTransactionModalProps) => {
   const init = useMemo(() => getInitialSelection(accounts, preset), []);
   const [isNewAccountMode, setIsNewAccountMode] = useState(init.isNew);
   const [selectedAccountId, setSelectedAccountId] = useState(init.accountId);
@@ -149,7 +150,7 @@ export const WealthTransactionModal: React.FC<WealthTransactionModalProps> = ({
       : 'Initial Purchase Amount'
     : EVENT_AMOUNT_LABELS[eventType];
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handleSubmit = async (e: Event) => {
     e.preventDefault();
     setError(null);
     const amt = Number(amountStr);
@@ -239,10 +240,10 @@ export const WealthTransactionModal: React.FC<WealthTransactionModalProps> = ({
                 <span className="text-slate-400">Wealth Bucket</span>
                 <StyledSelect
                   wrapperClassName="relative mt-1"
-                  chevronClassName="right-2 h-3.5 w-3.5 text-slate-400"
+                  chevronClassName="right-2 ico-sm text-slate-400"
                   value={newAcc.bucket}
                   onChange={(e) => {
-                    const b = e.target.value as ManualWealthBucketId;
+                    const b = e.currentTarget.value as ManualWealthBucketId;
                     setNewAcc((p) => ({ ...p, bucket: b, assetType: WEALTH_BUCKET_ASSET_OPTIONS[b][0].value }));
                   }}
                   className="h-9 w-full btn-dark pl-2.5 pr-7 text-white"
@@ -257,9 +258,9 @@ export const WealthTransactionModal: React.FC<WealthTransactionModalProps> = ({
                 <span className="text-slate-400">Asset Type</span>
                 <StyledSelect
                   wrapperClassName="relative mt-1"
-                  chevronClassName="right-2 h-3.5 w-3.5 text-slate-400"
+                  chevronClassName="right-2 ico-sm text-slate-400"
                   value={newAcc.assetType}
-                  onChange={(e) => setNewAcc((p) => ({ ...p, assetType: e.target.value as WealthAssetType }))}
+                  onChange={(e) => setNewAcc((p) => ({ ...p, assetType: e.currentTarget.value as WealthAssetType }))}
                   className="h-9 w-full btn-dark pl-2.5 pr-7 text-white"
                 >
                   {WEALTH_BUCKET_ASSET_OPTIONS[newAcc.bucket].map((opt) => (
@@ -276,7 +277,7 @@ export const WealthTransactionModal: React.FC<WealthTransactionModalProps> = ({
                   type="text"
                   placeholder="e.g. KKP Thai ESG, Hua Seng Heng"
                   value={newAcc.name}
-                  onChange={(e) => setNewAcc((p) => ({ ...p, name: e.target.value }))}
+                  onInput={(e) => setNewAcc((p) => ({ ...p, name: e.currentTarget.value }))}
                   className="mt-1 h-9 w-full btn-dark px-2.5 text-white placeholder-slate-500"
                 />
               </label>
@@ -284,9 +285,9 @@ export const WealthTransactionModal: React.FC<WealthTransactionModalProps> = ({
                 <span className="text-slate-400">Currency</span>
                 <StyledSelect
                   wrapperClassName="relative mt-1"
-                  chevronClassName="right-2 h-3.5 w-3.5 text-slate-400"
+                  chevronClassName="right-2 ico-sm text-slate-400"
                   value={newAcc.currency}
-                  onChange={(e) => setNewAcc((p) => ({ ...p, currency: e.target.value as Currency }))}
+                  onChange={(e) => setNewAcc((p) => ({ ...p, currency: e.currentTarget.value as Currency }))}
                   className="h-9 w-full btn-dark pl-2.5 pr-7 text-white"
                 >
                   <option value="THB">THB (฿)</option>
@@ -299,7 +300,7 @@ export const WealthTransactionModal: React.FC<WealthTransactionModalProps> = ({
               <input
                 type="checkbox"
                 checked={newAcc.isPriorBalance}
-                onChange={(e) => setNewAcc((p) => ({ ...p, isPriorBalance: e.target.checked }))}
+                onChange={(e) => setNewAcc((p) => ({ ...p, isPriorBalance: e.currentTarget.checked }))}
                 className="ico-sm accent-emerald-500"
               />
               <span>
@@ -315,7 +316,7 @@ export const WealthTransactionModal: React.FC<WealthTransactionModalProps> = ({
                 wrapperClassName="relative mt-1"
                 value={selectedAccountId}
                 onChange={(e) => {
-                  setSelectedAccountId(Number(e.target.value));
+                  setSelectedAccountId(Number(e.currentTarget.value));
                   setRemainingTouched(false);
                 }}
                 className="h-9 w-full inp-base pl-3 pr-8 font-semibold text-white"
@@ -370,7 +371,7 @@ export const WealthTransactionModal: React.FC<WealthTransactionModalProps> = ({
               step="any"
               placeholder="0.00"
               value={amountStr}
-              onChange={(e) => setAmountStr(e.target.value)}
+              onInput={(e) => setAmountStr(e.currentTarget.value)}
               className="mt-1 h-9 w-full inp-base px-2.5 font-mono text-sm font-bold text-white focus:border-emerald-500 focus:outline-none"
             />
           </label>
@@ -379,7 +380,7 @@ export const WealthTransactionModal: React.FC<WealthTransactionModalProps> = ({
             <input
               type="date"
               value={txDate}
-              onChange={(e) => setTxDate(e.target.value)}
+              onInput={(e) => setTxDate(e.currentTarget.value)}
               className="mt-1 h-9 w-full inp-base px-2.5 font-mono text-white focus:border-emerald-500 focus:outline-none"
             />
           </label>
@@ -407,8 +408,8 @@ export const WealthTransactionModal: React.FC<WealthTransactionModalProps> = ({
               min="0"
               step="any"
               value={remainingStr}
-              onChange={(e) => {
-                setRemainingStr(e.target.value);
+              onInput={(e) => {
+                setRemainingStr(e.currentTarget.value);
                 setRemainingTouched(true);
               }}
               className="h-9 w-full btn-dark px-2.5 font-mono text-white"
@@ -446,7 +447,7 @@ export const WealthTransactionModal: React.FC<WealthTransactionModalProps> = ({
             type="text"
             placeholder="e.g. Year-end Thai ESG tax shield, bought 0.5 baht gold dip..."
             value={notes}
-            onChange={(e) => setNotes(e.target.value)}
+            onInput={(e) => setNotes(e.currentTarget.value)}
             className="mt-1 h-9 w-full inp-base px-2.5 text-white placeholder-slate-500"
           />
         </label>

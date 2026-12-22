@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import { useMemo, useState } from 'preact/hooks';
 import { ExternalLink, Loader2, Newspaper, RefreshCw } from '../components/icons';
 import {
   formatDateTimeInTz,
@@ -91,7 +91,7 @@ interface NewsPageProps {
   onRefreshNews: () => Promise<void>;
 }
 
-export const NewsPage: React.FC<NewsPageProps> = ({
+export const NewsPage = ({
   userTimezone,
   holdings,
   newsFeed,
@@ -100,7 +100,7 @@ export const NewsPage: React.FC<NewsPageProps> = ({
   isRefreshingNews,
   isBriefingRefreshingNews,
   onRefreshNews,
-}) => {
+}: NewsPageProps) => {
   const [tickerQuery, setTickerQuery] = useState('');
   const [sentimentFilter, setSentimentFilter] = useState<SentimentFilter>('ALL');
   const [tagFilter, setTagFilter] = useState<'all' | StrategyTag>('all');
@@ -154,7 +154,7 @@ export const NewsPage: React.FC<NewsPageProps> = ({
 
   return (
     <div className="mx-auto w-full max-w-6xl px-3.5 py-5 sm:px-6 pb-16 space-y-4">
-      <div className="rounded-2xl border border-slate-800/90 bg-slate-900/75 p-4 sm:p-5 shadow-lg">
+      <div className="card p-4 sm:p-5 shadow-lg">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h1 className="text-base sm:text-lg font-bold text-white row">
@@ -214,21 +214,21 @@ export const NewsPage: React.FC<NewsPageProps> = ({
               onChange={setTickerQuery}
               placeholder="Filter by ticker (e.g. AMZN)..."
               className="relative w-full sm:w-64"
-              inputClassName="w-full rounded-lg border border-slate-800 bg-slate-950/90 pl-8 pr-8 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:border-emerald-500/60 focus:outline-none"
+              inputClassName="w-full rounded-lg border border-slate-800 bg-slate-950/80 pl-8 pr-8 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:border-emerald-500/60 focus:outline-none"
             />
           </div>
         )}
       </div>
 
       {newsBusy ? (
-        <div className="rounded-2xl border border-slate-800/80 bg-slate-900/60 py-14">
+        <div className="card py-14">
           <LoadingSpinner
             label="Fetching & summarizing latest headlines..."
             sublabel="Updates news only — does not alter your daily briefing or chat"
           />
         </div>
       ) : isLoadingNews ? (
-        <div className="rounded-2xl border border-slate-800/80 bg-slate-900/60 py-14">
+        <div className="card py-14">
           <LoadingSpinner label="Loading news..." />
         </div>
       ) : items.length === 0 ? (
@@ -259,7 +259,7 @@ export const NewsPage: React.FC<NewsPageProps> = ({
               return (
                 <div
                   key={item.ticker}
-                  className="rounded-2xl border border-slate-800 bg-slate-900/75 p-4 transition hover:border-slate-700"
+                  className="card p-4 transition hover:border-slate-700"
                 >
                   <div className="row-bw">
                     <div className="row-w">
@@ -306,7 +306,7 @@ export const NewsPage: React.FC<NewsPageProps> = ({
                               target="_blank"
                               rel="noopener noreferrer"
                               title={ref.title ? `${ref.source}: ${ref.title}` : ref.source}
-                              className="ml-1.5 inline-flex items-center gap-1 rounded border border-slate-700/80 bg-slate-950/90 px-1.5 py-0.2 align-baseline t10 font-semibold text-emerald-400 hover:border-emerald-500/60 hover:text-emerald-300 transition"
+                              className="ml-1.5 iflex-sm rounded border border-slate-700 bg-slate-950/80 px-1.5 py-0.2 align-baseline t10 font-semibold text-emerald-400 hover:border-emerald-500/60 hover:text-emerald-300 transition"
                             >
                               <span>{ref.source || 'Source'}</span>
                               <ExternalLink className="h-2.5 w-2.5 shrink-0 opacity-80" />

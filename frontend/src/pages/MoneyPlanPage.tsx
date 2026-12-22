@@ -1,4 +1,5 @@
-import React, { Suspense, useMemo, useState } from 'react';
+import type { ComponentChildren, ComponentType } from 'preact';
+import { useMemo, useState } from 'preact/hooks';
 import {
   AlertTriangle,
   Calculator,
@@ -26,9 +27,12 @@ import type { WealthTxModalPreset } from '../components/money_plan/WealthTransac
 import { useMoneyPlan } from '../hooks/useMoneyPlan';
 import { SegmentedControl } from '../components/ui';
 
-const LifePhasesCard = lazyNamed(() => import('../components/money_plan/LifePhasesCard'), 'LifePhasesCard');
+const cardFallback = (label: string) => (
+  <div className="flex min-h-[240px] items-center justify-center card"><LoadingSpinner label={label} /></div>
+);
+const LifePhasesCard = lazyNamed(() => import('../components/money_plan/LifePhasesCard'), 'LifePhasesCard', cardFallback('Loading Roadmap & Simulator...'));
 const TrajectorySimulatorCard = lazyNamed(() => import('../components/money_plan/TrajectorySimulatorCard'), 'TrajectorySimulatorCard');
-const AllocationDcaCard = lazyNamed(() => import('../components/money_plan/AllocationDcaCard'), 'AllocationDcaCard');
+const AllocationDcaCard = lazyNamed(() => import('../components/money_plan/AllocationDcaCard'), 'AllocationDcaCard', cardFallback('Loading Tax & DCA Optimizer...'));
 const ThaiTaxPvdCard = lazyNamed(() => import('../components/money_plan/ThaiTaxPvdCard'), 'ThaiTaxPvdCard');
 const WealthTransactionModal = lazyNamed(() => import('../components/money_plan/WealthTransactionModal'), 'WealthTransactionModal');
 const MonthlyCheckInModal = lazyNamed(() => import('../components/money_plan/MonthlyCheckInModal'), 'MonthlyCheckInModal');
@@ -39,7 +43,7 @@ type StatusSubTab = 'buckets' | 'roadmap' | 'tax_dca';
 const STATUS_TABS: Array<{
   id: StatusSubTab;
   label: string;
-  Icon: React.ComponentType<{ className?: string }>;
+  Icon: ComponentType<{ className?: string }>;
   iconCls: string;
 }> = [
   { id: 'buckets', label: 'Buckets & Ledger', Icon: Layers, iconCls: 'text-emerald-400' },
@@ -54,18 +58,6 @@ const WEALTH_EVENT_BADGES: Record<string, string> = {
   YIELD: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
 };
 
-const TabSuspense: React.FC<{ label: string; children: React.ReactNode }> = ({ label, children }) => (
-  <Suspense
-    fallback={
-      <div className="flex min-h-[240px] items-center justify-center rounded-2xl border border-slate-800/90 bg-slate-900/75">
-        <LoadingSpinner label={label} />
-      </div>
-    }
-  >
-    <div className="space-y-5">{children}</div>
-  </Suspense>
-);
-
 interface MoneyPlanPageProps {
   currency: Currency;
   userTimezone: string;
@@ -79,7 +71,7 @@ interface MoneyPlanPageProps {
   onNotify: (tone: 'amber' | 'rose' | 'emerald', message: string) => void;
 }
 
-export const MoneyPlanPage: React.FC<MoneyPlanPageProps> = ({
+export const MoneyPlanPage = ({
   currency,
   userTimezone,
   weeklySchedule,
@@ -90,7 +82,7 @@ export const MoneyPlanPage: React.FC<MoneyPlanPageProps> = ({
   onGoToUsPortfolio,
   onOpenScheduleSettings,
   onNotify,
-}) => {
+}: MoneyPlanPageProps) => {
   const {
     data,
     isLoading,
@@ -173,7 +165,7 @@ export const MoneyPlanPage: React.FC<MoneyPlanPageProps> = ({
           }))}
           value={statusTab}
           onChange={setStatusTab}
-          className="grid grid-cols-3 rounded-2xl border border-slate-800/90 bg-slate-900/90 p-1.5 text-xs font-bold"
+          className="grid grid-cols-3 card p-1.5 text-xs font-bold"
           buttonClassName="inline-flex items-center justify-center gap-1.5 rounded-xl py-2 px-2 transition"
           activeClassName="bg-slate-800 text-white shadow"
           inactiveClassName="text-slate-400 hover:text-slate-200"
@@ -224,7 +216,7 @@ export const MoneyPlanPage: React.FC<MoneyPlanPageProps> = ({
                           );
                         }
                       }}
-                      className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 t11 font-bold text-slate-200 hover:bg-slate-700 disabled:opacity-50 transition"
+                      className="iflex-sm rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 t11 font-bold text-slate-200 hover:bg-slate-700 disabled:opacity-50 transition"
                     >
                       <RotateCcw className="h-3 w-3" />
                       <span>Undo Last</span>
@@ -351,7 +343,7 @@ export const MoneyPlanPage: React.FC<MoneyPlanPageProps> = ({
         )}
 
         {statusTab === 'roadmap' && (
-          <TabSuspense label="Loading Roadmap & Simulator...">
+          <div className="space-y-5">
             <LifePhasesCard
               data={data}
               currency={currency}
@@ -362,11 +354,11 @@ export const MoneyPlanPage: React.FC<MoneyPlanPageProps> = ({
               }}
             />
             <TrajectorySimulatorCard data={data} currency={currency} />
-          </TabSuspense>
+          </div>
         )}
 
         {statusTab === 'tax_dca' && (
-          <TabSuspense label="Loading Tax & DCA Optimizer...">
+          <div className="space-y-5">
             <AllocationDcaCard data={data} currency={currency} onOpenSetup={() => setSetupOpen(true)} />
             <ThaiTaxPvdCard
               data={data}
@@ -375,7 +367,7 @@ export const MoneyPlanPage: React.FC<MoneyPlanPageProps> = ({
                 openWealthTxModal({ bucket: 'thai_retirement', assetType, eventType: 'BUY' })
               }
             />
-          </TabSuspense>
+          </div>
         )}
       </div>
 
@@ -407,50 +399,48 @@ export const MoneyPlanPage: React.FC<MoneyPlanPageProps> = ({
         />
       </div>
 
-      <Suspense fallback={null}>
-        {wealthTxOpen && (
-          <WealthTransactionModal
-            open={wealthTxOpen}
-            accounts={data.accounts}
-            preset={wealthTxPreset}
-            isSaving={isSaving}
-            onClose={() => setWealthTxOpen(false)}
-            onCreateAccount={async (payload) => {
-              await createAccount(payload);
-              onNotify('emerald', `Added "${payload.name}" and logged opening transaction.`);
-            }}
-            onSubmitTransaction={async (payload) => {
-              const res = await addWealthTransaction(payload);
-              onNotify('emerald', `Logged ${res.transaction.event_type} on "${res.transaction.account_name}".`);
-            }}
-          />
-        )}
-        {checkInOpen && (
-          <MonthlyCheckInModal
-            open={checkInOpen}
-            data={data}
-            currency={currency}
-            isSaving={isSaving}
-            onClose={() => setCheckInOpen(false)}
-            onSubmitCheckIn={async (accounts, snapshotDate) => {
-              await submitCheckIn(accounts, snapshotDate);
-              onNotify('emerald', 'Monthly Check-In saved & valuation audit recorded.');
-            }}
-          />
-        )}
-        {setupOpen && (
-          <MoneyPlanSetupDrawer
-            open={setupOpen}
-            profile={data.profile}
-            isSaving={isSaving}
-            onClose={() => setSetupOpen(false)}
-            onSaveProfile={async (payload) => {
-              await saveProfile(payload);
-              onNotify('emerald', 'Money Plan settings updated.');
-            }}
-          />
-        )}
-      </Suspense>
+      {wealthTxOpen && (
+        <WealthTransactionModal
+          open={wealthTxOpen}
+          accounts={data.accounts}
+          preset={wealthTxPreset}
+          isSaving={isSaving}
+          onClose={() => setWealthTxOpen(false)}
+          onCreateAccount={async (payload) => {
+            await createAccount(payload);
+            onNotify('emerald', `Added "${payload.name}" and logged opening transaction.`);
+          }}
+          onSubmitTransaction={async (payload) => {
+            const res = await addWealthTransaction(payload);
+            onNotify('emerald', `Logged ${res.transaction.event_type} on "${res.transaction.account_name}".`);
+          }}
+        />
+      )}
+      {checkInOpen && (
+        <MonthlyCheckInModal
+          open={checkInOpen}
+          data={data}
+          currency={currency}
+          isSaving={isSaving}
+          onClose={() => setCheckInOpen(false)}
+          onSubmitCheckIn={async (accounts, snapshotDate) => {
+            await submitCheckIn(accounts, snapshotDate);
+            onNotify('emerald', 'Monthly Check-In saved & valuation audit recorded.');
+          }}
+        />
+      )}
+      {setupOpen && (
+        <MoneyPlanSetupDrawer
+          open={setupOpen}
+          profile={data.profile}
+          isSaving={isSaving}
+          onClose={() => setSetupOpen(false)}
+          onSaveProfile={async (payload) => {
+            await saveProfile(payload);
+            onNotify('emerald', 'Money Plan settings updated.');
+          }}
+        />
+      )}
     </div>
   );
 };

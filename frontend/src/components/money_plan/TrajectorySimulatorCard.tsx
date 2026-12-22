@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from 'react';
+import type { FunctionComponent } from 'preact';
+import { useMemo, useState } from 'preact/hooks';
 import { ChevronDown, ChevronUp, LineChart, RotateCcw, Sparkles } from '../icons';
 import {
   Currency,
@@ -83,7 +84,7 @@ function simulateClientPath(cfg: SimConfig, rateShiftPct: number): number[] {
   return totals;
 }
 
-export const TrajectorySimulatorCard: React.FC<{ data: MoneyPlanDashboard; currency: Currency }> = React.memo(
+export const TrajectorySimulatorCard: FunctionComponent<{ data: MoneyPlanDashboard; currency: Currency }> = 
   ({ data, currency }) => {
     const fxRate = data.fx.rate || 34.5;
     const { profile, trajectory, cashflow } = data;
@@ -303,7 +304,7 @@ export const TrajectorySimulatorCard: React.FC<{ data: MoneyPlanDashboard; curre
                   setExtraMonthlyDcaThb(0);
                   setExtraBonusThb(0);
                 }}
-                className="inline-flex items-center gap-1 rounded-xl border border-slate-700 bg-slate-800 px-2.5 py-1.5 t11 font-bold text-slate-200 hover:bg-slate-700"
+                className="iflex-sm rounded-xl border border-slate-700 bg-slate-800 px-2.5 py-1.5 t11 font-bold text-slate-200 hover:bg-slate-700"
               >
                 <RotateCcw className="h-3 w-3" />
                 <span>Reset What-If</span>
@@ -349,31 +350,31 @@ export const TrajectorySimulatorCard: React.FC<{ data: MoneyPlanDashboard; curre
               const y = yFor(val);
               return (
                 <g key={frac}>
-                  <line x1={PAD.left} y1={y} x2={W - PAD.right} y2={y} stroke="#1e293b" strokeDasharray="3 3" />
-                  <text x={PAD.left - 8} y={y + 3.5} textAnchor="end" className="fill-slate-500 t10 font-mono">
+                  <line x1={PAD.left} y1={y} x2={W - PAD.right} y2={y} stroke="#1e293b" stroke-dasharray="3 3" />
+                  <text x={PAD.left - 8} y={y + 3.5} text-anchor="end" className="fill-slate-500 t10 font-mono">
                     {formatCompactThbMoney(val, currency, fxRate)}
                   </text>
                 </g>
               );
             })}
             <polygon points={conePolygon} fill="rgba(56, 189, 248, 0.10)" />
-            <line x1={PAD.left} y1={targetY} x2={W - PAD.right} y2={targetY} stroke="#f59e0b" strokeWidth="1.5" strokeDasharray="6 4" />
-            <text x={W - PAD.right - 4} y={Math.max(14, targetY - 5)} textAnchor="end" className="fill-amber-400 t10 font-bold font-mono">
+            <line x1={PAD.left} y1={targetY} x2={W - PAD.right} y2={targetY} stroke="#f59e0b" stroke-width="1.5" stroke-dasharray="6 4" />
+            <text x={W - PAD.right - 4} y={Math.max(14, targetY - 5)} text-anchor="end" className="fill-amber-400 t10 font-bold font-mono">
               GOAL {formatCompactThbMoney(targetVal, currency, fxRate)}
             </text>
-            <path d={bearPath} fill="none" stroke="#fbbf24" strokeOpacity="0.6" strokeWidth="1.5" />
-            <path d={bullPath} fill="none" stroke="#38bdf8" strokeOpacity="0.7" strokeWidth="1.5" />
-            <path d={basePath} fill="none" stroke="#10b981" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round" />
+            <path d={bearPath} fill="none" stroke="#fbbf24" stroke-opacity="0.6" stroke-width="1.5" />
+            <path d={bullPath} fill="none" stroke="#38bdf8" stroke-opacity="0.7" stroke-width="1.5" />
+            <path d={basePath} fill="none" stroke="#10b981" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" />
             {simPoints.map((pt, idx) => {
               const x = xFor(idx);
               const showLabel = idx === 0 || idx === simPoints.length - 1 || idx % Math.max(1, Math.ceil(simPoints.length / 6)) === 0;
               const isHovered = hoverIdx === idx;
               return (
                 <g key={pt.age}>
-                  {isHovered && <line x1={x} y1={PAD.top} x2={x} y2={H - PAD.bottom} stroke="#64748b" strokeDasharray="3 3" />}
-                  <circle cx={x} cy={yFor(pt.base)} r={isHovered ? 5 : 2.5} className={isHovered ? 'fill-emerald-300 stroke-slate-950' : 'fill-emerald-400'} strokeWidth={isHovered ? 2 : 0} />
+                  {isHovered && <line x1={x} y1={PAD.top} x2={x} y2={H - PAD.bottom} stroke="#64748b" stroke-dasharray="3 3" />}
+                  <circle cx={x} cy={yFor(pt.base)} r={isHovered ? 5 : 2.5} className={isHovered ? 'fill-emerald-300 stroke-slate-950' : 'fill-emerald-400'} stroke-width={isHovered ? 2 : 0} />
                   {showLabel && (
-                    <text x={x} y={H - 8} textAnchor="middle" className="fill-slate-400 t10 font-mono">
+                    <text x={x} y={H - 8} text-anchor="middle" className="fill-slate-400 t10 font-mono">
                       Age {pt.age}
                     </text>
                   )}
@@ -384,7 +385,7 @@ export const TrajectorySimulatorCard: React.FC<{ data: MoneyPlanDashboard; curre
           </svg>
         </div>
 
-        <div className="mt-3.5 box bg-slate-950/75 p-3.5 text-xs space-y-2">
+        <div className="mt-3.5 box bg-slate-950/70 p-3.5 text-xs space-y-2">
           <div className="row-bw">
             <span className="text-slate-300">
               <strong className="text-white">Passive Lifestyle Check (4% Safe Yield):</strong> Your Age-{profile.target_age} Base nest egg pays{' '}
@@ -403,9 +404,9 @@ export const TrajectorySimulatorCard: React.FC<{ data: MoneyPlanDashboard; curre
           </div>
 
           {finalPoint.base < targetVal && (
-            <div className="grid grid-cols-1 gap-2 border-t border-slate-800/80 pt-2.5 sm:grid-cols-3 t11">
+            <div className="grid grid-cols-1 gap-2 border-t border-slate-800 pt-2.5 sm:grid-cols-3 t11">
               {gapLevers.map((l) => (
-                <div key={l.title} className="rounded-lg border border-slate-800/90 bg-slate-900/60 px-2.5 py-2">
+                <div key={l.title} className="rounded-lg border border-slate-800 bg-slate-900/75 px-2.5 py-2">
                   <div className={`font-bold ${l.cls}`}>{l.title}</div>
                   <div className="mt-0.5 text-slate-300">{l.body}</div>
                 </div>
@@ -414,8 +415,8 @@ export const TrajectorySimulatorCard: React.FC<{ data: MoneyPlanDashboard; curre
           )}
         </div>
 
-        <div className="mt-4 rounded-xl border border-slate-800/80 bg-slate-950/60 p-3.5">
-          <div className="flex items-center gap-1.5 t11 font-bold kicker">
+        <div className="mt-4 subcard p-3.5">
+          <div className="row-sm t11 font-bold kicker">
             <Sparkles className="ico-sm text-emerald-400" />
             <span>Interactive What-If Sandbox (does not overwrite saved plan)</span>
           </div>
@@ -432,7 +433,7 @@ export const TrajectorySimulatorCard: React.FC<{ data: MoneyPlanDashboard; curre
                   max={s.max}
                   step={s.step}
                   value={s.value}
-                  onChange={(e) => s.onChange(Number(e.target.value))}
+                  onInput={(e) => s.onChange(Number(e.currentTarget.value))}
                   className={`mt-1.5 w-full ${s.accentCls}`}
                 />
               </div>
@@ -453,7 +454,7 @@ export const TrajectorySimulatorCard: React.FC<{ data: MoneyPlanDashboard; curre
           {showMilestones && (
             <div className="mt-2.5 overflow-x-auto box">
               <table className="w-full text-left text-xs">
-                <thead className="bg-slate-950/90 t10 uppercase text-slate-400">
+                <thead className="bg-slate-950/80 t10 uppercase text-slate-400">
                   <tr>
                     <th className="px-3 py-2">Age / Year</th>
                     <th className="px-3 py-2 text-right">Target Checkpoint</th>
@@ -461,9 +462,9 @@ export const TrajectorySimulatorCard: React.FC<{ data: MoneyPlanDashboard; curre
                     <th className="px-3 py-2 text-right">Bear / Bull Range</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-800/70 bg-slate-950/40 font-mono">
+                <tbody className="divide-y divide-slate-800/70 bg-slate-950/70 font-mono">
                   {simPoints.slice(1).map((pt) => (
-                    <tr key={pt.age} className="hover:bg-slate-900/60">
+                    <tr key={pt.age} className="hover:bg-slate-900/75">
                       <td className="px-3 py-2 text-slate-200">
                         Age {pt.age} <span className="text-slate-500">({pt.calendarYear})</span>
                       </td>
@@ -482,4 +483,4 @@ export const TrajectorySimulatorCard: React.FC<{ data: MoneyPlanDashboard; curre
       </section>
     );
   }
-);
+;

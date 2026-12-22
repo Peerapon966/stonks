@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import type { FunctionComponent } from 'preact';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import {
   AlertTriangle,
   ArrowDownToLine,
@@ -37,9 +38,9 @@ interface TransactionFormProps {
   onSuccess: () => Promise<void>;
 }
 
-const LBL = 'block text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-1.5';
+const LBL = 'block t11 font-semibold uppercase tracking-wider text-slate-400 mb-1.5';
 const INPUT_BASE =
-  'h-10 w-full rounded-xl border border-slate-700/90 bg-slate-900 px-3 text-xs sm:text-sm text-white placeholder-slate-500 focus:outline-none';
+  'h-10 w-full rounded-xl border border-slate-700 bg-slate-900 px-3 text-xs sm:text-sm text-white placeholder-slate-500 focus:outline-none';
 
 const CASH_EVENTS = [
   {
@@ -65,7 +66,7 @@ const CASH_EVENTS = [
   },
 ] as const;
 
-const NumericInput: React.FC<{
+const NumericInput: FunctionComponent<{
   value: string;
   onChange: (value: string) => void;
   placeholder: string;
@@ -89,7 +90,7 @@ const NumericInput: React.FC<{
       required={required}
       value={value}
       onWheel={(e) => e.currentTarget.blur()}
-      onChange={(e) => onChange(e.target.value)}
+      onInput={(e) => onChange(e.currentTarget.value)}
       placeholder={placeholder}
       className={`h-10 w-full rounded-xl border bg-slate-900 ${
         prefix ? 'pl-7 pr-3' : 'px-3'
@@ -97,20 +98,20 @@ const NumericInput: React.FC<{
         invalid
           ? 'border-rose-500/80 focus:border-rose-400'
           : accent === 'sky'
-          ? 'border-slate-700/90 focus:border-sky-500'
-          : 'border-slate-700/90 focus:border-emerald-500'
+          ? 'border-slate-700 focus:border-sky-500'
+          : 'border-slate-700 focus:border-emerald-500'
       }`}
     />
   </div>
 );
 
-export const TransactionForm: React.FC<TransactionFormProps> = ({
+export const TransactionForm = ({
   currency,
   fxRate,
   holdings = [],
   preset = null,
   onSuccess,
-}) => {
+}: TransactionFormProps) => {
   const [formMode, setFormMode] = useState<'stock' | 'cash'>(preset?.mode || 'stock');
   const [stockSide, setStockSide] = useState<'BUY' | 'SELL'>(
     preset?.side === 'SELL' ? 'SELL' : 'BUY'
@@ -290,7 +291,7 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({
     }
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handleSubmit = async (e: Event) => {
     e.preventDefault();
     const payload = isValid ? buildPayload(true) : null;
     if (!payload) return;
@@ -414,7 +415,7 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({
                 <input
                   type="text"
                   value={f.ticker}
-                  onChange={(e) => patch({ ticker: e.target.value.toUpperCase() })}
+                  onInput={(e) => patch({ ticker: e.currentTarget.value.toUpperCase() })}
                   placeholder="e.g. VOO"
                   maxLength={15}
                   className={`${INPUT_BASE} font-mono font-bold uppercase placeholder:font-normal placeholder:normal-case focus:border-sky-500`}
@@ -427,7 +428,7 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({
               <input
                 type="text"
                 value={f.notes}
-                onChange={(e) => patch({ notes: e.target.value })}
+                onInput={(e) => patch({ notes: e.currentTarget.value })}
                 placeholder={activeCashMeta.notePlaceholder}
                 className={`${INPUT_BASE} focus:border-sky-500`}
               />
@@ -443,7 +444,7 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-12 sm:items-end">
             <div className="sm:col-span-5">
               <label className={LBL}>Action</label>
-              <div className="flex h-10 items-center rounded-xl border border-slate-700/90 bg-slate-900 p-1">
+              <div className="flex h-10 items-center rounded-xl border border-slate-700 bg-slate-900 p-1">
                 {(['BUY', 'SELL'] as const).map((side) => (
                   <button
                     key={side}
@@ -486,8 +487,8 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({
                     disabled={ownedHoldings.length === 0}
                     value={f.ticker}
                     onFocus={() => setShowSellList(true)}
-                    onChange={(e) => {
-                      patch({ ticker: e.target.value.toUpperCase() });
+                    onInput={(e) => {
+                      patch({ ticker: e.currentTarget.value.toUpperCase() });
                       setShowSellList(true);
                     }}
                     placeholder={
@@ -587,7 +588,7 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({
                     type="button"
                     onClick={() => patch({ price: matchedHolding.current_price_usd.toFixed(2) })}
                     title="Click to fill current market price"
-                    className="whitespace-nowrap rounded bg-slate-800/90 border border-slate-700/80 px-1.5 py-0.5 font-mono t10 text-slate-300 hover:border-emerald-500/50 hover:text-emerald-300 transition"
+                    className="whitespace-nowrap rounded bg-slate-800/80 border border-slate-700 px-1.5 py-0.5 font-mono t10 text-slate-300 hover:border-emerald-500/50 hover:text-emerald-300 transition"
                   >
                     Now ${matchedHolding.current_price_usd.toFixed(2)}
                   </button>
@@ -652,7 +653,7 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({
               <input
                 type="text"
                 value={f.notes}
-                onChange={(e) => patch({ notes: e.target.value })}
+                onInput={(e) => patch({ notes: e.currentTarget.value })}
                 placeholder={
                   stockSide === 'SELL'
                     ? 'e.g. Hit profit target, trimmed before earnings, cut stop-loss'
@@ -717,7 +718,7 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({
           </div>
 
           {txPreview.is_cash_negative && (
-            <div className="flex items-center gap-1.5 t11 font-medium text-amber-200 pt-0.5">
+            <div className="row-sm t11 font-medium text-amber-200 pt-0.5">
               <AlertTriangle className="ico-sm text-amber-400 shrink-0" />
               <span>
                 Cash will become negative ({formatMoney(txPreview.new_cash_usd, currency, fxRate)}).
@@ -736,7 +737,7 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({
       )}
 
       {txFeedback && (
-        <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-2.5 text-xs text-emerald-300 flex items-center gap-1.5">
+        <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-2.5 text-xs text-emerald-300 row-sm">
           <Check className="h-4 w-4 shrink-0" />
           <span>{txFeedback}</span>
         </div>

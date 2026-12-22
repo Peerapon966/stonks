@@ -1,4 +1,3 @@
-import React from 'react';
 import { Calculator } from './icons';
 import { Currency, HoldingItem, TransactionModalPreset, TransactionRecord } from '../api';
 import { LedgerHistoryList } from './LedgerHistoryList';
@@ -20,7 +19,7 @@ interface TransactionModalProps {
   onError?: (msg: string) => void;
 }
 
-export const TransactionModal: React.FC<TransactionModalProps> = ({
+export const TransactionModal = ({
   isOpen,
   isLineQuickMode = false,
   preset = null,
@@ -33,7 +32,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
   onClose,
   onPortfolioChanged,
   onError,
-}) => (
+}: TransactionModalProps) => (
   <ModalShell
     open={isOpen}
     onClose={onClose}

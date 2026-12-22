@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import type { FunctionComponent } from 'preact';
+import { useEffect, useMemo, useState } from 'preact/hooks';
 import { Moon, Sun, Sunrise, Sunset } from './icons';
 import { UsMarketSessionState, UsMarketStatus } from '../api';
 
@@ -23,14 +24,14 @@ function formatDuration(diffMs: number): string | null {
   return days > 0 ? `${days}d ${hours}h` : hours > 0 ? `${hours}h ${mins}m` : `${mins}m`;
 }
 
-const STATE_META: Record<UsMarketSessionState, { icon: React.FC<{ className?: string }>; className: string }> = {
+const STATE_META: Record<UsMarketSessionState, { icon: FunctionComponent<{ className?: string }>; className: string }> = {
   open: { icon: Sun, className: 'text-emerald-400 drop-shadow-[0_0_6px_rgba(52,211,153,0.45)]' },
   pre_market: { icon: Sunrise, className: 'text-amber-400' },
   after_hours: { icon: Sunset, className: 'text-sky-400' },
   closed: { icon: Moon, className: 'text-slate-500' },
 };
 
-export const MarketStatusBadge: React.FC<{ marketStatus?: UsMarketStatus | null }> = React.memo(
+export const MarketStatusBadge: FunctionComponent<{ marketStatus?: UsMarketStatus | null }> = 
   ({ marketStatus }) => {
     const [now, setNow] = useState(() => new Date());
 
@@ -98,4 +99,4 @@ export const MarketStatusBadge: React.FC<{ marketStatus?: UsMarketStatus | null 
       </span>
     );
   }
-);
+;

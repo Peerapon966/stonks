@@ -1,18 +1,18 @@
-import React from 'react';
+import type { JSX } from 'preact';
 import { ChevronDown } from './icons';
 
-interface StyledSelectProps extends React.SelectHTMLAttributes<HTMLSelectElement> {
+interface StyledSelectProps extends JSX.SelectHTMLAttributes<HTMLSelectElement> {
   wrapperClassName?: string;
   chevronClassName?: string;
 }
 
-export const StyledSelect: React.FC<StyledSelectProps> = ({
+export const StyledSelect = ({
   wrapperClassName = 'relative',
-  chevronClassName = 'right-2.5 h-3.5 w-3.5 text-slate-400',
+  chevronClassName = 'right-2.5 ico-sm text-slate-400',
   className = '',
   children,
   ...props
-}) => (
+}: StyledSelectProps) => (
   <div className={wrapperClassName}>
     <select {...props} className={`appearance-none ${className}`}>
       {children}

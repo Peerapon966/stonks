@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import { useMemo, useState } from 'preact/hooks';
 import { CalendarCheck2, CheckCircle2 } from '../icons';
 import {
   Currency,
@@ -23,14 +23,14 @@ interface MonthlyCheckInModalProps {
   ) => Promise<unknown>;
 }
 
-export const MonthlyCheckInModal: React.FC<MonthlyCheckInModalProps> = ({
+export const MonthlyCheckInModal = ({
   open,
   data,
   currency,
   isSaving,
   onClose,
   onSubmitCheckIn,
-}) => {
+}: MonthlyCheckInModalProps) => {
   const fxRate = data.fx.rate || 34.5;
   const [drafts, setDrafts] = useState<Record<number, string>>(() =>
     Object.fromEntries(data.accounts.map((acc) => [acc.id, String(acc.balance)]))
@@ -48,7 +48,7 @@ export const MonthlyCheckInModal: React.FC<MonthlyCheckInModalProps> = ({
     return { newTotalThb, deltaThb: newTotalThb - data.summary.total_net_worth_thb };
   }, [data.accounts, data.summary.total_net_worth_thb, data.summary.us_portfolio_thb, drafts, fxRate]);
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handleSubmit = async (e: Event) => {
     e.preventDefault();
     const updates: MonthlyCheckInAccountInput[] = [];
     for (const acc of data.accounts) {
@@ -117,7 +117,7 @@ export const MonthlyCheckInModal: React.FC<MonthlyCheckInModalProps> = ({
                     step="any"
                     min="0"
                     value={drafts[acc.id] ?? ''}
-                    onChange={(e) => setDrafts((prev) => ({ ...prev, [acc.id]: e.target.value }))}
+                    onInput={(e) => setDrafts((prev) => ({ ...prev, [acc.id]: e.currentTarget.value }))}
                     className="w-36 btn-dark px-2.5 py-1.5 text-right font-mono text-sm font-bold text-white focus:border-emerald-500 focus:outline-none"
                   />
                 </div>

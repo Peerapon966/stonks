@@ -1,4 +1,3 @@
-import React from 'react';
 import {
   AlertTriangle,
   CalendarCheck2,
@@ -26,14 +25,14 @@ const RUNWAY_TONES: Record<string, string> = {
   building: 'border-amber-500/35 bg-amber-500/10 text-amber-300',
 };
 
-export const NorthStarHeroCard: React.FC<NorthStarHeroCardProps> = ({
+export const NorthStarHeroCard = ({
   data,
   currency,
   isRefreshing,
   onRefresh,
   onOpenCheckIn,
   onOpenSetup,
-}) => {
+}: NorthStarHeroCardProps) => {
   const { summary, profile, cashflow, trajectory, milestones = [], trading_profile, fx } = data;
   const fxRate = fx.rate || 34.5;
   const progressClamped = Math.min(100, Math.max(0, summary.goal_progress_pct));
@@ -52,7 +51,7 @@ export const NorthStarHeroCard: React.FC<NorthStarHeroCardProps> = ({
       right: <span className="font-mono text-sky-300">{summary.liquid_pct}% Liquid</span>,
       value: formatCompactThbMoney(summary.liquid_net_worth_thb, currency, fxRate),
       sub: (
-        <span className="flex items-center gap-1.5">
+        <span className="row-sm">
           <Lock className="h-3 w-3 text-violet-400" />
           <span>
             Retirement-locked:{' '}
@@ -144,7 +143,7 @@ export const NorthStarHeroCard: React.FC<NorthStarHeroCardProps> = ({
   ];
 
   return (
-    <section className="rounded-2xl border border-slate-800/90 bg-gradient-to-br from-slate-900 via-slate-900/95 to-slate-950 p-5 sm:p-6 shadow-xl">
+    <section className="rounded-2xl border border-slate-800 bg-gradient-to-br from-slate-900 via-slate-900/95 to-slate-950 p-5 sm:p-6 shadow-xl">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <div className="row text-xs font-bold uppercase tracking-wider text-emerald-400">
@@ -178,7 +177,7 @@ export const NorthStarHeroCard: React.FC<NorthStarHeroCardProps> = ({
           <button
             type="button"
             onClick={onOpenSetup}
-            className="iflex rounded-xl border border-slate-700 bg-slate-800/90 px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800 transition"
+            className="iflex rounded-xl border border-slate-700 bg-slate-800/80 px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800 transition"
           >
             <SlidersHorizontal className="ico-sm" />
             <span>Edit Plan</span>
@@ -264,7 +263,7 @@ export const NorthStarHeroCard: React.FC<NorthStarHeroCardProps> = ({
           </div>
         </div>
 
-        <div className="mt-2 h-3 w-full overflow-hidden rounded-full bg-slate-800/90 p-0.5">
+        <div className="mt-2 h-3 w-full overflow-hidden rounded-full bg-slate-800/80 p-0.5">
           <div
             className="h-full rounded-full bg-gradient-to-r from-emerald-500 via-teal-400 to-sky-400 transition-all duration-500"
             style={{ width: `${Math.max(2, progressClamped)}%` }}
@@ -274,7 +273,7 @@ export const NorthStarHeroCard: React.FC<NorthStarHeroCardProps> = ({
 
       <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
         {guardrails.map((g) => (
-          <div key={g.key} className="rounded-xl border border-slate-800/90 bg-slate-950/60 p-3.5">
+          <div key={g.key} className="subcard p-3.5">
             <div className="flex items-center justify-between t11 font-semibold text-slate-400">
               {g.left}
               {g.right}

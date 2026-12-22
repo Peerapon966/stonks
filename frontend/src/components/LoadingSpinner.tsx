@@ -1,4 +1,3 @@
-import React from 'react';
 
 interface LoadingSpinnerProps {
   label?: string;
@@ -8,13 +7,13 @@ interface LoadingSpinnerProps {
   className?: string;
 }
 
-export const LoadingSpinner: React.FC<LoadingSpinnerProps> = ({
+export const LoadingSpinner = ({
   label,
   sublabel,
   size = 'md',
   inline = false,
   className = '',
-}) => {
+}: LoadingSpinnerProps) => {
   const ringSizes = {
     sm: 'h-4 w-4 border-2',
     md: 'h-7 w-7 border-[2.5px]',
@@ -29,7 +28,7 @@ export const LoadingSpinner: React.FC<LoadingSpinnerProps> = ({
         className={`inline-flex items-center gap-2 text-xs text-slate-300 ${className}`}
       >
         <span
-          className={`shrink-0 rounded-full border-slate-700/80 border-t-emerald-400 border-r-emerald-400/50 animate-spin ${ringSizes[size]}`}
+          className={`shrink-0 rounded-full border-slate-700 border-t-emerald-400 border-r-emerald-400/50 animate-spin ${ringSizes[size]}`}
         />
         {label && <span>{label}</span>}
       </span>
@@ -43,7 +42,7 @@ export const LoadingSpinner: React.FC<LoadingSpinnerProps> = ({
       className={`flex flex-col items-center justify-center gap-2.5 text-center ${className}`}
     >
       <div
-        className={`rounded-full border-slate-700/80 border-t-emerald-400 border-r-emerald-400/50 animate-spin ${ringSizes[size]}`}
+        className={`rounded-full border-slate-700 border-t-emerald-400 border-r-emerald-400/50 animate-spin ${ringSizes[size]}`}
       />
       {label && <p className="text-xs font-medium text-slate-300">{label}</p>}
       {sublabel && <p className="t11 text-slate-500">{sublabel}</p>}

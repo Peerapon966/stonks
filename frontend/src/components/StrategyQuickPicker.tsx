@@ -1,14 +1,15 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
+import { render } from 'preact';
+import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import { Check, ChevronDown, Loader2 } from './icons';
+import { api } from '../api';
 import {
-  api,
   HoldingItem,
   isValidStrategyTag,
   STRATEGY_TAG_LIST,
   STRATEGY_TAG_META,
   StrategyTag,
-} from '../api';
+} from '../types';
+import { useDismiss } from '../hooks/useCommon';
 
 interface StrategyQuickPickerProps {
   holding: HoldingItem;
@@ -20,20 +21,24 @@ interface StrategyQuickPickerProps {
 const MENU_WIDTH = 188;
 const MENU_ESTIMATED_HEIGHT = 152;
 
-export const StrategyQuickPicker: React.FC<StrategyQuickPickerProps> = ({
+export const StrategyQuickPicker = ({
   holding,
   compact = false,
   onUpdated,
   onError,
-}) => {
+}: StrategyQuickPickerProps) => {
   const [isOpen, setIsOpen] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [coords, setCoords] = useState({ top: 0, left: 0 });
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const portalHostRef = useRef<HTMLDivElement | null>(null);
 
   const currentTag = isValidStrategyTag(holding.strategy_tag) ? holding.strategy_tag : null;
   const currentMeta = currentTag ? STRATEGY_TAG_META[currentTag] : null;
+  const close = useCallback(() => setIsOpen(false), []);
+
+  useDismiss(isOpen, close, [triggerRef, menuRef], { escape: true, outside: true, scroll: true });
 
   const updateCoords = useCallback(() => {
     const rect = triggerRef.current?.getBoundingClientRect();
@@ -46,29 +51,7 @@ export const StrategyQuickPicker: React.FC<StrategyQuickPickerProps> = ({
     });
   }, []);
 
-  useEffect(() => {
-    if (!isOpen) return;
-    const close = () => setIsOpen(false);
-    const onMouseDown = (e: MouseEvent) => {
-      const t = e.target as Node;
-      if (!triggerRef.current?.contains(t) && !menuRef.current?.contains(t)) close();
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') close();
-    };
-    document.addEventListener('mousedown', onMouseDown);
-    document.addEventListener('keydown', onKeyDown);
-    window.addEventListener('scroll', close, true);
-    window.addEventListener('resize', close);
-    return () => {
-      document.removeEventListener('mousedown', onMouseDown);
-      document.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('scroll', close, true);
-      window.removeEventListener('resize', close);
-    };
-  }, [isOpen]);
-
-  const handleSelectTag = async (nextTag: StrategyTag) => {
+  const handleSelectTag = useCallback(async (nextTag: StrategyTag) => {
     setIsOpen(false);
     if (nextTag === currentTag) return;
     setIsSaving(true);
@@ -87,96 +70,102 @@ export const StrategyQuickPicker: React.FC<StrategyQuickPickerProps> = ({
     } finally {
       setIsSaving(false);
     }
-  };
+  }, [currentTag, holding, onUpdated, onError]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const host = document.createElement('div');
+    portalHostRef.current = host;
+    document.body.appendChild(host);
+    render(
+      <div
+        ref={menuRef}
+        role="listbox"
+        aria-label={`Switch ${holding.ticker} strategy`}
+        style={{ position: 'fixed', top: `${coords.top}px`, left: `${coords.left}px`, width: `${MENU_WIDTH}px` }}
+        className="z-50 rounded-xl border border-slate-700 bg-slate-900/90 p-1.5 shadow-2xl backdrop-blur-md"
+      >
+        <div className="px-2 py-1 t10 font-bold kicker">{holding.ticker} Strategy</div>
+        <div className="space-y-0.5">
+          {STRATEGY_TAG_LIST.map((tagId) => {
+            const meta = STRATEGY_TAG_META[tagId];
+            const selected = currentTag === tagId;
+            return (
+              <button
+                key={tagId}
+                type="button"
+                role="option"
+                aria-selected={selected}
+                onClick={() => handleSelectTag(tagId)}
+                className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition ${
+                  selected
+                    ? 'bg-slate-800/80 text-white font-semibold'
+                    : 'text-slate-300 hover:bg-slate-800/60 hover:text-white'
+                }`}
+              >
+                <div className="row min-w-0">
+                  <span className={`h-2 w-2 rounded-full shrink-0 ${meta.dotClass}`} />
+                  <div className="leading-tight">
+                    <div className={selected ? meta.textClass : ''}>{meta.label}</div>
+                    <div className="t10 font-normal text-slate-500">{meta.horizon}</div>
+                  </div>
+                </div>
+                {selected && <Check className="ico-sm shrink-0 text-emerald-400" />}
+              </button>
+            );
+          })}
+        </div>
+      </div>,
+      host
+    );
+    return () => {
+      render(null, host);
+      host.remove();
+      portalHostRef.current = null;
+    };
+  }, [isOpen, coords, currentTag, holding.ticker, handleSelectTag]);
 
   return (
-    <>
-      <button
-        ref={triggerRef}
-        type="button"
-        disabled={isSaving}
-        onClick={(e) => {
-          e.stopPropagation();
-          if (isSaving) return;
-          if (!isOpen) updateCoords();
-          setIsOpen((v) => !v);
-        }}
-        title={
-          currentMeta
-            ? `${currentMeta.label} (${currentMeta.horizon}) — click to switch strategy`
-            : 'Click to assign strategy bucket'
-        }
-        aria-haspopup="listbox"
-        aria-expanded={isOpen}
-        className={
-          compact
-            ? `group inline-flex items-center gap-1 rounded px-1 -ml-1 py-0.5 text-[11px] font-medium transition hover:bg-slate-800/90 ${
-                currentMeta ? currentMeta.textClass : 'text-rose-400'
-              }`
-            : `group inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-xs font-medium transition ${
-                currentMeta
-                  ? `${currentMeta.badgeClass} hover:brightness-110`
-                  : 'border-rose-500/40 bg-rose-500/10 text-rose-300 hover:bg-rose-500/20'
-              }`
-        }
-      >
-        {isSaving ? (
-          <Loader2 className="h-3 w-3 animate-spin shrink-0" />
-        ) : !compact ? (
-          <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${currentMeta ? currentMeta.dotClass : 'bg-rose-400'}`} />
-        ) : null}
-        <span>{currentMeta ? currentMeta.label : 'Required'}</span>
-        <ChevronDown
-          className={`h-3 w-3 shrink-0 transition-transform ${
-            compact ? 'opacity-60' : 'opacity-70'
-          } group-hover:opacity-100 ${isOpen ? 'rotate-180 opacity-100' : ''}`}
-        />
-      </button>
-
-      {isOpen &&
-        createPortal(
-          <div
-            ref={menuRef}
-            role="listbox"
-            aria-label={`Switch ${holding.ticker} strategy`}
-            style={{ position: 'fixed', top: `${coords.top}px`, left: `${coords.left}px`, width: `${MENU_WIDTH}px` }}
-            className="z-50 rounded-xl border border-slate-700/90 bg-slate-900/98 p-1.5 shadow-2xl backdrop-blur-md"
-          >
-            <div className="px-2 py-1 t10 font-bold kicker">
-              {holding.ticker} Strategy
-            </div>
-            <div className="space-y-0.5">
-              {STRATEGY_TAG_LIST.map((tagId) => {
-                const meta = STRATEGY_TAG_META[tagId];
-                const selected = currentTag === tagId;
-                return (
-                  <button
-                    key={tagId}
-                    type="button"
-                    role="option"
-                    aria-selected={selected}
-                    onClick={() => handleSelectTag(tagId)}
-                    className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition ${
-                      selected
-                        ? 'bg-slate-800/90 text-white font-semibold'
-                        : 'text-slate-300 hover:bg-slate-800/60 hover:text-white'
-                    }`}
-                  >
-                    <div className="row min-w-0">
-                      <span className={`h-2 w-2 rounded-full shrink-0 ${meta.dotClass}`} />
-                      <div className="leading-tight">
-                        <div className={selected ? meta.textClass : ''}>{meta.label}</div>
-                        <div className="t10 font-normal text-slate-500">{meta.horizon}</div>
-                      </div>
-                    </div>
-                    {selected && <Check className="ico-sm shrink-0 text-emerald-400" />}
-                  </button>
-                );
-              })}
-            </div>
-          </div>,
-          document.body
-        )}
-    </>
+    <button
+      ref={triggerRef}
+      type="button"
+      disabled={isSaving}
+      onClick={(e) => {
+        e.stopPropagation();
+        if (isSaving) return;
+        if (!isOpen) updateCoords();
+        setIsOpen((v) => !v);
+      }}
+      title={
+        currentMeta
+          ? `${currentMeta.label} (${currentMeta.horizon}) — click to switch strategy`
+          : 'Click to assign strategy bucket'
+      }
+      aria-haspopup="listbox"
+      aria-expanded={isOpen}
+      className={
+        compact
+          ? `group iflex-sm rounded px-1 -ml-1 py-0.5 t11 font-medium transition hover:bg-slate-800/80 ${
+              currentMeta ? currentMeta.textClass : 'text-rose-400'
+            }`
+          : `group inline-row-sm rounded-lg border px-2 py-1 text-xs font-medium transition ${
+              currentMeta
+                ? `${currentMeta.badgeClass} hover:brightness-110`
+                : 'border-rose-500/40 bg-rose-500/10 text-rose-300 hover:bg-rose-500/20'
+            }`
+      }
+    >
+      {isSaving ? (
+        <Loader2 className="h-3 w-3 animate-spin shrink-0" />
+      ) : !compact ? (
+        <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${currentMeta ? currentMeta.dotClass : 'bg-rose-400'}`} />
+      ) : null}
+      <span>{currentMeta ? currentMeta.label : 'Required'}</span>
+      <ChevronDown
+        className={`h-3 w-3 shrink-0 transition-transform ${
+          compact ? 'opacity-60' : 'opacity-70'
+        } group-hover:opacity-100 ${isOpen ? 'rotate-180 opacity-100' : ''}`}
+      />
+    </button>
   );
 };

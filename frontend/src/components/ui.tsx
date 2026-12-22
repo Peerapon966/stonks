@@ -1,33 +1,28 @@
-import React, { useEffect, useState } from 'react';
+import type { ComponentChildren } from 'preact';
+import { useEffect, useState, type Dispatch, type StateUpdater } from 'preact/hooks';
 import { ChevronDown } from './icons';
-import {
-  ManualWealthBucketId,
-  readStoredBool,
-  WealthAssetType,
-  writeStoredBool,
-} from '../api';
+import type { ManualWealthBucketId, WealthAssetType } from '../types';
+import { readStoredBool, writeStoredBool } from '../utils/format';
 
-export function useStoredBool(key: string, fallback: boolean): [boolean, React.Dispatch<React.SetStateAction<boolean>>] {
+export function useStoredBool(key: string, fallback: boolean): [boolean, Dispatch<StateUpdater<boolean>>] {
   const [val, setVal] = useState(() => readStoredBool(key, fallback));
-  useEffect(() => {
-    writeStoredBool(key, val);
-  }, [key, val]);
+  useEffect(() => { writeStoredBool(key, val); }, [key, val]);
   return [val, setVal];
 }
 
 interface CollapsibleCardHeaderProps {
   expanded: boolean;
   onToggle: () => void;
-  icon: React.ReactNode;
-  title: React.ReactNode;
-  collapsedBadge?: React.ReactNode;
-  expandedSubtitle?: React.ReactNode;
-  rightSlot?: React.ReactNode;
+  icon: ComponentChildren;
+  title: ComponentChildren;
+  collapsedBadge?: ComponentChildren;
+  expandedSubtitle?: ComponentChildren;
+  rightSlot?: ComponentChildren;
   className?: string;
   hoverTextClass?: string;
 }
 
-export const CollapsibleCardHeader: React.FC<CollapsibleCardHeaderProps> = ({
+export const CollapsibleCardHeader = ({
   expanded,
   onToggle,
   icon,
@@ -37,15 +32,10 @@ export const CollapsibleCardHeader: React.FC<CollapsibleCardHeaderProps> = ({
   rightSlot,
   className = '',
   hoverTextClass = 'group-hover:text-emerald-200',
-}) => (
+}: CollapsibleCardHeaderProps) => (
   <div className={`row-bw gap-2.5 ${className}`}>
     <div className="min-w-0">
-      <button
-        type="button"
-        onClick={onToggle}
-        aria-expanded={expanded}
-        className="group row text-left"
-      >
+      <button type="button" onClick={onToggle} aria-expanded={expanded} className="group row text-left">
         <ChevronDown
           className={`h-4 w-4 shrink-0 text-slate-400 transition-transform duration-200 group-hover:text-emerald-400 ${
             expanded ? '' : '-rotate-90'
@@ -62,22 +52,22 @@ export const CollapsibleCardHeader: React.FC<CollapsibleCardHeaderProps> = ({
 );
 
 interface StatTileProps {
-  label: React.ReactNode;
-  value: React.ReactNode;
-  sub?: React.ReactNode;
+  label: ComponentChildren;
+  value: ComponentChildren;
+  sub?: ComponentChildren;
   valueClass?: string;
   className?: string;
   title?: string;
 }
 
-export const StatTile: React.FC<StatTileProps> = ({
+export const StatTile = ({
   label,
   value,
   sub,
   valueClass = 'text-white',
-  className = 'rounded-xl border border-slate-800/80 bg-slate-950/70 p-3',
+  className = 'subcard p-3',
   title,
-}) => (
+}: StatTileProps) => (
   <div className={className} title={title}>
     <div className="t10 font-semibold kicker">{label}</div>
     <div className={`mt-1 font-mono text-sm sm:text-base font-bold ${valueClass}`}>{value}</div>
@@ -87,7 +77,7 @@ export const StatTile: React.FC<StatTileProps> = ({
 
 export interface SegmentedOption<T extends string> {
   id: T;
-  label: React.ReactNode;
+  label: ComponentChildren;
   activeClass?: string;
 }
 
@@ -127,29 +117,21 @@ export function SegmentedControl<T extends string>({
 }
 
 const PACE_STYLES: Record<string, { label: string; cls: string }> = {
-  outperforming: {
-    label: 'Outperforming',
-    cls: 'border-emerald-500/35 bg-emerald-500/15 text-emerald-300 font-bold',
-  },
-  underperforming: {
-    label: 'Lagging Baseline',
-    cls: 'border-rose-500/35 bg-rose-500/15 text-rose-300 font-bold',
-  },
-  safety_net: {
-    label: 'Protected Safety Net',
-    cls: 'border-emerald-500/25 bg-emerald-500/10 text-emerald-300 font-semibold',
-  },
-  empty: {
-    label: 'Not Funded Yet',
-    cls: 'border-slate-700 bg-slate-800 text-slate-300 font-bold',
-  },
+  outperforming: { label: 'Outperforming', cls: 'border-emerald-500/35 bg-emerald-500/15 text-emerald-300 font-bold' },
+  underperforming: { label: 'Lagging Baseline', cls: 'border-rose-500/35 bg-rose-500/15 text-rose-300 font-bold' },
+  safety_net: { label: 'Protected Safety Net', cls: 'border-emerald-500/25 bg-emerald-500/10 text-emerald-300 font-semibold' },
+  empty: { label: 'Not Funded Yet', cls: 'border-slate-700 bg-slate-800 text-slate-300 font-bold' },
 };
 
-export const PaceBadge: React.FC<{
+export const PaceBadge = ({
+  status,
+  alphaPct,
+  hideEmpty = false,
+}: {
   status?: string;
   alphaPct?: number;
   hideEmpty?: boolean;
-}> = ({ status, alphaPct, hideEmpty = false }) => {
+}) => {
   if (hideEmpty && status === 'empty') return null;
   const meta = status ? PACE_STYLES[status] : undefined;
   let text = meta ? meta.label : alphaPct !== undefined ? 'On Baseline Pace' : 'On Baseline';

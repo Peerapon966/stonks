@@ -1,4 +1,5 @@
-import React, { useRef } from 'react';
+import type { ComponentChildren, JSX } from 'preact';
+import { useRef, type Dispatch, type StateUpdater } from 'preact/hooks';
 import { ImagePlus, Loader2, Send, Square } from './icons';
 import {
   appendCompressedImages,
@@ -11,7 +12,7 @@ interface ChatComposerProps {
   value: string;
   onChange: (value: string) => void;
   images: string[];
-  onImagesChange: React.Dispatch<React.SetStateAction<string[]>>;
+  onImagesChange: Dispatch<StateUpdater<string[]>>;
   onSend: () => void;
   onCancel?: () => void;
   isSending: boolean;
@@ -21,11 +22,11 @@ interface ChatComposerProps {
   textareaClassName?: string;
   formClassName?: string;
   boxClassName?: string;
-  topSlot?: React.ReactNode;
+  topSlot?: ComponentChildren;
   onImageWarning?: (warning: string) => void;
 }
 
-export const ChatComposer: React.FC<ChatComposerProps> = ({
+export const ChatComposer = ({
   value,
   onChange,
   images,
@@ -41,7 +42,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   boxClassName = 'rounded-xl border border-slate-700 bg-slate-900 focus-within:border-emerald-500 transition overflow-hidden',
   topSlot,
   onImageWarning,
-}) => {
+}: ChatComposerProps) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const inputDisabled = disabled || isSending;
 
@@ -52,7 +53,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
     if (warning) onImageWarning?.(warning);
   };
 
-  const handlePaste = async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+  const handlePaste = async (e: JSX.TargetedClipboardEvent<HTMLTextAreaElement>) => {
     const pastedImages = extractClipboardImageFiles(e.clipboardData);
     if (pastedImages.length === 0) return;
     e.preventDefault();
@@ -81,15 +82,15 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
           multiple
           className="hidden"
           onChange={(e) => {
-            void handleAttachFiles(e.target.files);
-            e.target.value = '';
+            void handleAttachFiles(e.currentTarget.files);
+            e.currentTarget.value = '';
           }}
         />
         <textarea
           rows={2}
           disabled={inputDisabled}
           value={value}
-          onChange={(e) => onChange(e.target.value)}
+          onInput={(e) => onChange(e.currentTarget.value)}
           onPaste={(e) => void handlePaste(e)}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.shiftKey) {
@@ -100,7 +101,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
           placeholder={placeholder}
           className={`block w-full resize-none bg-transparent px-3 pt-2.5 pb-1.5 text-white placeholder-slate-500 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50 ${textareaClassName}`}
         />
-        <div className="row-b border-t border-slate-800/80 px-2.5 py-1.5">
+        <div className="row-b border-t border-slate-800 px-2.5 py-1.5">
           <button
             type="button"
             disabled={inputDisabled || images.length >= MAX_CHAT_IMAGES}

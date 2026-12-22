@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState } from 'preact/hooks';
 import { useDismiss } from '../hooks/useCommon';
 import { X, ZoomIn } from './icons';
 import { MAX_CHAT_IMAGES } from '../utils/chatImages';
@@ -9,11 +9,11 @@ interface ChatAttachmentStripProps {
   onRemove: (index: number) => void;
 }
 
-export const ChatAttachmentStrip: React.FC<ChatAttachmentStripProps> = ({
+export const ChatAttachmentStrip = ({
   images,
   disabled = false,
   onRemove,
-}) => {
+}: ChatAttachmentStripProps) => {
   if (images.length === 0) return null;
 
   return (
@@ -34,7 +34,7 @@ export const ChatAttachmentStrip: React.FC<ChatAttachmentStripProps> = ({
               onClick={() => onRemove(idx)}
               aria-label={`Remove attachment ${idx + 1}`}
               title="Remove image"
-              className="absolute right-0.5 top-0.5 flex h-5 w-5 items-center justify-center rounded-full bg-slate-950/90 text-slate-200 hover:bg-rose-500 hover:text-white transition"
+              className="absolute right-0.5 top-0.5 flex h-5 w-5 items-center justify-center rounded-full bg-slate-950/80 text-slate-200 hover:bg-rose-500 hover:text-white transition"
             >
               <X className="h-3 w-3" />
             </button>
@@ -52,7 +52,7 @@ interface ChatMessageImagesProps {
   images?: string[];
 }
 
-export const ChatMessageImages: React.FC<ChatMessageImagesProps> = ({ images }) => {
+export const ChatMessageImages = ({ images }: ChatMessageImagesProps) => {
   const [previewSrc, setPreviewSrc] = useState<string | null>(null);
 
   useDismiss(Boolean(previewSrc), () => setPreviewSrc(null), undefined, { escape: true, outside: false });
@@ -88,7 +88,7 @@ export const ChatMessageImages: React.FC<ChatMessageImagesProps> = ({ images }) 
           role="dialog"
           aria-modal="true"
           aria-label="Image preview"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/90 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm"
         >
           <button
             type="button"

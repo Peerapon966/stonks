@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import {
   AlertTriangle,
   Calculator,
@@ -27,7 +27,7 @@ interface ThaiTaxPvdCardProps {
 
 const thb = (v: number) => formatNativeCurrency(v, 'THB');
 
-export const ThaiTaxPvdCard: React.FC<ThaiTaxPvdCardProps> = ({ data, currency, onLogTaxBuy }) => {
+export const ThaiTaxPvdCard = ({ data, currency, onLogTaxBuy }: ThaiTaxPvdCardProps) => {
   const fxRate = data.fx.rate || 34.5;
   const { tax, profile } = data;
   const ytdLedger = tax.ytd_ledger;
@@ -171,7 +171,7 @@ export const ThaiTaxPvdCard: React.FC<ThaiTaxPvdCardProps> = ({ data, currency, 
             </span>
           </div>
           {onLogTaxBuy && (
-            <div className="flex items-center gap-1.5">
+            <div className="row-sm">
               {(
                 [
                   { id: 'THAI_ESG', label: 'Buy Thai ESG', cls: 'border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/20' },
@@ -182,7 +182,7 @@ export const ThaiTaxPvdCard: React.FC<ThaiTaxPvdCardProps> = ({ data, currency, 
                   key={b.id}
                   type="button"
                   onClick={() => onLogTaxBuy(b.id)}
-                  className={`inline-flex items-center gap-1 rounded-lg border bg-slate-950 px-2.5 py-1 t11 font-bold transition ${b.cls}`}
+                  className={`iflex-sm rounded-lg border bg-slate-950 px-2.5 py-1 t11 font-bold transition ${b.cls}`}
                 >
                   <Plus className="h-3 w-3" />
                   <span>{b.label}</span>
@@ -197,7 +197,7 @@ export const ThaiTaxPvdCard: React.FC<ThaiTaxPvdCardProps> = ({ data, currency, 
         {quotaBars.map((q) => {
           const pct = q.cap > 0 ? Math.min(100, (q.used / q.cap) * 100) : 0;
           return (
-            <div key={q.label} className="rounded-xl border border-slate-800/80 bg-slate-950/50 p-3">
+            <div key={q.label} className="subcard p-3">
               <div className="flex justify-between">
                 <span className="font-semibold text-slate-300">{q.label}</span>
                 <span className="font-mono text-slate-400">
@@ -257,7 +257,7 @@ export const ThaiTaxPvdCard: React.FC<ThaiTaxPvdCardProps> = ({ data, currency, 
                 max={inp.max}
                 step="any"
                 value={inp.value}
-                onChange={(e) => inp.onChange(Number(e.target.value))}
+                onInput={(e) => inp.onChange(Number(e.currentTarget.value))}
                 className="mt-1 w-full btn-dark px-2.5 py-1.5 font-mono text-white focus:border-sky-500 focus:outline-none"
               />
             </label>
@@ -305,14 +305,14 @@ export const ThaiTaxPvdCard: React.FC<ThaiTaxPvdCardProps> = ({ data, currency, 
                 value={`${simResult.comparison.annual_tax_delta_thb >= 0 ? '+' : ''}${thb(simResult.comparison.annual_tax_delta_thb)}/yr`}
                 valueClass={simResult.comparison.annual_tax_delta_thb > 0 ? 'text-rose-300' : 'text-emerald-300'}
                 sub={`Band: ${simResult.comparison.baseline_marginal_pct}% → ${simResult.comparison.candidate_marginal_pct}%`}
-                className="box-sm bg-slate-900/70 p-3"
+                className="box-sm bg-slate-900/75 p-3"
               />
               <StatTile
                 label="Liquid Cash Freed / Absorbed"
                 value={`${formatSignedThbMoney(simResult.comparison.monthly_liquid_cash_delta_thb, currency, fxRate)}/mo`}
                 valueClass={simResult.comparison.monthly_liquid_cash_delta_thb >= 0 ? 'text-sky-300' : 'text-amber-300'}
                 sub="After tax & deduction adjustments"
-                className="box-sm bg-slate-900/70 p-3"
+                className="box-sm bg-slate-900/75 p-3"
               />
               <StatTile
                 label={

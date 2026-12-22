@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'preact/hooks';
 import { CheckCircle2, Compass, Flag, Plus, Save, Sparkles, Trash2 } from '../icons';
 import {
   Currency,
@@ -27,12 +27,12 @@ const PHASE_NUM_FIELDS: Array<{
   { key: 'annual_bonus_thb', label: 'Annual Bonus (฿)', min: 0 },
 ];
 
-export const LifePhasesCard: React.FC<LifePhasesCardProps> = ({
+export const LifePhasesCard = ({
   data,
   currency,
   isSaving,
   onSaveProfile,
-}) => {
+}: LifePhasesCardProps) => {
   const fxRate = data.fx.rate || 34.5;
   const { profile, trajectory, milestones = [] } = data;
   const targetGoalLabel = formatCompactThbMoney(profile.target_net_worth_thb, currency, fxRate);
@@ -127,7 +127,7 @@ export const LifePhasesCard: React.FC<LifePhasesCardProps> = ({
                   ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200'
                   : m.is_next
                   ? 'border-sky-500/50 bg-sky-500/15 text-white ring-1 ring-sky-400/30'
-                  : 'border-slate-800 bg-slate-950/60 text-slate-400'
+                  : 'border-slate-800 bg-slate-950/70 text-slate-400'
               }`}
             >
               <div className="flex items-center justify-between">
@@ -182,7 +182,7 @@ export const LifePhasesCard: React.FC<LifePhasesCardProps> = ({
             <button
               type="button"
               onClick={addPhase}
-              className="inline-flex items-center gap-1 rounded-xl border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-bold text-slate-200 hover:bg-slate-700 transition"
+              className="iflex-sm rounded-xl border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-bold text-slate-200 hover:bg-slate-700 transition"
             >
               <Plus className="ico-sm" />
               <span>Add Phase</span>
@@ -191,7 +191,7 @@ export const LifePhasesCard: React.FC<LifePhasesCardProps> = ({
         </div>
 
         {phases.length === 0 ? (
-          <div className="mt-3 box-dashed bg-slate-950/50 p-4 text-xs text-slate-400">
+          <div className="mt-3 box-dashed bg-slate-950/70 p-4 text-xs text-slate-400">
             Currently using flat monthly DCA + {profile.annual_income_growth_pct}%/yr growth. Click{' '}
             <strong className="text-sky-300">Load Sample {targetGoalLabel} Roadmap</strong> or{' '}
             <strong className="text-slate-200">Add Phase</strong> to model career jumps &amp; side
@@ -209,9 +209,9 @@ export const LifePhasesCard: React.FC<LifePhasesCardProps> = ({
                   <input
                     type="text"
                     value={ph.label}
-                    onChange={(e) =>
+                    onInput={(e) =>
                       mutatePhases((prev) =>
-                        prev.map((p, i) => (i === idx ? { ...p, label: e.target.value } : p))
+                        prev.map((p, i) => (i === idx ? { ...p, label: e.currentTarget.value } : p))
                       )
                     }
                     className="mt-0.5 w-full btn-dark px-2.5 py-1.5 text-white"
@@ -226,10 +226,10 @@ export const LifePhasesCard: React.FC<LifePhasesCardProps> = ({
                       max={f.max}
                       step="any"
                       value={ph[f.key]}
-                      onChange={(e) =>
+                      onInput={(e) =>
                         mutatePhases((prev) =>
                           prev.map((p, i) =>
-                            i === idx ? { ...p, [f.key]: Number(e.target.value) } : p
+                            i === idx ? { ...p, [f.key]: Number(e.currentTarget.value) } : p
                           )
                         )
                       }

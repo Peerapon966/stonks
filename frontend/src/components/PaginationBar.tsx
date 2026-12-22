@@ -1,4 +1,3 @@
-import React from 'react';
 import { ChevronLeft, ChevronRight } from './icons';
 
 interface PaginationBarProps {
@@ -9,13 +8,13 @@ interface PaginationBarProps {
   itemLabel?: string;
 }
 
-export const PaginationBar: React.FC<PaginationBarProps> = ({
+export const PaginationBar = ({
   page,
   totalItems,
   pageSize,
   onPageChange,
   itemLabel = 'items',
-}) => {
+}: PaginationBarProps) => {
   const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
   if (totalItems <= pageSize) return null;
 
@@ -24,12 +23,12 @@ export const PaginationBar: React.FC<PaginationBarProps> = ({
   const end = Math.min(totalItems, safePage * pageSize);
 
   return (
-    <div className="mt-3 row-bw border-t border-slate-800/80 pt-3 text-xs text-slate-400">
+    <div className="mt-3 row-bw border-t border-slate-800 pt-3 text-xs text-slate-400">
       <span>
         Showing <strong className="text-slate-200">{start}–{end}</strong> of{' '}
         <strong className="text-slate-200">{totalItems}</strong> {itemLabel}
       </span>
-      <div className="flex items-center gap-1.5">
+      <div className="row-sm">
         <button
           type="button"
           disabled={safePage <= 1}

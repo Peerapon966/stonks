@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import { useMemo, useState } from 'preact/hooks';
 import { LineChart } from '../icons';
 import { Currency, EquitySnapshotPoint, formatMoney, formatSignedMoney } from '../../api';
 import { CollapsibleCardHeader, SegmentedControl, useStoredBool } from '../ui';
@@ -15,8 +15,7 @@ type MetricMode = 'pnl' | 'pct';
 const STORAGE_KEY_CHART_EXPANDED = 'stonks_ui_perf_chart_expanded';
 const RANGE_DAYS: Record<Exclude<RangeKey, 'ALL'>, number> = { '1W': 7, '1M': 30, '3M': 90 };
 
-export const PerformanceChart: React.FC<PerformanceChartProps> = React.memo(
-  ({ history, currency, fxRate }) => {
+export const PerformanceChart = ({ history, currency, fxRate }: PerformanceChartProps) => {
     const [expanded, setExpanded] = useStoredBool(STORAGE_KEY_CHART_EXPANDED, true);
     const [range, setRange] = useState<RangeKey>('1M');
     const [metric, setMetric] = useState<MetricMode>('pnl');
@@ -99,7 +98,7 @@ export const PerformanceChart: React.FC<PerformanceChartProps> = React.memo(
     const strokeColor = latestPositive ? '#34d399' : '#fb7185';
 
     return (
-      <div className="rounded-2xl border border-slate-800/90 bg-slate-900/70 p-4 sm:p-5 shadow-lg">
+      <div className="card p-4 sm:p-5 shadow-lg">
         <CollapsibleCardHeader
           expanded={expanded}
           onToggle={() => setExpanded((prev) => !prev)}
@@ -108,7 +107,7 @@ export const PerformanceChart: React.FC<PerformanceChartProps> = React.memo(
           collapsedBadge={
             activePoint ? (
               <span
-                className={`ml-1 rounded-md border border-slate-800 bg-slate-950/90 px-2 py-0.5 font-mono t11 font-semibold ${
+                className={`ml-1 rounded-md border border-slate-800 bg-slate-950/80 px-2 py-0.5 font-mono t11 font-semibold ${
                   latestPositive ? 'text-emerald-400' : 'text-rose-400'
                 }`}
               >
@@ -128,7 +127,7 @@ export const PerformanceChart: React.FC<PerformanceChartProps> = React.memo(
                   ]}
                   value={metric}
                   onChange={setMetric}
-                  className="flex box-sm bg-slate-950/90 p-0.5 t11 font-semibold"
+                  className="flex box-sm bg-slate-950/80 p-0.5 t11 font-semibold"
                   buttonClassName="rounded-md px-2 py-0.5 transition"
                   activeClassName="bg-slate-800 text-white"
                   inactiveClassName="text-slate-400 hover:text-slate-200"
@@ -152,7 +151,7 @@ export const PerformanceChart: React.FC<PerformanceChartProps> = React.memo(
                   options={(['1W', '1M', '3M', 'ALL'] as RangeKey[]).map((rk) => ({ id: rk, label: rk }))}
                   value={range}
                   onChange={setRange}
-                  className="flex box-sm bg-slate-950/90 p-0.5 t11 font-semibold"
+                  className="flex box-sm bg-slate-950/80 p-0.5 t11 font-semibold"
                   buttonClassName="rounded-md px-2 py-0.5 transition"
                   activeClassName="bg-emerald-500 text-slate-950 font-bold"
                   inactiveClassName="text-slate-400 hover:text-slate-200"
@@ -188,13 +187,13 @@ export const PerformanceChart: React.FC<PerformanceChartProps> = React.memo(
             </div>
 
             {points.length < 2 ? (
-              <div className="box-dashed bg-slate-950/50 py-6 text-center text-xs text-slate-400">
+              <div className="box-dashed bg-slate-950/70 py-6 text-center text-xs text-slate-400">
                 First daily snapshot recorded ({activePoint.trading_date}). Your trend line will
                 grow automatically each trading day.
               </div>
             ) : (
               <div
-                className="relative rounded-xl border border-slate-800/80 bg-slate-950/70 p-2"
+                className="relative subcard p-2"
                 onMouseLeave={() => setHoverIdx(null)}
               >
                 <svg
@@ -209,8 +208,8 @@ export const PerformanceChart: React.FC<PerformanceChartProps> = React.memo(
                 >
                   <defs>
                     <linearGradient id="stonksPerfFill" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor={strokeColor} stopOpacity="0.24" />
-                      <stop offset="100%" stopColor={strokeColor} stopOpacity="0.01" />
+                      <stop offset="0%" stop-color={strokeColor} stop-opacity="0.24" />
+                      <stop offset="100%" stop-color={strokeColor} stop-opacity="0.01" />
                     </linearGradient>
                   </defs>
                   <line
@@ -219,8 +218,8 @@ export const PerformanceChart: React.FC<PerformanceChartProps> = React.memo(
                     y1={zeroY}
                     y2={zeroY}
                     stroke="#334155"
-                    strokeDasharray="4 4"
-                    strokeWidth="1"
+                    stroke-dasharray="4 4"
+                    stroke-width="1"
                   />
                   {areaPath && <path d={areaPath} fill="url(#stonksPerfFill)" />}
                   {vooPath && (
@@ -228,8 +227,8 @@ export const PerformanceChart: React.FC<PerformanceChartProps> = React.memo(
                       d={vooPath}
                       fill="none"
                       stroke="#38bdf8"
-                      strokeWidth="1.75"
-                      strokeDasharray="4 3"
+                      stroke-width="1.75"
+                      stroke-dasharray="4 3"
                       opacity="0.85"
                     />
                   )}
@@ -237,9 +236,9 @@ export const PerformanceChart: React.FC<PerformanceChartProps> = React.memo(
                     d={portPath}
                     fill="none"
                     stroke={strokeColor}
-                    strokeWidth="2.4"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
+                    stroke-width="2.4"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
                   />
                   {hoverIdx !== null && (
                     <line
@@ -248,8 +247,8 @@ export const PerformanceChart: React.FC<PerformanceChartProps> = React.memo(
                       y1={padY / 2}
                       y2={svgHeight - padY / 2}
                       stroke="#64748b"
-                      strokeDasharray="2 2"
-                      strokeWidth="1"
+                      stroke-dasharray="2 2"
+                      stroke-width="1"
                     />
                   )}
                   <circle
@@ -258,7 +257,7 @@ export const PerformanceChart: React.FC<PerformanceChartProps> = React.memo(
                     r="4.5"
                     fill={strokeColor}
                     stroke="#020617"
-                    strokeWidth="2"
+                    stroke-width="2"
                   />
                 </svg>
 
@@ -273,4 +272,4 @@ export const PerformanceChart: React.FC<PerformanceChartProps> = React.memo(
       </div>
     );
   }
-);
+;

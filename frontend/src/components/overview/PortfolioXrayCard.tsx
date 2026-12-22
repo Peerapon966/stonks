@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import { useMemo, useState } from 'preact/hooks';
 import { AlertCircle, Layers, ShieldAlert } from '../icons';
 import {
   Currency,
@@ -35,12 +35,12 @@ const STRESS_PRESETS: Array<{
 
 const CAP_INDEX_SET = new Set(['VOO', 'SPY', 'IVV', 'SPLG', 'VTI', 'ITOT', 'SCHB']);
 
-export const PortfolioXrayCard: React.FC<PortfolioXrayCardProps> = ({
+export const PortfolioXrayCard = ({
   summary,
   holdings,
   currency,
   fxRate,
-}) => {
+}: PortfolioXrayCardProps) => {
   const [expanded, setExpanded] = useStoredBool(STORAGE_KEY_XRAY_EXPANDED, true);
   const [stressId, setStressId] = useState<StressPresetId>('dip');
 
@@ -92,7 +92,7 @@ export const PortfolioXrayCard: React.FC<PortfolioXrayCardProps> = ({
     xray.cap_weighted_index_syms.length > 0 && xray.sp500_overlap_giants_held.length > 0;
 
   return (
-    <div className="rounded-2xl border border-slate-800/90 bg-slate-900/70 p-4 sm:p-5 shadow-lg">
+    <div className="card p-4 sm:p-5 shadow-lg">
       <CollapsibleCardHeader
         expanded={expanded}
         onToggle={() => setExpanded((v) => !v)}
@@ -165,7 +165,7 @@ export const PortfolioXrayCard: React.FC<PortfolioXrayCardProps> = ({
 
           <div className="border-t border-slate-800 pt-3.5 space-y-2.5">
             <div className="row-bw">
-              <div className="flex items-center gap-1.5 font-bold text-slate-200">
+              <div className="row-sm font-bold text-slate-200">
                 <ShieldAlert className="ico-sm text-rose-400" />
                 <span>If the Market Drops Tomorrow — Paper Impact Check</span>
               </div>
@@ -187,7 +187,7 @@ export const PortfolioXrayCard: React.FC<PortfolioXrayCardProps> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3 box bg-slate-950/75 p-3">
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3 box bg-slate-950/70 p-3">
               <StatTile
                 label="Est. Paper Drawdown"
                 value={`${formatSignedThbMoney(stressStats.deltaThb, currency, fxRate)} (${stressStats.deltaPct.toFixed(1)}%)`}

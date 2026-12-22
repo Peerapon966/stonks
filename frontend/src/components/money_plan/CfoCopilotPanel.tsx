@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { Bot, CalendarClock, Loader2, MessageSquareText, Sparkles, Trash2 } from '../icons';
 import {
   api,
@@ -30,7 +30,7 @@ interface CfoCopilotPanelProps {
   onNotify: (tone: 'amber' | 'rose' | 'emerald', message: string) => void;
 }
 
-export const CfoCopilotPanel: React.FC<CfoCopilotPanelProps> = ({
+export const CfoCopilotPanel = ({
   digests,
   targetNetWorthThb,
   targetAge,
@@ -43,7 +43,7 @@ export const CfoCopilotPanel: React.FC<CfoCopilotPanelProps> = ({
   onRunReview,
   onOpenScheduleSettings,
   onNotify,
-}) => {
+}: CfoCopilotPanelProps) => {
   const goalLabel = formatCompactThbMoney(targetNetWorthThb, currency, fxRate);
   const strategyStarters = useMemo(
     () => [
@@ -159,8 +159,8 @@ export const CfoCopilotPanel: React.FC<CfoCopilotPanelProps> = ({
   };
 
   return (
-    <div className="flex flex-col rounded-2xl border border-slate-800/90 bg-slate-900/80 shadow-xl overflow-hidden xl:sticky xl:top-[76px] xl:h-[calc(100dvh-96px)]">
-      <div className="shrink-0 border-b border-slate-800/90 bg-slate-950/75 px-4 py-3.5">
+    <div className="flex flex-col card shadow-xl overflow-hidden xl:sticky xl:top-[76px] xl:h-[calc(100dvh-96px)]">
+      <div className="shrink-0 border-b border-slate-800 bg-slate-950/70 px-4 py-3.5">
         <div className="row-b">
           <div className="row gap-2.5 min-w-0">
             <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 shrink-0">
@@ -210,7 +210,7 @@ export const CfoCopilotPanel: React.FC<CfoCopilotPanelProps> = ({
                 <span>Loading conversation...</span>
               </div>
             ) : messages.length === 0 ? (
-              <div className="box-dashed bg-slate-950/60 p-4 space-y-3">
+              <div className="box-dashed bg-slate-950/70 p-4 space-y-3">
                 <div className="row text-xs font-bold text-emerald-300">
                   <Sparkles className="h-4 w-4" />
                   <span>I do, he assists — talk strategy anytime</span>
@@ -242,7 +242,7 @@ export const CfoCopilotPanel: React.FC<CfoCopilotPanelProps> = ({
                     className={`max-w-[92%] rounded-2xl px-3.5 py-2.5 text-xs sm:text-[13px] leading-relaxed ${
                       m.role === 'user'
                         ? 'bg-emerald-500/20 border border-emerald-500/35 text-emerald-50'
-                        : 'bg-slate-950/90 border border-slate-800 text-slate-200'
+                        : 'bg-slate-950/80 border border-slate-800 text-slate-200'
                     }`}
                   >
                     {m.role === 'user' && <ChatMessageImages images={m.images} />}
@@ -262,7 +262,7 @@ export const CfoCopilotPanel: React.FC<CfoCopilotPanelProps> = ({
 
             {isSending && (
               <div className="flex items-start">
-                <div className="inline-flex items-center gap-2 rounded-2xl border border-slate-800 bg-slate-950/90 px-3.5 py-2.5 text-xs text-emerald-300">
+                <div className="inline-flex items-center gap-2 rounded-2xl border border-slate-800 bg-slate-950/80 px-3.5 py-2.5 text-xs text-emerald-300">
                   <Loader2 className="ico-sm animate-spin" />
                   <span>Checking your status, Thai tax &amp; live market prices...</span>
                 </div>
@@ -279,7 +279,7 @@ export const CfoCopilotPanel: React.FC<CfoCopilotPanelProps> = ({
             onSend={() => void handleSend()}
             isSending={isSending}
             placeholder={`Ask how to reach ${goalLabel}, compare swings, or paste a chart screenshot...`}
-            formClassName="shrink-0 border-t border-slate-800/90 bg-slate-950/85 p-3 space-y-2.5"
+            formClassName="shrink-0 border-t border-slate-800 bg-slate-950/85 p-3 space-y-2.5"
             onImageWarning={(w) => onNotify('amber', w)}
             topSlot={
               <div className="flex flex-wrap gap-1.5">

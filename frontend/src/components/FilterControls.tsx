@@ -1,6 +1,6 @@
-import React from 'react';
+import type { ComponentChildren, JSX } from 'preact';
 import { Search, X } from './icons';
-import { STRATEGY_TAG_LIST, STRATEGY_TAG_META, StrategyTag } from '../api';
+import { STRATEGY_TAG_LIST, STRATEGY_TAG_META, type StrategyTag } from '../types';
 
 interface SearchInputProps {
   value: string;
@@ -9,24 +9,24 @@ interface SearchInputProps {
   className?: string;
   inputClassName?: string;
   onClear?: () => void;
-  onKeyDown?: React.KeyboardEventHandler<HTMLInputElement>;
+  onKeyDown?: JSX.KeyboardEventHandler<HTMLInputElement>;
 }
 
-export const SearchInput: React.FC<SearchInputProps> = ({
+export const SearchInput = ({
   value,
   onChange,
   placeholder = 'Filter ticker...',
   className = 'relative',
-  inputClassName = 'w-full rounded-lg border border-slate-800 bg-slate-950/90 py-1.5 pl-7 pr-7 text-xs text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none',
+  inputClassName = 'w-full rounded-lg border border-slate-800 bg-slate-950/80 py-1.5 pl-7 pr-7 text-xs text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none',
   onClear,
   onKeyDown,
-}) => (
+}: SearchInputProps) => (
   <div className={className}>
     <Search className="pointer-events-none absolute left-2.5 top-1/2 ico-sm -translate-y-1/2 text-slate-500" />
     <input
       type="text"
       value={value}
-      onChange={(e) => onChange(e.target.value)}
+      onInput={(e) => onChange(e.currentTarget.value)}
       onKeyDown={onKeyDown}
       placeholder={placeholder}
       className={inputClassName}
@@ -34,10 +34,7 @@ export const SearchInput: React.FC<SearchInputProps> = ({
     {value && (
       <button
         type="button"
-        onClick={() => {
-          onChange('');
-          onClear?.();
-        }}
+        onClick={() => { onChange(''); onClear?.(); }}
         title="Clear search"
         aria-label="Clear search"
         className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-500 hover:text-white transition"
@@ -53,12 +50,12 @@ interface StrategyFilterPillsProps {
   onChange: (tag: 'all' | StrategyTag) => void;
   totalCount?: number;
   countsByTag?: Partial<Record<StrategyTag, number>>;
-  renderTagExtra?: (tag: StrategyTag) => React.ReactNode;
+  renderTagExtra?: (tag: StrategyTag) => ComponentChildren;
   className?: string;
   buttonClassName?: string;
 }
 
-export const StrategyFilterPills: React.FC<StrategyFilterPillsProps> = ({
+export const StrategyFilterPills = ({
   value,
   onChange,
   totalCount,
@@ -66,7 +63,7 @@ export const StrategyFilterPills: React.FC<StrategyFilterPillsProps> = ({
   renderTagExtra,
   className = 'flex flex-wrap items-center gap-1',
   buttonClassName = 'rounded-md px-2 py-1',
-}) => (
+}: StrategyFilterPillsProps) => (
   <div className={className}>
     <button
       type="button"
@@ -87,7 +84,7 @@ export const StrategyFilterPills: React.FC<StrategyFilterPillsProps> = ({
           key={tag}
           type="button"
           onClick={() => onChange(tag)}
-          className={`inline-flex items-center gap-1 ${buttonClassName} border t11 font-semibold transition ${
+          className={`iflex-sm ${buttonClassName} border t11 font-semibold transition ${
             value === tag
               ? meta.activeClass
               : 'border-slate-800 bg-slate-950/80 text-slate-400 hover:text-white'
@@ -104,24 +101,24 @@ export const StrategyFilterPills: React.FC<StrategyFilterPillsProps> = ({
 );
 
 interface EmptyFilterStateProps {
-  message: React.ReactNode;
+  message: ComponentChildren;
   onReset: () => void;
   resetLabel?: string;
   className?: string;
 }
 
-export const EmptyFilterState: React.FC<EmptyFilterStateProps> = ({
+export const EmptyFilterState = ({
   message,
   onReset,
   resetLabel = 'Clear filter',
-  className = 'rounded-xl border border-dashed border-slate-800 bg-slate-950/50 py-8 text-center text-xs text-slate-400',
-}) => (
+  className = 'rounded-xl border border-dashed border-slate-800 bg-slate-950/70 py-8 text-center text-xs text-slate-400',
+}: EmptyFilterStateProps) => (
   <div className={className}>
     <p>{message}</p>
     <button
       type="button"
       onClick={onReset}
-      className="mt-2 inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800/80 px-2.5 py-1 t11 font-semibold text-slate-200 hover:bg-slate-700 transition"
+      className="mt-2 iflex-sm rounded-md border border-slate-700 bg-slate-800/80 px-2.5 py-1 t11 font-semibold text-slate-200 hover:bg-slate-700 transition"
     >
       {resetLabel}
     </button>

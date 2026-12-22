@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import { Fragment } from 'preact';
+import { useState } from 'preact/hooks';
 import { Bell, Link2, Loader2, Send } from '../../components/icons';
 import {
   api,
@@ -24,10 +25,10 @@ interface ChannelsSectionProps {
   ) => void;
   onServerFieldErrors: (errs: Record<string, string>) => void;
   onFocusFirstErrorTab: (errs: Record<string, string>) => void;
-  onSubmit: (e: React.FormEvent) => void;
+  onSubmit: (e: Event) => void;
 }
 
-export const ChannelsSection: React.FC<ChannelsSectionProps> = ({
+export const ChannelsSection = ({
   formSettings,
   pluginsToRender,
   validationErrors,
@@ -37,7 +38,7 @@ export const ChannelsSection: React.FC<ChannelsSectionProps> = ({
   onServerFieldErrors,
   onFocusFirstErrorTab,
   onSubmit,
-}) => {
+}: ChannelsSectionProps) => {
   const [testingPluginId, setTestingPluginId] = useState<string | null>(null);
   const [pluginTestResults, setPluginTestResults] = useState<
     Record<string, { ok: boolean; msg: string }>
@@ -116,7 +117,7 @@ export const ChannelsSection: React.FC<ChannelsSectionProps> = ({
   return (
     <form
       onSubmit={onSubmit}
-      className="rounded-2xl border border-slate-800 bg-slate-900/75 p-4 sm:p-6 shadow-xl space-y-5"
+      className="card p-4 sm:p-6 shadow-xl space-y-5"
     >
       <div>
         <h2 className="text-base sm:text-lg font-bold text-white row">
@@ -140,7 +141,7 @@ export const ChannelsSection: React.FC<ChannelsSectionProps> = ({
               key={plugin.id}
               className="box bg-slate-950/80 p-4 space-y-4"
             >
-              <div className="space-y-2 border-b border-slate-800/80 pb-3">
+              <div className="space-y-2 border-b border-slate-800 pb-3">
                 <div className="flex items-center justify-between gap-3">
                   <span className="text-sm font-bold text-white">{plugin.label}</span>
                   <label className="inline-flex shrink-0 cursor-pointer items-center gap-2 text-xs font-semibold text-slate-300">
@@ -150,7 +151,7 @@ export const ChannelsSection: React.FC<ChannelsSectionProps> = ({
                       onChange={(e) =>
                         onChangeSettings({
                           ...formSettings,
-                          [enabledKey]: e.target.checked,
+                          [enabledKey]: e.currentTarget.checked,
                         })
                       }
                       className="h-4 w-4 accent-emerald-500"
@@ -194,7 +195,7 @@ export const ChannelsSection: React.FC<ChannelsSectionProps> = ({
                             type="button"
                             disabled={generatingLinkPluginId === plugin.id}
                             onClick={() => handleGeneratePluginLinkCode(plugin.id)}
-                            className="inline-flex items-center gap-1 t11 text-emerald-400 hover:text-emerald-300"
+                            className="iflex-sm t11 text-emerald-400 hover:text-emerald-300"
                           >
                             <Link2 className="h-3 w-3" />
                             Get 6-Digit Link Code
@@ -204,10 +205,10 @@ export const ChannelsSection: React.FC<ChannelsSectionProps> = ({
                       <input
                         type={field.type}
                         value={val}
-                        onChange={(e) =>
+                        onInput={(e) =>
                           onChangeSettings({
                             ...formSettings,
-                            [fKey]: e.target.value,
+                            [fKey]: e.currentTarget.value,
                           })
                         }
                         placeholder={field.placeholder || ''}
@@ -242,16 +243,16 @@ export const ChannelsSection: React.FC<ChannelsSectionProps> = ({
                 </div>
               )}
 
-              <div className="row-bw rounded-xl border border-slate-800/90 bg-slate-900/70 p-3">
+              <div className="row-bw rounded-xl border border-slate-800 bg-slate-900/75 p-3">
                 <div className="text-xs text-slate-400">
                   {plugin.commands_hint && plugin.commands_hint.length > 0 && (
                     <div>
                       Bot Commands:{' '}
                       {plugin.commands_hint.map((cmd, idx) => (
-                        <React.Fragment key={cmd}>
+                        <Fragment key={cmd}>
                           {idx > 0 && ', '}
                           <code className="text-slate-200 font-mono">{cmd}</code>
-                        </React.Fragment>
+                        </Fragment>
                       ))}
                     </div>
                   )}
