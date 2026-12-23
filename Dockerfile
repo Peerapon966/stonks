@@ -47,13 +47,13 @@ RUN rm -rf \
       /usr/local/include \
       /usr/local/share/man \
     && find /usr/local/lib/python3.12 -type f \( -name "*.pyc" -o -name "*.pyo" \) -delete \
-    && addgroup -S stonks \
-    && adduser -S -G stonks stonks \
+    && addgroup -g 10001 stonks \
+    && adduser -D -H -u 10001 -G stonks -s /sbin/nologin stonks \
     && mkdir -p /app/backend/data \
-    && chown -R stonks:stonks /app
+    && chown -R 10001:10001 /app
 
-COPY --chown=stonks:stonks backend/app/ ./backend/app/
-COPY --chown=stonks:stonks --from=frontend-builder /app/frontend/dist ./frontend/dist
+COPY --chown=10001:10001 backend/app/ ./backend/app/
+COPY --chown=10001:10001 --from=frontend-builder /app/frontend/dist ./frontend/dist
 
 # Stage 3b: Final Squashed Non-Root Production Runtime (reclaims ~15+ MB of OverlayFS whiteouts)
 FROM scratch AS runtime
@@ -64,7 +64,7 @@ ENV PATH=/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin \
     STONKS_DATA_DIR=/app/backend/data
 
 WORKDIR /app/backend
-USER stonks
+USER 10001:10001
 EXPOSE 8000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \

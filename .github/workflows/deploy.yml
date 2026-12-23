@@ -138,6 +138,7 @@ jobs:
           DIR="${OCI_DEPLOY_DIR}"
           DIR="\${DIR/#\~/\$HOME}"
           mkdir -p "\$DIR/data" "\$DIR/tailscale/state"
+          sudo chown -R 10001:10001 "\$DIR/data"
           cd "\$DIR"
           [ -f docker-compose.yml ] && sudo "\$DOCKER" compose down || true
           echo '${BUNDLE_B64}' | base64 -d | tar -xzf -

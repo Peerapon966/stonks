@@ -22,9 +22,10 @@ services:
     restart: unless-stopped
     depends_on:
       - tailscale
+    env_file:
+      - .env
     volumes:
       - ./data:/app/backend/data
-      - ./.env:/app/.env:ro
     environment:
       - STONKS_DATA_DIR=/app/backend/data
 
@@ -35,7 +36,6 @@ services:
       - "--path.rootfs=/host"
     pid: host
     restart: unless-stopped
-    network_mode: host
     volumes:
       - "/:/host:ro,rslave"
 
